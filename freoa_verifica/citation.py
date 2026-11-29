@@ -498,6 +498,35 @@ def _data_divergente_da_promulgacao(raw: str, ano: int) -> bool:
     return (int(m.group(1)), mes) != _PROMULGACAO_CONSTITUICAO[ano]
 _COORDENACAO_ORACAO = re.compile(r"(?:^|\s+)e\s+", re.I)
 
+# O caminho emitido tem de ser um dispositivo que o texto escreveu. Dois casos em que não é, e a citação saía `exata`:
+# citação composta ("art. 4º e art. 8º, § 2º da Lei X" saía `art4.par2`, que ninguém citou; "art. 4º e art. 8º da
+# Lei X" saía só o art. 4º) e inciso em romano não canônico ("inciso IIV" saía `inc5`; "IIII", `inc4`).
+CITACAO_COMPOSTA = "citacao_composta"
+INCISO_NAO_CANONICO = "inciso_nao_canonico"
+_ARTIGO_ESCRITO = re.compile(r"(?<![0-9A-Za-zÀ-ÿ])art(?:igo)?s?\.?\s*\d", re.I)
+
+
+def _dispositivo_que_o_texto_nao_escreveu(cite: Citation, citacoes_no_trecho: int = 1) -> str | None:
+    """Motivo para a citação com caminho não sair `exata`, ou None.
+
+    - `citacao_composta`: o trecho escreve mais de um artigo ("art. N" duas vezes) e o caminho tem parágrafo, inciso
+      ou alínea (pendurado no primeiro artigo), ou saíram menos citações do que artigos escritos;
+    - `inciso_nao_canonico`: o caminho tem `incN` e o romano canônico de N não está escrito no trecho.
+
+    "arts. 3º e 4º da Lei X" (duas citações), "§ 2º do art. 8º", "art. 1º, § 1º, I, a" e a citação cujo trecho é só
+    o do segundo artigo ("art. 4º ou art. 8º, inciso II, da Lei X" sai `art8.inc2`) não são alcançadas."""
+    from freoa_verifica.parsers.paths import int_to_roman
+
+    partes = cite.path.split("/")[-1].split(".")
+    artigos_escritos = len(_ARTIGO_ESCRITO.findall(cite.raw))
+    if artigos_escritos > 1 and (len(partes) > 1 or artigos_escritos > citacoes_no_trecho):
+        return CITACAO_COMPOSTA
+    for parte in partes:
+        m = re.fullmatch(r"inc(\d+)", parte)
+        if m and not re.search(r"(?<![0-9A-Za-zÀ-ÿ])" + int_to_roman(int(m[1])) + r"(?![0-9A-Za-zÀ-ÿ])", cite.raw, re.I):
+            return INCISO_NAO_CANONICO
+    return None
+
 
 def _complemento_constituicao_federal(text: str, pos: int) -> str:
     """Trecho imediato após o casamento da Constituição, sem atravessar fim de oração ou nova citação."""
@@ -1420,6 +1449,11 @@ def extract(texto: str) -> list[Citation]:
         if cite.path and cite.confidence == "exata" and _complemento_de_dispositivo_apos(text, cite.span[1]):
             cite.confidence = "provavel"
             cite.flags = [*cite.flags, "complemento_de_dispositivo_apos_a_norma"]
+        if cite.path and cite.confidence == "exata":
+            motivo = _dispositivo_que_o_texto_nao_escreveu(cite, sum(1 for outra in work_cites if outra.span == cite.span))
+            if motivo is not None:
+                cite.confidence = "provavel"
+                cite.flags = [*cite.flags, motivo]
     raw_cites.extend(work_cites)
     for cite in raw_cites:
         if "sem_ano" in cite.flags and cite.confidence == "exata":
