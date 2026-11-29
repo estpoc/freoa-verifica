@@ -60,3 +60,20 @@ sobre cópia sem banco, o que não testava a atualização; foi interrompida e r
 |---|---|
 | CI em `f9226b0` | `repositorio` falhou: `test_3_decode_so_na_interpretacao_unica` (a normalização chamava `.decode("cp1252")` fora da interpretação única) |
 | `.decode` trocado por tabela fixa do HTML5 (27 códigos, conferida igual ao cp1252) | comportamento idêntico; snapshot, paridade e passo do Windows seguem válidos; garantias estruturais 7/7 |
+
+## Release
+
+| Etapa | Saída |
+|---|---|
+| CI do PR #62 em `eb230d9` | 11/11 verdes |
+| Merge do PR #62 | `4ab64a5` (merge commit), autorizado pelo titular |
+| Tag anotada `v1.4.0a10` | criada e empurrada pelo notebook do titular |
+| `release.yml` (run 46209058942) | verde; rascunho com wheel, sdist, `requirements-lock.txt` e `SHA256SUMS` |
+| `sha256sum -c SHA256SUMS` no rascunho baixado | OK nos três arquivos |
+| `gh attestation verify` | wheel e sdist: `release.yml@refs/tags/v1.4.0a10`, commit `4ab64a5` |
+| Wheel sem `tests/`; digest em `snapshots-oficiais.json` da wheel | 0 entradas; `bd99184f…7f57`, `versao_pacote_min` 1.4.0a10, derived 8 |
+| Wheel baixada em venv limpo com o lock da release (`--require-hashes`); snapshot; S4 pós-instalação estrito; `doctor --offline` | `vinculado: True`; 0; `ok` |
+| Anexo do snapshot e do `.sha256` | pelo notebook do titular (`gh release upload`); asset baixado de volta: sha256 `bd99184f5f862858b5272408fce761652bbcbb82baef827e581ae26e5b517f57` |
+| Publicação (`draft=false`, `prerelease=false`) | pelo titular, 29/11/2026 09h54 UTC |
+| `pypi.yml` (run 46249656632) | verde; PyPI com wheel `f61412f7…` e sdist `20e181c7…`, iguais ao `SHA256SUMS` |
+| Home real (Windows 11, acervo da 1.4.0a8) atualizado pelo instalador oficial da tag (sha256 igual ao do repositório) | concluído: `instalacao.json` 1.4.0a10, attestation verificada, commit `4ab64a5`, digest `bd99184f…7f57`; derivados reconstruídos no Windows sem recusa; `doctor --offline` `ok`; 0 caracteres C1 em 984 modelos |
