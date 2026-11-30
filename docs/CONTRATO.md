@@ -276,6 +276,10 @@ O recibo identifica `procedencia` e `modalidade_acesso` como `navegador_automati
 por `Browser.getVersion`, UA efetivamente confrontado com o pedido, cabeçalho `Accept-Language: pt-BR,pt;q=0.9`,
 URL, status, SHA-256 e número de documentos (um). O documento inclui também o recibo do `robots.txt` da origem.
 Somente esse recurso administrativo admite 404 e URL fora de `/ccivil_03/`; 404 de documento é indisponibilidade.
+Na etapa robots, 404 significa ausência do arquivo: dispensa Content-Type e interpretação do corpo,
+que é descartado após os confrontos de framing e contadores. O resultado administrativo tem corpo vazio,
+MIME/Content-Type vazios e `corpo_descartado=true` no recibo; seu SHA-256 é o do vazio, não o dos bytes do 404.
+Não publica o corpo como captura. Robots 200 e a etapa documento mantêm a exigência de Content-Type válido.
 
 O UA é o nativo headless mais um espaço e `USER_AGENT_IDENTIFICADO`. O cliente HTTP continua usando somente sua
 identificação própria. Cache, service worker, prefetch, pré-renderização, 304 e 206 não são admitidos. Segunda
@@ -291,6 +295,11 @@ seu ACK e `loadingFinished` real, contador codificado válido, status e cabeçal
 Network/ExtraInfo, e tamanho do corpo igual à soma dos `dataLength` observados. A porta da 0089 recebe o corpo
 integral como buffer, conservando seus limites, prazos, validações de origem, TLS, conteúdo e interpretação.
 O modo passivo conserva o streaming original e continua recusando a resposta cujo comando termina tarde.
+No confronto Fetch × ExtraInfo, somente `set-cookie` e `set-cookie2` ficam fora do hash geral,
+pois podem ser omitidos pelo Chromium no Fetch. Se presentes no Fetch, seus hashes individuais devem
+concordar integralmente com ExtraInfo. Todos os demais campos e os status continuam confrontados.
+`contagens_cookies_extra_info` registra as contagens dos dois nomes no ExtraInfo, sem seus valores.
+Ver `0098-nota-execucao-robots-cookies.md` para a evidência e os limites desta lista fechada.
 
 Antes da entrega, o ativo termina o Job e exige `ActiveProcesses=0` com seu handle ainda aberto,
 mais término do principal. Falta dessa prova recusa a captura. Só depois dessa confirmação,

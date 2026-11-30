@@ -343,15 +343,26 @@ def conferir_recibo(recibo, url):
         raise ValueError("RECIBO_NAVEGADOR_INVALIDO")
 
 
-def _hash_headers_fetch(headers):
+_COOKIES_OMITIDOS_FETCH = frozenset({"set-cookie", "set-cookie2"})
+
+
+def _prova_headers_fetch(headers):
     # ExtraInfo reúne repetições por LF; Fetch as expõe em entradas separadas.
-    # Não conserva Set-Cookie nem qualquer outro valor do cabeçalho.
+    # Chromium pode omitir SOMENTE estes dois campos no Fetch (traço real r3).
+    # Se presentes no Fetch, seus hashes também devem concordar com ExtraInfo.
+    # Valores não sobrevivem à chamada, nem mesmo os de cookies.
     campos = []
+    cookies = {nome: [] for nome in _COOKIES_OMITIDOS_FETCH}
     for nome, valor in headers:
         if not isinstance(nome, str) or not isinstance(valor, str):
             raise ValueError
-        campos.extend((nome.lower(), v.strip(" \t")) for v in valor.split("\n"))
-    return hashlib.sha256(json.dumps(sorted(campos), ensure_ascii=True).encode("ascii")).digest()
+        nome = nome.lower()
+        destino = cookies[nome] if nome in cookies else campos
+        destino.extend((nome, v.strip(" \t")) for v in valor.split("\n"))
+    def hash_campos(pares):
+        return hashlib.sha256(json.dumps(sorted(pares), ensure_ascii=True).encode("ascii")).digest()
+    return (hash_campos(campos), {nome: hash_campos(pares) for nome, pares in cookies.items() if pares},
+            {nome: len(pares) for nome, pares in cookies.items()})
 
 
 @dataclass
@@ -360,6 +371,7 @@ class _RespostaFetch:
     id: str
     status: int
     headers_hash: bytes
+    cookies_hash: dict[str, bytes]
     corpo: str | None = None
     reserva: int = 0
     continuada: bool = False
@@ -380,6 +392,8 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.cabecalhos_conferidos = set()
         self.resposta_fetch = None
         self.prova_fetch = {}
+        self.cookies_extra = {}
+        self.contagens_cookies_extra = {}
         self.codificados_fetch = 0
         self.diagnostico = None
 
@@ -450,6 +464,8 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.carregada = False
         self.resposta_fetch = None
         self.prova_fetch = {}
+        self.cookies_extra = {}
+        self.contagens_cookies_extra = {}
         self.codificados_fetch = 0
 
     def _conferir_fetch(self):
@@ -458,6 +474,9 @@ class AdaptadorNavegador(AdaptadorCDP):
             return
         if any(status != f.status for nome, status in self.prova_fetch.items() if nome != "headers") or (
             "headers" in self.prova_fetch and self.prova_fetch["headers"] != f.headers_hash
+        ) or (
+            "headers" in self.prova_fetch
+            and any(self.cookies_extra.get(nome) != valor for nome, valor in f.cookies_hash.items())
         ):
             raise a.RecusaSessao("RESPOSTA_FETCH_NAVEGADOR_DIVERGENTE")
 
@@ -478,9 +497,9 @@ class AdaptadorNavegador(AdaptadorCDP):
             or not isinstance(p.get("responseHeaders"), list)
         ):
             raise a.RecusaSessao("CORRELACAO_FETCH_NAVEGADOR_INVALIDA")
-        headers_hash = _hash_headers_fetch((h["name"], h["value"]) for h in p["responseHeaders"])
+        headers_hash, cookies_hash, _ = _prova_headers_fetch((h["name"], h["value"]) for h in p["responseHeaders"])
         self._reter(1024)
-        f = self.resposta_fetch = _RespostaFetch(curso.chave, p["requestId"], p["responseStatusCode"], headers_hash)
+        f = self.resposta_fetch = _RespostaFetch(curso.chave, p["requestId"], p["responseStatusCode"], headers_hash, cookies_hash)
         self._conferir_fetch()
 
         def corpo(r):
@@ -586,7 +605,8 @@ class AdaptadorNavegador(AdaptadorCDP):
             self._conferir_fetch()
         elif metodo == "responseReceivedExtraInfo":
             self.prova_fetch["extra"] = dados["statusCode"]
-            self.prova_fetch["headers"] = _hash_headers_fetch(dados["headers"].items())
+            headers_hash, self.cookies_extra, self.contagens_cookies_extra = _prova_headers_fetch(dados["headers"].items())
+            self.prova_fetch["headers"] = headers_hash
             self._conferir_fetch()
         elif metodo == "dataReceived":
             # Não há streaming Network neste modo; bytes só podem vir de Fetch.
@@ -638,7 +658,10 @@ class AdaptadorNavegador(AdaptadorCDP):
             "url": c.resposta.final_url, "sha256": c.resposta.sha256, "status": c.resposta.status,
             "protocolo": c.protocolo, "ip_remoto": c.ip_remoto,
             "emissor_certificado": c.emissor_certificado,
+            "contagens_cookies_extra_info": dict(self.contagens_cookies_extra),
         }
+        if c.resposta.status == 404 and urlsplit(self.url_navegacao).path == "/robots.txt":
+            recibo["corpo_descartado"] = True
         return replace(c.resposta, navegador_automatizado=recibo)
 
     def aguardar(self, condicao, prazo):

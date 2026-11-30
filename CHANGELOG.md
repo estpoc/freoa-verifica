@@ -15,6 +15,9 @@
   a sobra isolada e entrega aviso `LIMPEZA_ASSISTIDA_PENDENTE` no recibo. Sem prova de saída, recusa.
 - `FV_0098_DIAGNOSTICO_CDP=1` grava sequência CDP e multiplicidades de cabeçalhos, sem valores,
   em `sessao-0089-*-cdp.jsonl` no home usado pelo ensaio; nomes desconhecidos são agregados e IDs pseudonimizados.
+- No modo ativo, robots 404 dispensa Content-Type e descarta o corpo sem interpretação; robots 200 e documentos
+  mantêm a matriz. O confronto Fetch × ExtraInfo tolera somente a omissão de `set-cookie`/`set-cookie2` pelo Fetch;
+  quando presentes, seus hashes devem concordar. O recibo conserva apenas as contagens vistas no ExtraInfo.
 - `fv captura --navegador URL` entrega recibo JSON. `fv config --planalto-navegador ligado|desligado` escolhe a rota
   do Planalto no home, antes da obtenção. Padrão desligado; NPL somente em captura avulsa. Não altera `verified`.
 - Aceite real pendente: neste sandbox a proteção ACL do perfil é recusada antes do lançamento do navegador.

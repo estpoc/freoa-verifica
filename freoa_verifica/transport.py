@@ -881,6 +881,12 @@ class _CapturaAssistidaEmCurso:
         if self._bytes > self._perfil.max_bytes:
             raise TooLarge("TAMANHO_ASSISTIDO_EXCEDIDO")
 
+    def _robots_ausente(self, status):
+        # 0098: só a sessão que já admite 404 administrativo pode dispensar
+        # interpretação. O observador passivo e documentos continuam estritos.
+        return (status == 404 and urlsplit(self._url).path == "/robots.txt"
+                and self._sessao.status_admitido(self._url, status))
+
     def _conferir_headers(self):
         import codecs
 
@@ -900,38 +906,40 @@ class _CapturaAssistidaEmCurso:
             not in {"identity", "gzip", "deflate", "br", "zstd"}
         ):
             raise RespostaInvalida("CONTENT_ENCODING_ASSISTIDO_INVALIDO")
-        tipos = headers.campos.get("content-type", [])
-        if len(tipos) != 1:
-            raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO")
-        try:
-            parametros = parametros_media_type(tipos[0])
-            if len(parametros) > 1 or any(nome != "charset" for nome, _ in parametros):
-                raise ValueError
-            mime = tipos[0].split(";", 1)[0].strip().lower()
-            content_type = mime
-            if parametros:
-                # Nenhum quoted-pair, espaço interno ou aspas não HTTP. O BOM
-                # não dispensa esta validação daquilo que será persistido.
-                literal = tipos[0].split("=", 1)[1].strip(" \t")
-                if not re.fullmatch(r'[A-Za-z0-9_:.+-]+|"[A-Za-z0-9_:.+-]+"', literal):
+        content_type = mime = ""
+        if not self._robots_ausente(headers.status):
+            tipos = headers.campos.get("content-type", [])
+            if len(tipos) != 1:
+                raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO")
+            try:
+                parametros = parametros_media_type(tipos[0])
+                if len(parametros) > 1 or any(nome != "charset" for nome, _ in parametros):
                     raise ValueError
-                achado = _encoding(parametros[0][1])
-                if achado is None or achado[1] == "-":
-                    raise ValueError
-                # Conjunto fechado da interpretação única, resolvido pelo codec
-                # canônico. Publica o nome WHATWG da mesma interpretação (latin1
-                # e ascii, por exemplo, continuam windows-1252).
-                canonicos = {
-                    codecs.lookup(codec).name: nome
-                    for nome, codec, _ in _TABELA
-                    if codec != "-"
-                }
-                charset = canonicos[codecs.lookup(achado[1]).name]
-                content_type += "; charset=" + charset
-        except (LookupError, ValueError, RespostaInvalida):
-            raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO") from None
-        if not _mime_allowed(mime, self._recurso.mimes):
-            raise RespostaInvalida("MIME_ASSISTIDO_RECUSADO")
+                mime = tipos[0].split(";", 1)[0].strip().lower()
+                content_type = mime
+                if parametros:
+                    # Nenhum quoted-pair, espaço interno ou aspas não HTTP. O BOM
+                    # não dispensa esta validação daquilo que será persistido.
+                    literal = tipos[0].split("=", 1)[1].strip(" \t")
+                    if not re.fullmatch(r'[A-Za-z0-9_:.+-]+|"[A-Za-z0-9_:.+-]+"', literal):
+                        raise ValueError
+                    achado = _encoding(parametros[0][1])
+                    if achado is None or achado[1] == "-":
+                        raise ValueError
+                    # Conjunto fechado da interpretação única, resolvido pelo codec
+                    # canônico. Publica o nome WHATWG da mesma interpretação (latin1
+                    # e ascii, por exemplo, continuam windows-1252).
+                    canonicos = {
+                        codecs.lookup(codec).name: nome
+                        for nome, codec, _ in _TABELA
+                        if codec != "-"
+                    }
+                    charset = canonicos[codecs.lookup(achado[1]).name]
+                    content_type += "; charset=" + charset
+            except (LookupError, ValueError, RespostaInvalida):
+                raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO") from None
+            if not _mime_allowed(mime, self._recurso.mimes):
+                raise RespostaInvalida("MIME_ASSISTIDO_RECUSADO")
         for valor in headers.campos.get("cache-control", []):
             if any(
                 item.strip().split("=", 1)[0].lower() == "private"
@@ -946,7 +954,8 @@ class _CapturaAssistidaEmCurso:
                 raise RespostaInvalida("PERSONALIZACAO_ASSISTIDA_RECUSADA")
         # Mesmo o recibo HTTP só recebe a representação canônica; nenhum
         # consumidor posterior precisa voltar ao valor bruto do Content-Type.
-        headers.campos["content-type"] = [content_type]
+        if not self._robots_ausente(headers.status):
+            headers.campos["content-type"] = [content_type]
         return (
             headers,
             tamanho,
@@ -1015,24 +1024,29 @@ class _CapturaAssistidaEmCurso:
         reserva = self._bytes * 5 + _AMOSTRA_DESAFIO * 32
         sessao.reservar(reserva)
         try:
-            corpo = b"".join(self._blocos)
+            sem_robots = self._robots_ausente(headers.status)
+            # Os contadores e framing já foram confrontados. O 404 não é um
+            # documento: não copia, interpreta nem publica o corpo observado.
+            corpo = b"" if sem_robots else b"".join(self._blocos)
             amostra = corpo[:_AMOSTRA_DESAFIO]
             from freoa_verifica.connectors.challenge import detect_challenge
             from freoa_verifica.texto_resposta import interpretar
 
-            try:
-                desafio = detect_challenge(
-                    status=headers.status,
-                    headers=dict(headers.getheaders()),
-                    body=amostra,
-                    parcial=len(corpo) > len(amostra),
-                    content_type=content_type,
-                )
-                if desafio is not None:
-                    raise HTTPStatusError(headers.status, desafio=str(desafio.args[0]))
-                decisao = interpretar(corpo, content_type)
-            except RespostaInvalida:
-                raise RespostaInvalida("INTERPRETACAO_ASSISTIDA_INVALIDA") from None
+            decisao = None
+            if not sem_robots:
+                try:
+                    desafio = detect_challenge(
+                        status=headers.status,
+                        headers=dict(headers.getheaders()),
+                        body=amostra,
+                        parcial=len(corpo) > len(amostra),
+                        content_type=content_type,
+                    )
+                    if desafio is not None:
+                        raise HTTPStatusError(headers.status, desafio=str(desafio.args[0]))
+                    decisao = interpretar(corpo, content_type)
+                except RespostaInvalida:
+                    raise RespostaInvalida("INTERPRETACAO_ASSISTIDA_INVALIDA") from None
             if not sessao.status_admitido(self._url, headers.status):
                 raise HTTPStatusError(headers.status)
             try:
@@ -1068,12 +1082,13 @@ class _CapturaAssistidaEmCurso:
                 encoded_data_length=self._codificados
                 if self._recurso.tipo in {"XHR", "Fetch"} or self._codificados
                 else None,
-                codificacao=decisao.codificacao,
-                origem_da_codificacao=decisao.origem,
+                codificacao=decisao.codificacao if decisao else None,
+                origem_da_codificacao=decisao.origem if decisao else "corpo_descartado",
             )
             # O orçamento antes dos blocos passa ao exemplar devolvido.
-            self._sessao.liberar(self._retido - (len(corpo) + 64))
-            self._retido = len(corpo) + 64
+            retido = len(corpo) + 64 if corpo else 0
+            self._sessao.liberar(self._retido - retido)
+            self._retido = retido
             self._blocos.clear()
             return resultado
         finally:

@@ -264,7 +264,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
     try:
         ad.iniciar()
         robots = ad.navegar("https://www.planalto.gov.br/robots.txt")
-        assert robots.status == 404 and robots.body == b"Not Found"
+        assert robots.status == 404 and robots.body == b""
         ad.perfil = n.perfil_para(URL)
         s.perfil = ad.perfil.porta
         documento = ad.navegar(URL)
@@ -450,6 +450,176 @@ def pausa(ad, *, rid="pedido", **kw):
              "responseHeaders": [{"name": "Content-Type", "value": "text/html; charset=windows-1252"}]}
     dados.update(kw)
     ad.processar({"sessionId": "cdp", "method": "Fetch.requestPaused", "params": dados})
+
+
+def entregar_traco_r4(ad, *, status, protocolo, campos, corpo, fetch_campos=None,
+                     extra_antes=True, response=None):
+    """Gerador sintético: ordem e contagens dos traços r3, valores inventados.
+
+    Não importa capturas reais nem valores de cookies do supervisor.
+    """
+    evs = eventos(pedido(url=ad.url_navegacao), body=corpo, status=status,
+                  protocolo=protocolo, response={"headers": campos, **(response or {})})
+    extra = next(e.dados for e in evs if e.metodo == "responseReceivedExtraInfo")
+    extra["headers"] = campos
+    extra["headersText"] = f"{protocolo.upper()} {status} Sintetico\r\n" + "".join(
+        f"{nome}: {valor}\r\n" for nome, valores in campos.items() for valor in valores.split("\n")
+    ) + "\r\n"
+    def rede(e):
+        dados = dict(e.dados)
+        if e.metodo == "requestWillBeSentExtraInfo":
+            dados = {"headers": {"User-Agent": ad.ua, "Accept-Language": n.ACCEPT_LANGUAGE},
+                     "associatedCookies": []}
+        if e.metodo == "dataReceived":
+            dados.pop("data", None)
+        if e.metodo == "loadingFinished":
+            dados["encodedDataLength"] = len(corpo) + 256
+        ad.processar({"sessionId": "cdp", "method": "Network." + e.metodo,
+                      "params": {"requestId": "pedido", **dados}})
+    rede(next(e for e in evs if e.metodo == "requestWillBeSentExtraInfo"))
+    if extra_antes:
+        rede(next(e for e in evs if e.metodo == "responseReceivedExtraInfo"))
+    pausa(ad, responseStatusCode=status, responseHeaders=[
+        {"name": nome, "value": valor}
+        for nome, valores in (campos if fetch_campos is None else fetch_campos).items()
+        for valor in valores.split("\n")])
+    ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {
+        "base64Encoded": True, "body": base64.b64encode(corpo).decode("ascii")}})
+    ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {}})
+    for e in evs:
+        if e.metodo in {"streamResourceContent", "requestWillBeSentExtraInfo"}:
+            continue
+        if extra_antes and e.metodo == "responseReceivedExtraInfo":
+            continue
+        rede(e)
+
+
+@pytest.mark.parametrize("status,corpo", [
+    (404, b"\xff\x00<script>corpo descartado, sem interpretacao</script>"), (404, b""), (200, b"Not Found"),
+])
+def test_r4_planalto_robots_http10_sem_content_type(status, corpo, monkeypatch):
+    ad = adapter()
+    url = "https://www.planalto.gov.br/robots.txt"
+    ad.perfil = n.perfil_para(url)
+    ad.sessao.perfil = ad.perfil.porta
+    ad.abrir_navegacao(url, "cdp")
+    try:
+        request(ad, url=url)
+        if status == 404:
+            from freoa_verifica import texto_resposta
+            monkeypatch.setattr(texto_resposta, "interpretar", lambda *a, **kw: pytest.fail("interpretou 404"))
+        entregar_traco_r4(ad, status=status, protocolo="http/1.0", corpo=corpo,
+                         campos={"connection": "close", "content-length": str(len(corpo)), "server": "sintetico"})
+        if status == 200:
+            with pytest.raises(a.RecusaSessao, match="CONTENT_TYPE_ASSISTIDO_INVALIDO"):
+                ad.resultado()
+            assert ad.pedidos["cdp", "pedido"].admitida is None
+        else:
+            resp = ad.resultado()
+            assert resp.status == 404 and resp.body == b"" and resp.size == 0
+            assert resp.content_type == resp.mime == ""
+            assert resp.sha256 == hashlib.sha256(b"").hexdigest()
+            assert resp.navegador_automatizado["corpo_descartado"] is True
+            assert ad.pedidos["cdp", "pedido"].porta._blocos == []
+    finally:
+        ad.descartar()
+    assert ad.sessao._memoria == 0
+
+
+@pytest.mark.parametrize("response,motivo", [
+    ({"fromDiskCache": True}, "ORIGEM_ASSISTIDA_SEM_PROVA"),
+    ({"securityState": "insecure"}, "TLS_OU_STATUS_ASSISTIDO_INVALIDO"),
+    ({"remoteIPAddress": "127.0.0.1"}, "IP_ASSISTIDO_RECUSADO"),
+])
+def test_r4_robots404_preserva_origem_tls_ip(response, motivo):
+    ad = adapter()
+    url = "https://www.planalto.gov.br/robots.txt"
+    ad.perfil = n.perfil_para(url)
+    ad.sessao.perfil = ad.perfil.porta
+    ad.abrir_navegacao(url, "cdp")
+    try:
+        request(ad, url=url)
+        entregar_traco_r4(ad, status=404, protocolo="http/1.0", corpo=b"Not Found",
+                         campos={"connection": "close", "content-length": "9", "server": "sintetico"}, response=response)
+        with pytest.raises(a.RecusaSessao, match=motivo):
+            ad.resultado()
+        assert ad.pedidos["cdp", "pedido"].admitida is None
+    finally:
+        ad.descartar()
+
+
+def test_r4_documento404_sem_content_type_continua_recusado():
+    ad = adapter()
+    try:
+        request(ad)
+        entregar_traco_r4(ad, status=404, protocolo="http/1.0", corpo=b"Not Found",
+                         campos={"connection": "close", "content-length": "9", "server": "sintetico"})
+        with pytest.raises(a.RecusaSessao, match="CONTENT_TYPE_ASSISTIDO_INVALIDO"):
+            ad.resultado()
+        assert ad.pedidos["cdp", "pedido"].admitida is None
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("extra_antes", [True, False])
+@pytest.mark.parametrize("caso", ["omitidos", "iguais", "cookie2_omitido", "cookie_divergente", "outro_divergente", "cookie2_divergente", "cookie_sem_extra_divergente"])
+def test_r4_npl_robots_set_cookie_omitido_fetch(extra_antes, caso, tmp_path):
+    ad = adapter()
+    url = "https://portaldalegislacao.presidencia.gov.br/robots.txt"
+    ad.perfil = n.perfil_para(url)
+    ad.sessao.perfil = ad.perfil.porta
+    ad.abrir_navegacao(url, "cdp")
+    corpo = b"User-agent: *\nAllow: /\n"
+    campos = {"connection": "keep-alive", "content-encoding": "gzip", "content-type": "text/plain",
+              "date": "Mon, 30 Nov 2026 12:00:00 GMT", "etag": '"sintetico"',
+              "last-modified": "Mon, 30 Nov 2026 11:00:00 GMT",
+              "set-cookie": "TSa=SEGREDO_A; Path=/\nTSb=SEGREDO_B; Path=/",
+              "strict-transport-security": "max-age=31536000", "transfer-encoding": "chunked", "vary": "Accept-Encoding"}
+    fetch = {k: v for k, v in campos.items() if k != "set-cookie"}
+    if caso == "iguais":
+        fetch["Set-Cookie"] = campos["set-cookie"]
+    elif caso == "cookie_divergente":
+        fetch["Set-Cookie"] = "TSa=OUTRO; Path=/\nTSb=SEGREDO_B; Path=/"
+    elif caso == "outro_divergente":
+        fetch["etag"] = '"outro"'
+    elif caso == "cookie2_divergente":
+        campos["set-cookie2"] = "TSa=SEGREDO_C"
+        fetch["Set-Cookie2"] = "TSa=OUTRO"
+    elif caso == "cookie2_omitido":
+        campos["Set-Cookie2"] = "TSa=SEGREDO_C"
+    elif caso == "cookie_sem_extra_divergente":
+        campos.pop("set-cookie")
+        fetch["Set-Cookie"] = "TSa=OUTRO"
+    try:
+        ad.diagnostico = n.DiagnosticoCDP(tmp_path / "traco.jsonl", ad.sessao)
+        request(ad, url=url)
+        if caso.endswith("divergente"):
+            with pytest.raises(a.RecusaSessao, match="RESPOSTA_FETCH_NAVEGADOR_DIVERGENTE"):
+                entregar_traco_r4(ad, status=200, protocolo="http/1.1", campos=campos,
+                                 corpo=corpo, fetch_campos=fetch, extra_antes=extra_antes)
+            assert ad.pedidos["cdp", "pedido"].admitida is None
+        else:
+            entregar_traco_r4(ad, status=200, protocolo="http/1.1", campos=campos,
+                             corpo=corpo, fetch_campos=fetch, extra_antes=extra_antes)
+            resp = ad.resultado()
+            assert resp.body == corpo and resp.content_type == "text/plain"
+            assert resp.navegador_automatizado["contagens_cookies_extra_info"] == {
+                "set-cookie": 2, "set-cookie2": 1 if caso == "cookie2_omitido" else 0}
+            assert "SEGREDO" not in json.dumps(resp.navegador_automatizado)
+            assert "SEGREDO" not in json.dumps(resp.headers)
+            if caso == "omitidos":
+                linhas = [json.loads(linha) for linha in (tmp_path / "traco.jsonl").read_text().splitlines()]
+                extra = next(linha for linha in linhas if linha["evento"] == "Network.responseReceivedExtraInfo")
+                fetch_diag = next(linha for linha in linhas if linha["evento"] == "Fetch.requestPaused")
+                assert extra["headers"] == extra["headersText"] == extra["headersInterpretados"] == {
+                    "connection": 1, "content-encoding": 1, "content-type": 1, "date": 1, "etag": 1,
+                    "last-modified": 1, "set-cookie": 2, "strict-transport-security": 1,
+                    "transfer-encoding": 1, "vary": 1}
+                assert fetch_diag["responseHeaders"] == {k: v for k, v in extra["headers"].items() if k != "set-cookie"}
+    finally:
+        ad.diagnostico.fechar()
+        ad.descartar()
+    assert ad.sessao._memoria == 0
 
 
 @pytest.mark.parametrize("comprimido", [False, True])
