@@ -425,7 +425,7 @@ def test_snapshot_recusa_vinculo_quebrado_antes_de_publicar(
 
 
 def test_cobertura_legado_migracao_real_nao_inferida():
-    from importlib.resources import files
+    from importlib import import_module
 
     conn = sqlite3.connect(":memory:")
     try:
@@ -433,11 +433,7 @@ def test_cobertura_legado_migracao_real_nao_inferida():
         conn.execute("INSERT INTO capture VALUES ('planalto','captura_direta')")
         antes = cobertura(conn, "planalto")
         assert antes["automatico"]["capturas"] is None
-        conn.executescript(
-            files("freoa_verifica")
-            .joinpath("store/migrations/018_sessao_assistida.sql")
-            .read_text(encoding="utf-8")
-        )
+        import_module("freoa_verifica.store.migrations.018_sessao_assistida").migrar(conn)
         out = cobertura(conn, "planalto")
         assert out["contagem_parcial"] is True
         assert out["modalidade_desconhecida"]["capturas"] == 1
