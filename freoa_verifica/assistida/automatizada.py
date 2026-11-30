@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import hashlib
+import ctypes
+import os
 import re
 import threading
 import time
@@ -92,6 +94,166 @@ class TaxaNavegador:
 
 
 TAXA = TaxaNavegador()
+
+
+class _ContabilidadeJob(ctypes.Structure):
+    _fields_ = [
+        (nome, ctypes.c_longlong) for nome in (
+            "TotalUserTime", "TotalKernelTime", "ThisPeriodTotalUserTime", "ThisPeriodTotalKernelTime")
+    ] + [(nome, a.w.DWORD) for nome in (
+        "TotalPageFaultCount", "TotalProcesses", "ActiveProcesses", "TotalTerminatedProcesses")]
+
+
+class EncerramentoAtivo:
+    """Prova de saída do Job mantido aberto; só o headless usa este caminho."""
+
+    def __init__(self, proc):
+        self.proc = proc
+        self.saida_confirmada = False
+        self.limpeza_pendente = False
+
+    def fechar(self):
+        job = getattr(self.proc, "_fv_job", None)
+        if not job:
+            raise a.RecusaSessao("CONTENCAO_ASSISTIDA_INDISPONIVEL")
+        kernel, _ = a._dlls()
+        kernel.TerminateJobObject.argtypes = (a.w.HANDLE, a.w.UINT)
+        kernel.QueryInformationJobObject.argtypes = (
+            a.w.HANDLE, ctypes.c_int, ctypes.c_void_p, a.w.DWORD, ctypes.c_void_p)
+        kernel.CloseHandle.argtypes = (a.w.HANDLE,)
+        try:
+            if not kernel.TerminateJobObject(job, 1):
+                raise a.RecusaSessao("TERMINO_JOB_NAVEGADOR_FALHOU")
+            limite = time.monotonic() + a.PRAZO_SAIDA_NAVEGADOR_S
+            while True:
+                info = _ContabilidadeJob()
+                if not kernel.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+                    raise a.RecusaSessao("CONSULTA_JOB_NAVEGADOR_FALHOU")
+                # A saída do principal isoladamente não prova a dos filhos,
+                # inclusive os que não têm --user-data-dir na linha de comando.
+                if info.ActiveProcesses == 0 and self.proc.poll() is not None:
+                    self.saida_confirmada = True
+                    return
+                restante = limite - time.monotonic()
+                if restante <= 0:
+                    raise a.RecusaSessao("SAIDA_ASSISTIDA_NAO_CONFIRMADA")
+                time.sleep(min(a.INTERVALO_LIMPEZA_S, restante))
+        finally:
+            # KILL_ON_JOB_CLOSE continua sendo a contenção de emergência, mesmo
+            # se a consulta falhar; nesse caso nenhum resultado é entregue.
+            kernel.CloseHandle(job)
+            self.proc._fv_job = None
+
+    def limpar(self, path, raiz):
+        path = a._perfil_confinado(path, raiz)
+        if not self.saida_confirmada:
+            a._marcar_limpeza_pendente(path, "SAIDA_ASSISTIDA_NAO_CONFIRMADA")
+            raise a.RecusaSessao("SAIDA_ASSISTIDA_NAO_CONFIRMADA")
+        if not path.exists():
+            return
+        for tentativa in range(a.TENTATIVAS_LIMPEZA):
+            try:
+                a.shutil.rmtree(path)
+                return
+            except FileNotFoundError:
+                if not path.exists():
+                    return
+            except OSError:
+                pass
+            if tentativa < a.TENTATIVAS_LIMPEZA - 1:
+                time.sleep(a.INTERVALO_LIMPEZA_S)
+        self.limpeza_pendente = True
+        a._marcar_limpeza_pendente(path, "REMOCAO_PERFIL_NAVEGADOR_FALHOU")
+
+
+class DiagnosticoCDP:
+    """JSONL opt-in: sem URLs, valores, corpos, cookies ou IDs livres."""
+
+    NOMES = frozenset({
+        "accept", "accept-language", "accept-ranges", "authorization", "cache-control", "connection",
+        "content-encoding", "content-length", "content-type", "cookie", "date", "etag", "expires", "host",
+        "keep-alive", "last-modified", "location", "pragma", "referer", "server", "set-cookie",
+        "strict-transport-security", "transfer-encoding", "user-agent", "vary", "via", "x-content-type-options",
+    })
+
+    def __init__(self, path, sessao=None):
+        self.path = path
+        self.sessao = sessao
+        self.total = 0
+        self.pendentes = []
+
+    def fechar(self):
+        for _, _, reserva in self.pendentes:
+            if self.sessao:
+                self.sessao.liberar(reserva)
+        self.pendentes.clear()
+
+    @staticmethod
+    def identificador(valor):
+        # Mesmo um ID inesperado contendo segredo não vaza no diagnóstico.
+        return hashlib.sha256(str(valor).encode("utf-8")).hexdigest()[:24] if valor is not None else None
+
+    @classmethod
+    def contar(cls, pares):
+        contagens = {}
+        for nome, valor in pares:
+            nome = nome.lower() if isinstance(nome, str) else "outros"
+            nome = nome if nome in cls.NOMES else "outros"
+            contagens[nome] = contagens.get(nome, 0) + (len(valor.split("\n")) if isinstance(valor, str) else 1)
+        return contagens
+
+    def registrar(self, obj, etapa, *, principal=True):
+        if self.total >= 10000:
+            return
+        self.total += 1
+        p = obj.get("params", {})
+        linha = {"evento": obj["method"], "etapa": etapa, "sequencia": self.total,
+                 "requestId": self.identificador(p.get("requestId"))}
+        if "networkId" in p:
+            linha["networkId"] = self.identificador(p["networkId"])
+        for campo, headers in (("headers", p.get("headers")), ("responseHeaders", p.get("responseHeaders")),
+                               ("response.headers", p.get("response", {}).get("headers"))):
+            if isinstance(headers, dict):
+                linha[campo] = self.contar(headers.items())
+            elif isinstance(headers, list):
+                linha[campo] = self.contar((h.get("name"), h.get("value")) for h in headers if isinstance(h, dict))
+        if isinstance(p.get("headersText"), str):
+            # Conta linhas sem publicar status/reason ou valores de cabeçalhos.
+            linha["headersText"] = self.contar(
+                (l.split(":", 1)[0], "") for l in p["headersText"].split("\r\n")[1:] if ":" in l)
+            try:
+                campos = t._campos_estritos(p["headersText"].encode("latin-1"))
+                linha["headersInterpretados"] = self.contar(
+                    (nome, valor) for nome, valores in campos.items() for valor in valores)
+            except (UnicodeError, ValueError):
+                linha["headersTextInvalido"] = True
+        if type(p.get("statusCode")) is int and 100 <= p["statusCode"] <= 599:
+            linha["statusCode"] = p["statusCode"]
+        if type(p.get("responseStatusCode")) is int and 100 <= p["responseStatusCode"] <= 599:
+            linha["statusCode"] = p["responseStatusCode"]
+        if isinstance(p.get("response"), dict):
+            r = p["response"]
+            if r.get("protocol") in {"http/1.0", "http/1.1", "h2", "h3"}:
+                linha["protocolo"] = r["protocol"]
+        texto = json.dumps(linha, sort_keys=True) + "\n"
+        chave = linha.get("networkId", linha["requestId"])
+        if not principal:
+            # ExtraInfo pode preceder requestWillBeSent. Só retemos a projeção
+            # sem segredos, nunca a mensagem CDP; subrecursos não chegam ao arquivo.
+            if len(self.pendentes) < 128:
+                reserva = len(texto) * 4 + 4096
+                if self.sessao:
+                    self.sessao.reservar(reserva)
+                self.pendentes.append((chave, texto, reserva))
+            return
+        with self.path.open("a", encoding="utf-8") as arquivo:
+            for pendente in tuple(self.pendentes):
+                if pendente[0] == chave:
+                    arquivo.write(pendente[1])
+                    self.pendentes.remove(pendente)
+                    if self.sessao:
+                        self.sessao.liberar(pendente[2])
+            arquivo.write(texto)
 
 
 def robots_permite(texto, url):
@@ -219,6 +381,7 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.resposta_fetch = None
         self.prova_fetch = {}
         self.codificados_fetch = 0
+        self.diagnostico = None
 
     def _padrao_fetch(self):
         # CDP usa glob, não regex: até os metacaracteres da URL são literais.
@@ -361,6 +524,21 @@ class AdaptadorNavegador(AdaptadorCDP):
         super()._observar(curso, "loadingFinished", f.fim)
 
     def _processar(self, obj):
+        metodo, p = obj.get("method"), obj.get("params", {})
+        if self.diagnostico and obj.get("sessionId") == self.sid_navegacao and self.url_navegacao:
+            rid = p.get("networkId") if metodo == "Fetch.requestPaused" else p.get("requestId")
+            curso = self.pedidos.get((self.sid_navegacao, rid))
+            if metodo in {
+                "Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo", "Network.responseReceived",
+                "Network.responseReceivedExtraInfo", "Network.responseReceivedEarlyHints", "Network.dataReceived",
+                "Network.loadingFinished", "Network.loadingFailed", "Fetch.requestPaused",
+            }:
+                principal = curso is not None or (
+                    metodo == "Network.requestWillBeSent" and p.get("type") == "Document"
+                    and self.sid_navegacao in self.alvos and p.get("frameId") == self.alvos[self.sid_navegacao].raiz)
+                url_diagnostico = curso.url if curso is not None else self.url_navegacao
+                self.diagnostico.registrar(obj, "robots" if urlsplit(url_diagnostico).path == "/robots.txt" else "documento",
+                                           principal=principal)
         if obj.get("method") == "Fetch.requestPaused":
             super()._processar(obj)  # Ambiente, prazo, canal e gramática dos IDs.
             return self._pausar_resposta(obj.get("sessionId"), obj.get("params", {}))
@@ -515,7 +693,13 @@ def executar(url, *, home=None):
     a.proteger_diretorio(raiz)
     with a.lock_sessao(raiz), ExitStack() as limpeza:
         path = a.preparar_diretorio(home)
-        limpeza.callback(a.limpar_diretorio, path, raiz)
+        encerramento = None
+        def limpar_perfil():
+            if encerramento is None:
+                a.limpar_diretorio(path, raiz)
+            else:
+                encerramento.limpar(path, raiz)
+        limpeza.callback(limpar_perfil)
         # Configuração explícita só no perfil efêmero e só para a origem aprovada.
         # O cabeçalho fixo continua obrigatório e é confrontado no ExtraInfo.
         dominio = f"https://{urlsplit(url).hostname}:443,*"
@@ -531,12 +715,21 @@ def executar(url, *, home=None):
         perfil = perfil_para(f"https://{urlsplit(url).hostname}/robots.txt")
         sessao = SessaoNavegador(perfil.porta, navegador=nome)
         proc, leitura, escrita = a.lancar_pipe(exe, path, "about:blank", automatizado=True)
+        encerramento = EncerramentoAtivo(proc)
+        recursos = ExitStack()
+        limpeza.callback(recursos.close)
+        # Registra imediatamente: falha ao construir canal/adaptador também mata o Job.
+        limpeza.callback(encerramento.fechar)
+        recursos.callback(leitura.close)
+        recursos.callback(escrita.close)
         canal = CanalPipe(leitura, escrita, sessao)
         ad = AdaptadorNavegador(perfil, sessao, canal, vigia)
+        if os.environ.get("FV_0098_DIAGNOSTICO_CDP") == "1":
+            ad.diagnostico = DiagnosticoCDP(home / (path.name + "-cdp.jsonl"), sessao)
+            recursos.callback(ad.diagnostico.fechar)
         # Fechar o processo antes de fechar o pipe e apagar o perfil.
-        limpeza.callback(ad.descartar)
-        limpeza.callback(canal.fechar)
-        limpeza.callback(a.fechar_navegador, proc, path)
+        recursos.callback(ad.descartar)
+        recursos.callback(canal.fechar)
         canal.iniciar()
         ad.iniciar()
         robots_url = f"https://{urlsplit(url).hostname}/robots.txt"
@@ -549,10 +742,15 @@ def executar(url, *, home=None):
             if robots.mime != "text/plain" or not robots_permite(texto, url):
                 raise a.RecusaSessao("ROBOTS_NAVEGADOR_VEDA")
         if url == robots_url:
-            return robots
-        # O recibo do arquivo administrativo é preservado; não vira documento jurídico.
-        ad.perfil = perfil_para(url)
-        sessao.perfil = ad.perfil.porta
-        resposta = ad.navegar(url)
-        recibo = {**resposta.navegador_automatizado, "robots": robots.navegador_automatizado}
-        return replace(resposta, navegador_automatizado=recibo)
+            resposta = robots
+        else:
+            # O recibo do arquivo administrativo é preservado; não vira documento jurídico.
+            ad.perfil = perfil_para(url)
+            sessao.perfil = ad.perfil.porta
+            resposta = ad.navegar(url)
+            recibo = {**resposta.navegador_automatizado, "robots": robots.navegador_automatizado}
+            resposta = replace(resposta, navegador_automatizado=recibo)
+    if encerramento.limpeza_pendente:
+        resposta = replace(resposta, navegador_automatizado={
+            **resposta.navegador_automatizado, "avisos": ["LIMPEZA_ASSISTIDA_PENDENTE"]})
+    return resposta

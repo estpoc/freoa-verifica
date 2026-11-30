@@ -6,6 +6,7 @@ import base64
 import gzip
 import hashlib
 import time
+from types import SimpleNamespace
 from dataclasses import replace
 from pathlib import Path
 
@@ -664,3 +665,297 @@ def test_fetch_nao_substitui_contadores_reais_nem_aceita_base64_invalido(kw, mot
             ad.resultado()
     finally:
         ad.descartar()
+
+
+@pytest.mark.parametrize("falha", [None, "terminar", "consultar", "filho", "principal", "sem_job"])
+def test_encerramento_ativo_prova_job_inteiro(tmp_path, monkeypatch, falha):
+    # Principal já saiu, mas crashpad/GPU/utility podem continuar no Job.
+    agora = [0.0]
+    monkeypatch.setattr(n.time, "monotonic", lambda: agora[0])
+    monkeypatch.setattr(n.time, "sleep", lambda dt: agora.__setitem__(0, agora[0] + dt))
+    acoes = []
+    def terminar(*_):
+        acoes.append("terminar")
+        return falha != "terminar"
+    def consultar(_, classe, ponteiro, tamanho, __):
+        assert classe == 1
+        assert tamanho == n.ctypes.sizeof(ponteiro._obj)
+        acoes.append("consultar")
+        ponteiro._obj.ActiveProcesses = int(falha == "filho" or agora[0] < 0.3)
+        return falha != "consultar"
+    def fechar(*_):
+        acoes.append("fechar")
+        return True
+    kernel = SimpleNamespace(TerminateJobObject=terminar, QueryInformationJobObject=consultar, CloseHandle=fechar)
+    monkeypatch.setattr(a, "_dlls", lambda: (kernel, None))
+    monkeypatch.setattr(a, "_processos_do_perfil", lambda *_: pytest.fail("ativo dependeu de CIM"))
+    proc = SimpleNamespace(_fv_job=None if falha == "sem_job" else 123,
+                           poll=lambda: None if falha == "principal" else 0)
+    estado = n.EncerramentoAtivo(proc)
+    if falha:
+        with pytest.raises(a.RecusaSessao):
+            estado.fechar()
+        assert not estado.saida_confirmada
+    else:
+        estado.fechar()
+        assert estado.saida_confirmada and agora[0] >= 0.3
+    if falha != "sem_job":
+        assert acoes[-1] == "fechar" and proc._fv_job is None
+
+
+@pytest.mark.parametrize("saida", [False, True])
+def test_limpeza_ativa_pendente_so_entrega_apos_job_vazio(tmp_path, monkeypatch, capsys, saida):
+    raiz = tmp_path / "staging/sessoes-assistidas"
+    path = raiz / "sessao-0089-sintetica"
+    path.mkdir(parents=True)
+    estado = n.EncerramentoAtivo(SimpleNamespace())
+    estado.saida_confirmada = saida
+    tentativas = []
+    def remover(p):
+        tentativas.append(p)
+        raise PermissionError("SEGREDO_SINTETICO")
+    monkeypatch.setattr(n.a.shutil, "rmtree", remover)
+    monkeypatch.setattr(n.time, "sleep", lambda _: None)
+    if saida:
+        estado.limpar(path, raiz)
+        assert estado.limpeza_pendente and len(tentativas) == a.TENTATIVAS_LIMPEZA
+    else:
+        with pytest.raises(a.RecusaSessao, match="SAIDA_ASSISTIDA_NAO_CONFIRMADA"):
+            estado.limpar(path, raiz)
+        assert not tentativas
+    assert path.exists() and (path / ".limpeza-pendente").exists()
+    assert "SEGREDO_SINTETICO" not in capsys.readouterr().out
+
+
+def test_diagnostico_cdp_so_contagens_sem_segredos(tmp_path):
+    ad = adapter()
+    trace = tmp_path / "cdp.jsonl"
+    try:
+        ad.diagnostico = n.DiagnosticoCDP(trace)
+        request(ad)
+        entregar(ad, headers={"Content-Type": "text/html", "Set-Cookie": "TSa=SEGREDO; Path=/"})
+        ad.resultado()
+        texto = trace.read_text(encoding="utf-8")
+        assert "SEGREDO" not in texto and URL not in texto and ad.ua not in texto
+        linhas = [json.loads(l) for l in texto.splitlines()]
+        extra = next(l for l in linhas if l["evento"] == "Network.responseReceivedExtraInfo")
+        assert extra["headers"] == extra["headersText"] == {
+            "content-type": 1, "content-length": 1, "set-cookie": 1}
+        fetch = next(l for l in linhas if l["evento"] == "Fetch.requestPaused")
+        assert fetch["networkId"] == extra["requestId"]
+        assert extra["etapa"] == "documento"
+    finally:
+        ad.descartar()
+
+
+def test_diagnostico_preserva_extra_anterior_ao_pedido_sem_subrecursos(tmp_path):
+    ad = adapter()
+    trace = tmp_path / "cdp.jsonl"
+    ad.diagnostico = n.DiagnosticoCDP(trace, ad.sessao)
+    try:
+        for rid in ("pedido", "subrecurso"):
+            ad.processar({"sessionId": "cdp", "method": "Network.responseReceivedExtraInfo", "params": {
+                "requestId": rid, "headers": {"Content-Type": "text/html", "X-SEGREDO": "SEGREDO"},
+                "statusCode": 200, "blockedCookies": []}})
+        request(ad)
+        texto = trace.read_text(encoding="utf-8")
+        linhas = [json.loads(l) for l in texto.splitlines()]
+        assert [l["evento"] for l in linhas] == ["Network.responseReceivedExtraInfo", "Network.requestWillBeSent"]
+        assert [l["sequencia"] for l in linhas] == [1, 3]
+        assert "SEGREDO" not in texto
+        assert n.DiagnosticoCDP.identificador("subrecurso") not in texto
+    finally:
+        ad.diagnostico.fechar()
+        ad.descartar()
+        assert ad.sessao._memoria == 0
+
+
+@pytest.mark.parametrize("protocolo", ["http/1.1", "h2"])
+@pytest.mark.parametrize("caso", ["normal", "caixa", "cookies", "ausente", "duplicado", "duplicado_lf", "extra_ausente"])
+def test_cdp_content_type_sem_charset_e_multiplicidade(protocolo, caso):
+    ad = adapter()
+    corpo = b'<html><meta charset="windows-1252"><body>A\xe7\xe3o \x96 \x80</body></html>'
+    headers = {"Content-Type": "text/html", "Accept-Ranges": "bytes", "Connection": "Keep-Alive",
+               "Date": "Mon, 30 Nov 2026 12:00:00 GMT", "ETag": '"sintetica"', "Keep-Alive": "timeout=5",
+               "Last-Modified": "Mon, 30 Nov 2026 11:00:00 GMT", "Strict-Transport-Security": "max-age=31536000"}
+    if caso == "caixa":
+        headers = {"Content-Type": None, "cOnTeNt-TyPe": "text/html"}
+    if caso == "cookies":
+        headers["Set-Cookie"] = "TSa=a; Path=/\nTSb=b; Path=/"
+    if caso == "ausente":
+        headers["Content-Type"] = None
+    if caso == "duplicado":
+        headers["content-type"] = "text/html"
+    if caso == "duplicado_lf":
+        headers["Content-Type"] = "text/html\ntext/html"
+    # HTTP/1 apresenta campos repetidos em linhas CRLF; o mapa CDP usa LF.
+    evs = eventos(pedido(), body=corpo, headers=headers, protocolo=protocolo)
+    extra = next(e for e in evs if e.metodo == "responseReceivedExtraInfo")
+    extra.dados["headersText"] = extra.dados["headersText"].replace("Path=/\nTSb", "Path=/\r\nSet-Cookie: TSb")
+    extra.dados["headersText"] = extra.dados["headersText"].replace("text/html\ntext/html", "text/html\r\nContent-Type: text/html")
+    try:
+        request(ad)
+        pausa(ad, responseHeaders=[{"name": k, "value": item}
+                                   for k, v in extra.dados["headers"].items() for item in v.split("\n")])
+        ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {
+            "base64Encoded": True, "body": base64.b64encode(corpo).decode("ascii")}})
+        ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {}})
+        for e in evs:
+            if e.metodo == "streamResourceContent" or (caso == "extra_ausente" and e is extra):
+                continue
+            dados = dict(e.dados)
+            if e.metodo == "requestWillBeSentExtraInfo":
+                dados = {"headers": {"User-Agent": ad.ua, "Accept-Language": n.ACCEPT_LANGUAGE}, "associatedCookies": []}
+            if e.metodo == "dataReceived":
+                dados.pop("data", None)
+            if e.metodo == "loadingFinished":
+                dados["encodedDataLength"] = len(corpo) + 256
+            ad.processar({"sessionId": "cdp", "method": "Network." + e.metodo,
+                          "params": {"requestId": "pedido", **dados}})
+        if caso in {"ausente", "duplicado", "duplicado_lf", "extra_ausente"}:
+            with pytest.raises(a.RecusaSessao):
+                ad.resultado()
+        else:
+            resp = ad.resultado()
+            assert resp.body == corpo and resp.content_type == "text/html"
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("alteracao", ["cru_ausente", "cru_duplicado", "extra_repetido"])
+def test_content_type_fetch_nao_mascara_extra_invalido(alteracao):
+    ad = adapter()
+    try:
+        request(ad)
+        campos = {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(BODY))}
+        pausa(ad, responseHeaders=[{"name": k, "value": v} for k, v in campos.items()])
+        ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {
+            "base64Encoded": True, "body": base64.b64encode(BODY).decode("ascii")}})
+        ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {}})
+        for e in eventos(pedido(), body=BODY):
+            if e.metodo == "streamResourceContent":
+                continue
+            dados = dict(e.dados)
+            if e.metodo == "responseReceivedExtraInfo":
+                if alteracao == "cru_ausente":
+                    dados["headersText"] = dados["headersText"].replace("Content-Type: text/html; charset=utf-8\r\n", "")
+                elif alteracao == "cru_duplicado":
+                    dados["headersText"] = dados["headersText"].replace("\r\n\r\n", "\r\ncontent-type: text/html\r\n\r\n")
+            if e.metodo == "requestWillBeSentExtraInfo":
+                dados = {"headers": {"User-Agent": ad.ua, "Accept-Language": n.ACCEPT_LANGUAGE}, "associatedCookies": []}
+            if e.metodo == "dataReceived":
+                dados.pop("data", None)
+            if e.metodo == "loadingFinished":
+                dados["encodedDataLength"] = len(BODY) + 256
+            obj = {"sessionId": "cdp", "method": "Network." + e.metodo, "params": {"requestId": "pedido", **dados}}
+            ad.processar(obj)
+            if e.metodo == "responseReceivedExtraInfo" and alteracao == "extra_repetido":
+                ad.processar(obj)
+        with pytest.raises(a.RecusaSessao, match="EVENTO_ASSISTIDO_REPETIDO" if alteracao == "extra_repetido" else "CONTENT_TYPE_ASSISTIDO_INVALIDO"):
+            ad.resultado()
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("falha", [None, "disco", "captura", "filho"])
+def test_ciclo_ativo_so_devolve_bytes_depois_de_saida_comprovada(tmp_path, monkeypatch, falha):
+    from contextlib import nullcontext
+    import io
+    ad = adapter()
+    try:
+        request(ad)
+        entregar(ad)
+        resposta = ad.resultado()
+    finally:
+        ad.descartar()
+    url = "https://portaldalegislacao.presidencia.gov.br/robots.txt"
+    resposta = replace(resposta, body=b"User-agent: *\nAllow: /\n", mime="text/plain", status=200)
+    acoes = []
+    monkeypatch.setattr(a, "navegador_instalado", lambda _: ("brave", tmp_path / "brave.exe"))
+    monkeypatch.setattr(a, "conferir_politicas", lambda _: None)
+    monkeypatch.setattr(a, "proteger_diretorio", lambda _: None)
+    monkeypatch.setattr(a, "lock_sessao", lambda _: nullcontext())
+    monkeypatch.setattr(a, "Vigilancia", lambda *_: None)
+    monkeypatch.setattr(a, "ObservadorWindows", lambda *_: SimpleNamespace(fechar=lambda: acoes.append("observador")))
+    proc = SimpleNamespace(_fv_job=123, poll=lambda: 0)
+    monkeypatch.setattr(a, "lancar_pipe", lambda *_, **__: (proc, io.BytesIO(), io.BytesIO()))
+    monkeypatch.setattr(n, "CanalPipe", lambda *_: SimpleNamespace(iniciar=lambda: None, fechar=lambda: acoes.append("canal")))
+    def navegar(_):
+        acoes.append("captura")
+        if falha == "captura":
+            raise a.RecusaSessao("CAPTURA_SINTETICA_RECUSADA")
+        return resposta
+    monkeypatch.setattr(n, "AdaptadorNavegador", lambda *_: SimpleNamespace(
+        iniciar=lambda: None, navegar=navegar, descartar=lambda: acoes.append("adaptador")))
+    def terminar(*_):
+        acoes.append("job")
+        return True
+    def consultar(_, __, ponteiro, *___):
+        ponteiro._obj.ActiveProcesses = int(falha == "filho")
+        return True
+    def fechar(*_):
+        acoes.append("handle")
+        return True
+    monkeypatch.setattr(a, "_dlls", lambda: (SimpleNamespace(
+        TerminateJobObject=terminar, QueryInformationJobObject=consultar, CloseHandle=fechar), None))
+    monkeypatch.setattr(a, "PRAZO_SAIDA_NAVEGADOR_S", 0)
+    monkeypatch.setattr(n.time, "sleep", lambda _: None)
+    remover = a.shutil.rmtree
+    def apagar(p):
+        acoes.append("apagar")
+        assert acoes.index("job") < acoes.index("canal") < acoes.index("observador")
+        if falha == "disco":
+            raise PermissionError("SEGREDO")
+        return remover(p)
+    monkeypatch.setattr(a.shutil, "rmtree", apagar)
+    if falha in {"filho", "captura"}:
+        with pytest.raises(a.RecusaSessao, match="SAIDA_ASSISTIDA_NAO_CONFIRMADA" if falha == "filho" else "CAPTURA_SINTETICA_RECUSADA"):
+            n.executar(url, home=tmp_path)
+        if falha == "filho":
+            assert "apagar" not in acoes
+    else:
+        capturada = n.executar(url, home=tmp_path)
+        assert capturada.body == resposta.body
+        assert capturada.navegador_automatizado.get("avisos", []) == (
+            ["LIMPEZA_ASSISTIDA_PENDENTE"] if falha == "disco" else [])
+    assert acoes[:5] == ["captura", "job", "handle", "canal", "adaptador"]
+    sobras = list((tmp_path / "staging/sessoes-assistidas").glob("sessao-0089-*"))
+    assert bool(sobras) == (falha in {"filho", "disco"})
+    if falha == "disco":
+        monkeypatch.setattr(a, "_processos_do_perfil", lambda *_: set())
+        with pytest.raises(a.RecusaSessao, match="LIMPEZA_ASSISTIDA_PENDENTE"):
+            n.executar(url, home=tmp_path)
+        assert acoes.count("captura") == 1  # Recuperação bloqueia novo navegador.
+
+
+def test_bytes_admitidos_e_job_vazio_com_cim_tardio(tmp_path, monkeypatch):
+    ad = adapter()
+    try:
+        request(ad)
+        entregar(ad)
+        resposta = ad.resultado()
+    finally:
+        ad.descartar()
+    agora = [0.0]
+    monkeypatch.setattr(a.time, "monotonic", lambda: agora[0])
+    def enumerar(*_):
+        agora[0] += a.PRAZO_SAIDA_NAVEGADOR_S + 1
+        return set()  # Nenhum processo vivo, mas o CIM consumiu o prazo.
+    monkeypatch.setattr(a, "_processos_do_perfil", enumerar)
+    def terminar(*_):
+        return True
+    def consultar(_, __, ponteiro, *___):
+        ponteiro._obj.ActiveProcesses = 0
+        return True
+    def fechar(*_):
+        return True
+    monkeypatch.setattr(a, "_dlls", lambda: (SimpleNamespace(
+        TerminateJobObject=terminar, QueryInformationJobObject=consultar, CloseHandle=fechar), None))
+    proc = SimpleNamespace(_fv_job=123, poll=lambda: 0)
+    with pytest.raises(a.RecusaSessao, match="SAIDA_ASSISTIDA_NAO_CONFIRMADA"):
+        a.fechar_navegador(proc, tmp_path)  # Reproduz o mecanismo anterior.
+    proc._fv_job = 456  # Outra execução simulada, usando o encerramento ativo.
+    estado = n.EncerramentoAtivo(proc)
+    estado.fechar()
+    assert estado.saida_confirmada
+    assert resposta.body == BODY and resposta.sha256 == hashlib.sha256(BODY).hexdigest()

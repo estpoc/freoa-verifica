@@ -10,6 +10,11 @@
   `Fetch.getResponseBody` fornece base64 após Content-Encoding e antes de charset, inclusive em respostas curtas.
   `Fetch.continueResponse` envia somente o ID. Bytes, status, cabeçalhos e contadores continuam confrontados com
   os eventos Network; o observador passivo e sua recusa de streaming tardio permanecem intactos.
+- No modo ativo, a saída exige `ActiveProcesses=0` do Job ainda aberto e término do principal;
+  nenhum resultado depende de enumeração CIM. Falha de remoção do perfil após essa prova preserva
+  a sobra isolada e entrega aviso `LIMPEZA_ASSISTIDA_PENDENTE` no recibo. Sem prova de saída, recusa.
+- `FV_0098_DIAGNOSTICO_CDP=1` grava sequência CDP e multiplicidades de cabeçalhos, sem valores,
+  em `sessao-0089-*-cdp.jsonl` no home usado pelo ensaio; nomes desconhecidos são agregados e IDs pseudonimizados.
 - `fv captura --navegador URL` entrega recibo JSON. `fv config --planalto-navegador ligado|desligado` escolhe a rota
   do Planalto no home, antes da obtenção. Padrão desligado; NPL somente em captura avulsa. Não altera `verified`.
 - Aceite real pendente: neste sandbox a proteção ACL do perfil é recusada antes do lançamento do navegador.

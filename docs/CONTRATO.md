@@ -292,6 +292,15 @@ Network/ExtraInfo, e tamanho do corpo igual à soma dos `dataLength` observados.
 integral como buffer, conservando seus limites, prazos, validações de origem, TLS, conteúdo e interpretação.
 O modo passivo conserva o streaming original e continua recusando a resposta cujo comando termina tarde.
 
+Antes da entrega, o ativo termina o Job e exige `ActiveProcesses=0` com seu handle ainda aberto,
+mais término do principal. Falta dessa prova recusa a captura. Só depois dessa confirmação,
+falha de remoção do perfil preserva a sobra isolada para recuperação e acrescenta
+`avisos=["LIMPEZA_ASSISTIDA_PENDENTE"]` ao recibo. A recuperação continua bloqueando nova sessão
+se não conseguir limpar a sobra. O caminho de encerramento da sessão visível permanece intacto.
+`FV_0098_DIAGNOSTICO_CDP=1` grava JSONL por sessão no home declarado: eventos do documento principal,
+etapa robots/documento, IDs pseudonimizados e contagens de cabeçalhos, sem URLs, valores ou corpos.
+O ensaio real usa home dentro do basetemp. Ver `0098-nota-execucao-encerramento-diagnostico.md`.
+
 `fv --home DIRETORIO config` consulta a opção local. `config --planalto-navegador ligado|desligado` a grava em
 `navegador-0098.json`. A ausência do arquivo equivale a desligado. Ligado exige Brave disponível e ambiente aprovado
 pela verificação de política, ACL, inventário e vigilância da 0089; ausência ou recusa do motor não acionam HTTP.
