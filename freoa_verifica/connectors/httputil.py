@@ -82,6 +82,7 @@ def _politica(kw: Mapping[str, Any]) -> tuple:
         kw.get("max_bytes", _MAX_BYTES), kw.get("max_redirects", _MAX_REDIRECTS),
         kw.get("check_challenge", True), kw.get("ignore_challenge_kinds") or frozenset(),
         kw.get("expected_content"),
+        kw.get("fonte"),
     )
 
 
@@ -131,6 +132,7 @@ def _connector_fetch(
     expected_content: str | None = None,
     antes_do_salto: Any = None,
     repeticao: int | None = None,
+    fonte: str | None = None,
 ) -> Response:
     timeout = restante(timeout)
     if timeout <= 0:
@@ -155,6 +157,7 @@ def _connector_fetch(
             **({"sink": sink} if sink is not None else {}),
             **({"antes_do_salto": antes_do_salto} if antes_do_salto is not None else {}),
             **({"repeticao": repeticao} if repeticao is not None else {}),  # None = padrão do transporte
+            **({"fonte": fonte} if fonte is not None else {}),
         )
     except Unavailable:
         raise  # recusa de salto pela guarda: já classificada
@@ -164,11 +167,12 @@ def _connector_fetch(
     _checar_desafio(
         resp, url, sink=sink, check_challenge=check_challenge,
         ignore_challenge_kinds=ignore_challenge_kinds, expected_content=expected_content,
+        fonte=fonte,
     )
     return resp
 
 
-_CHAVES_DESAFIO = ("check_challenge", "ignore_challenge_kinds", "expected_content")
+_CHAVES_DESAFIO = ("check_challenge", "ignore_challenge_kinds", "expected_content", "fonte")
 
 
 def _checar_desafio(
@@ -179,6 +183,7 @@ def _checar_desafio(
     check_challenge: bool = True,
     ignore_challenge_kinds: frozenset[str] | None = None,
     expected_content: str | None = None,
+    fonte: str | None = None,
 ) -> None:
     if not check_challenge:
         return
@@ -191,6 +196,7 @@ def _checar_desafio(
             status=resp.status, headers=resp.headers, body=sample,
             expected_content=expected_content, parcial=sink is not None and len(sample) >= 65536,
             content_type=resp.content_type,
+            fonte=fonte,
         )
     except RespostaInvalida as exc:  # corpo não interpretável (charset): nunca sucesso (decisão 0061)
         if sink is not None:

@@ -48,6 +48,7 @@ def detect_challenge(
     expected_content: str | None = None,
     parcial: bool = False,
     content_type: str | None = None,
+    fonte: str | None = None,
 ) -> ChallengeDetected | None:
     """Retorna ChallengeDetected se a resposta for desafio; senão None.
 
@@ -60,7 +61,7 @@ def detect_challenge(
         if name in hdrs:
             return ChallengeDetected(kind)
 
-    text = texto_da_resposta(body, content_type or hdrs.get("content-type"), parcial=parcial)
+    text = texto_da_resposta(body, content_type or hdrs.get("content-type"), parcial=parcial, fonte=fonte)
     if text:
         if status in (None, 200) and expected_content and re.search(expected_content, text, re.I):
             return None

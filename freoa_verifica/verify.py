@@ -29,7 +29,7 @@ from freoa_verifica.temporal import (
 )
 from freoa_verifica.textcmp import ALGO_VERSION as TEXTCMP_VERSION
 from freoa_verifica.textcmp import compare
-from freoa_verifica.texto_resposta import ORIGEM_LEGADO
+from freoa_verifica.texto_resposta import ORIGEM_LEGADO, ORIGEM_PADRAO_FONTE
 from freoa_verifica.aliases import WorkKey
 
 POLICY_VERSION = "verify-r5-1"
@@ -1269,7 +1269,7 @@ def populate_from_parsed(
     )
     # Modelo de fonte reprocessável só com decisão de interpretação; sem ela, nada se grava (F-26, decisão 0066).
     if source_id in store_repo.FONTES_COMPILADAS and not store_repo.decisao_registrada(
-            *store_repo.interpretacao_do_recibo(resp)[1:]):
+            *store_repo.interpretacao_do_recibo(resp, fonte="planalto" if source_id == "planalto" else None)[1:]):
         raise store_repo.interpretacao_indisponivel(digest, url)
 
     # garante source
@@ -1341,10 +1341,10 @@ def populate_from_parsed(
         url=url,
         fetched_at=fetched,
         quarantined=document.quarantined,
-        # Mesma declaração que a obra relida do banco traz (0065): captura sem Content-Type é prova degradada.
-        proveniencia=({"interpretacao": ORIGEM_LEGADO} if conn.execute(
-            "SELECT origem_da_codificacao FROM capture WHERE id=?", (capture_id,)).fetchone()[0] == ORIGEM_LEGADO
-            else None),
+        # Mesma origem que a obra relida do banco traz (0065 e 0099).
+        proveniencia=({"interpretacao": origem} if (origem := conn.execute(
+            "SELECT origem_da_codificacao FROM capture WHERE id=?", (capture_id,)).fetchone()[0])
+            in (ORIGEM_LEGADO, ORIGEM_PADRAO_FONTE) else None),
         source_id=source_id,
         acervo_ate=acervo_ate,
         # C6: a marca persistida da captura (a existente prevalece sobre a regravação idêntica).

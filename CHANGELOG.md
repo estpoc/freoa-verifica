@@ -2,6 +2,10 @@
 
 ## Não publicado
 
+- **0099 — padrão de codificação do Planalto em captura nova.** HTML com `Content-Type: text/html`, sem
+  charset, BOM, meta efetivo ou declaração XML e inválido em UTF-8 admite windows-1252 somente com a fonte
+  explicitada pelo conector. Recibo, derivado e `proveniencia.interpretacao` registram `padrao_da_fonte_whatwg`.
+  UTF-8 válido e declarações mantêm precedência; releitura legada conserva a conferência da 0065.
 - **0098 — captura por Brave headless identificado.** Nova porta `transport.capturar_navegador`, com bytes brutos e
   validações da 0089, perfil efêmero, UA nativo mais identificação do projeto, idioma fixo, robots na própria sessão,
   intervalo mínimo de 2 s por host e nenhuma repetição automática. Proveniência `navegador_automatizado` conservada

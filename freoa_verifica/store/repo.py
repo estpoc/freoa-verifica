@@ -18,7 +18,7 @@ class IdentityConflict(Exception):
     """Identidade já existe com atributos incompatíveis."""
 
 
-def interpretacao_do_recibo(resp: Response) -> tuple[str | None, str | None, str | None]:
+def interpretacao_do_recibo(resp: Response, *, fonte: str | None = None) -> tuple[str | None, str | None, str | None]:
     """(content_type cru, codec, origem) da interpretação única do corpo, para o recibo (FIX18/F-22, decisão 0064).
 
     Sem Content-Type conhecido, a decisão vem só dos bytes, como prova degradada (`legado_sem_cabecalho`, decisão
@@ -36,7 +36,7 @@ def interpretacao_do_recibo(resp: Response) -> tuple[str | None, str | None, str
             return None, None, None
         return None, legado.codificacao, legado.origem
     try:
-        decisao = interpretar(resp.body, content_type)
+        decisao = interpretar(resp.body, content_type, fonte=fonte)
     except RespostaInvalida:
         return content_type, None, None
     return content_type, decisao.codificacao, decisao.origem
@@ -111,7 +111,7 @@ def save_capture(
     if digest != resp.sha256:
         raise ValueError("sha256 da resposta diverge do corpo")
     size = len(resp.body)
-    content_type, codificacao, origem = interpretacao_do_recibo(resp)
+    content_type, codificacao, origem = interpretacao_do_recibo(resp, fonte="planalto" if source_id == "planalto" else None)
     blobs.put_blob(resp.body, home=home or data_home())
     capture_id = new_ulid()
     conn.execute(
@@ -627,6 +627,8 @@ def persist_parsed_document(
         if (cap is not None and cap[0] in FONTES_COMPILADAS and not decisao_registrada(cap[3], cap[4])
                 and not decisao_registrada(cap[5], cap[6])):
             raise interpretacao_indisponivel(cap[1], cap[2])
+        if cap is not None and cap[4] == "padrao_da_fonte_whatwg":
+            interpretacao = (cap[3], cap[4], None)  # 0099: a origem acompanha também o derivado.
     text_sha = hashlib.sha256((document.text or "").encode("utf-8")).hexdigest()
     extract_id = new_ulid()
     conn.execute(

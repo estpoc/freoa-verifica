@@ -68,6 +68,7 @@ def perfil_para(url):
                                frozenset({"text/html", "application/xhtml+xml", "text/plain"})),),
             PERFIS["planalto"].porta.cookies_admitidos,
             "0098: documento público, com robots conferido na sessão.",
+            fonte_interpretacao="planalto",
         ), "documento", None,
     )
 
@@ -642,7 +643,7 @@ class AdaptadorNavegador(AdaptadorCDP):
             reserva = len(c.resposta.body) * 8 + 8192
             self.sessao.reservar(reserva)
             try:
-                texto = texto_do_response(c.resposta)
+                texto = texto_do_response(c.resposta, fonte="planalto")
                 if re.search(
                     r"<meta\b[^>]{0,4096}\bhttp-equiv\s*=\s*(?:\"\s*refresh\s*\"|'\s*refresh\s*'|refresh)(?=\s|/|>)",
                     texto, re.I,

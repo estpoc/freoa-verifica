@@ -189,7 +189,7 @@ class PlanaltoConnector(Connector):
             cand = self.resolve({"tipo": "LEI", "numero": 6404, "ano": 1976})
             assert cand is not None
             resp = self.fetch(cand)
-            texto = texto_do_response(resp)
+            texto = texto_do_response(resp, fonte="planalto")
             ok = "6.404" in texto or "6404" in texto
             probes.append(
                 HealthProbe("positivo", "ok" if ok else "failed", cand.url)
@@ -205,7 +205,7 @@ class PlanaltoConnector(Connector):
             else:
                 connector_fetch(
                     urls[0], hosts=self.hosts, path_prefixes=self.path_prefixes,
-                    mimes=self.mimes, user_agent=self.user_agent, timeout=20.0,
+                    mimes=self.mimes, user_agent=self.user_agent, timeout=20.0, fonte="planalto",
                     reclassificar=_reclassificar_recusa,
                 )
             probes.append(HealthProbe("negativo", "failed", "esperava 404"))
@@ -314,7 +314,7 @@ class PlanaltoConnector(Connector):
             # Repetição (502/503/504, falha antes do status) é política do transporte; aqui só se troca de URL.
             try:
                 return connector_fetch(url, hosts=self.hosts, path_prefixes=self.path_prefixes,
-                    mimes=self.mimes, user_agent=self.user_agent, timeout=180.0,
+                    mimes=self.mimes, user_agent=self.user_agent, timeout=180.0, fonte="planalto",
                     min_bytes_per_second=256, max_bytes=30 * 1024 * 1024, reclassificar=_reclassificar_recusa)
             except Unavailable as exc:
                 last_err = exc
@@ -326,7 +326,7 @@ class PlanaltoConnector(Connector):
         from freoa_verifica.parsers.isolated import parse_ou_indisponivel
         # Texto da interpretação única (Content-Type do Response); os bytes seguem só para captura e hash (F-22).
         # Captura relida chega com o Content-Type persistido no recibo ou nem chega aqui (FIX18, decisão 0064).
-        return parse_ou_indisponivel("planalto", texto_do_response(resp), 300.0, base_url=resp.final_url)
+        return parse_ou_indisponivel("planalto", texto_do_response(resp, fonte="planalto"), 300.0, base_url=resp.final_url)
 
     def resolve_alterador_date(self, tipo: str, numero: int | str, ano: int) -> str | None:
         """Resolve data completa via Senado quando o Planalto cita só o ano."""

@@ -188,6 +188,7 @@ class PerfilPortaAssistida:
     fundamento_publico: str
     max_bytes: int = MAX_BYTES
     max_capturas: int = 50
+    fonte_interpretacao: str | None = None  # explícita no perfil do conector (0099), nunca no conteúdo
 
     def __post_init__(self):
         try:
@@ -351,7 +352,7 @@ def texto_comparavel_assistido(
         corpo = corpo[:fim]
     elif fonte != "normas_leg":
         return None
-    return extrair(interpretar(corpo, resposta.content_type).texto)
+    return extrair(interpretar(corpo, resposta.content_type, fonte="planalto" if fonte == "planalto" else None).texto)
 
 
 def comparar_capturas_assistidas(
@@ -1041,10 +1042,11 @@ class _CapturaAssistidaEmCurso:
                         body=amostra,
                         parcial=len(corpo) > len(amostra),
                         content_type=content_type,
+                        fonte=self._perfil.fonte_interpretacao,
                     )
                     if desafio is not None:
                         raise HTTPStatusError(headers.status, desafio=str(desafio.args[0]))
-                    decisao = interpretar(corpo, content_type)
+                    decisao = interpretar(corpo, content_type, fonte=self._perfil.fonte_interpretacao)
                 except RespostaInvalida:
                     raise RespostaInvalida("INTERPRETACAO_ASSISTIDA_INVALIDA") from None
             if not sessao.status_admitido(self._url, headers.status):
@@ -1316,7 +1318,7 @@ def _validar_framing(response, cru: bytes) -> int | None:
 _AMOSTRA_DESAFIO = 65536
 
 
-def _desafio_na_resposta(response) -> str | None:
+def _desafio_na_resposta(response, *, fonte: str | None = None) -> str | None:
     """Tipo de desafio visto em resposta de erro (cabeçalho de borda ou amostra do corpo).
 
     Lê em laço até 64 KiB ou o fim do corpo, qualquer que seja a fragmentação, e procura o marcador
@@ -1347,6 +1349,7 @@ def _desafio_na_resposta(response) -> str | None:
             status=response.status, headers=headers, body=bytes(amostra), parcial=len(amostra) >= _AMOSTRA_DESAFIO,
             # Todas as linhas de Content-Type (getheader as junta): duplicado é ambíguo, não "vale a última" (FIX17).
             content_type=response.getheader("Content-Type") or None,
+            fonte=fonte,
         )
     except RespostaInvalida as exc:
         raise RespostaInvalida(str(exc), http=_failure_http(response)) from exc
@@ -1984,6 +1987,7 @@ def _percorrer(
     session: Session | None = None,
     sink: BinaryIO | None = None,
     antes_do_salto: Callable[[str], None] | None = None,
+    fonte: str | None = None,
 ) -> Response:
     """Percurso bruto dos saltos: levanta a exceção original; `_fetch_once` a classifica."""
     original = url
@@ -2071,7 +2075,7 @@ def _percorrer(
                 )
             if response.status in (301, 302, 303, 307, 308):
                 # Desafio no salto (cabeçalho de borda ou corpo): não segue Location (FIX16/F-21).
-                desafio = _desafio_na_resposta(response)
+                desafio = _desafio_na_resposta(response, fonte=fonte)
                 if desafio:
                     saltos[-1]["desafio"] = desafio  # a guarda bloqueia este host, apesar do status de redirecionamento
                     raise HTTPStatusError(response.status, http=_failure_http(response), desafio=desafio)
@@ -2118,7 +2122,7 @@ def _percorrer(
                 raise HTTPStatusError(
                     response.status,
                     http=_failure_http(response),
-                    desafio=_desafio_na_resposta(response),
+                    desafio=_desafio_na_resposta(response, fonte=fonte),
                 )
             raw_type = response.getheader("Content-Type", "") or ""
             if "," in raw_type:
@@ -2246,6 +2250,7 @@ def fetch(
     repeticao: int = REPETICOES_PADRAO,
     idempotente: bool = False,
     antes_do_salto: Callable[[str], None] | None = None,
+    fonte: str | None = None,
 ) -> Response:
     """Baixa URL HTTPS com IP fixado, validando cada redirecionamento.
 
@@ -2328,6 +2333,7 @@ def fetch(
                                 session=session,
                                 estado=estado,
                                 antes_do_salto=antes_do_salto,
+                                **({"fonte": fonte} if fonte is not None else {}),
                                 **({"sink": output} if output is not None else {}),
                             )
                             break

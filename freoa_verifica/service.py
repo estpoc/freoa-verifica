@@ -57,7 +57,7 @@ from freoa_verifica.parsers.model import (
 from freoa_verifica.store import blobs, repo
 from freoa_verifica.store.db import connect, data_home
 from freoa_verifica.temporal import _parse_iso, today_sp
-from freoa_verifica.texto_resposta import (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERIDO, content_type_do_response,
+from freoa_verifica.texto_resposta import (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERIDO, ORIGEM_PADRAO_FONTE, content_type_do_response,
                                            interpretar_legado_padrao)
 from freoa_verifica.transport import _CIRCUIT_BREAKERS, Response
 from freoa_verifica import situacao  # C2
@@ -199,10 +199,9 @@ class _InterpretacaoIndisponivel(Exception):
 
 
 def _proveniencia(cap: dict | None, derivado: dict | None = None) -> dict | None:
-    """`{interpretacao: "legado_sem_cabecalho" | "legado_padrao_da_fonte_conferido"}` (experimental, 0065 e emenda)
-    se o texto vem de captura lida sem Content-Type: prova degradada, declarada em toda resposta pública que o entrega."""
+    """Origem da interpretação legada (0065) ou padrão explícito da fonte (0099), declarada na resposta pública."""
     origem = (cap or {}).get("origem_da_codificacao") or (derivado or {}).get("interpretacao_origem")
-    out = {"interpretacao": origem} if origem in (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERIDO) else {}
+    out = {"interpretacao": origem} if origem in (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERIDO, ORIGEM_PADRAO_FONTE) else {}
     if (cap or {}).get("modalidade_acesso") in {"sessao_assistida", "navegador_automatizado"}:
         out.update(modalidade_acesso=cap["modalidade_acesso"], procedencia=cap.get("procedencia"))
     return out or None
@@ -1212,7 +1211,7 @@ class Verifica:
         body = blobs.get_blob(row['sha256'], home=self.home)
         response = Response(row['url'], row['final_url'], row['status'], headers, body, row['sha256'],
                             row['fetched_at'], [], row['mime'], content_type=ctype or "")
-        decisao = repo.interpretacao_do_recibo(response)
+        decisao = repo.interpretacao_do_recibo(response, fonte="planalto" if row['source_id'] == "planalto" else None)
         if decisao == (None, None, None) and not ctype:
             padrao = interpretar_legado_padrao(body, row['source_id'])
             if padrao is not None:
@@ -4157,7 +4156,8 @@ class Verifica:
                         },
                     }
                 conferida = padrao
-        text = conferida.texto if conferida is not None else texto_para_exibicao(body, ctype)
+        text = conferida.texto if conferida is not None else texto_para_exibicao(
+            body, ctype, fonte="planalto" if cap.get("source_id") == "planalto" else None)
         if not text:
             text = f"[binário {cap.get('mime') or 'application/octet-stream'}; {len(body)} bytes]"
         slice_ = text[offset : offset + max_chars]
@@ -4192,6 +4192,9 @@ class Verifica:
                if cap.get("source_id") == "normas_leg" else {}),
             **({} if ctype else {"proveniencia": {
                 "interpretacao": ORIGEM_LEGADO_CONFERIDO if conferida is not None else ORIGEM_LEGADO}}),
+            **({"proveniencia": {**(_proveniencia(cap) or {}),
+                                 **({"recibo": recibo_assistido} if recibo_assistido is not None else {})}}
+               if cap.get("origem_da_codificacao") == ORIGEM_PADRAO_FONTE else {}),
         }
 
     def _capacidade_e_recorte(self, cid: str, coverage: dict[str, Any]) -> tuple[str, dict[str, Any]]:

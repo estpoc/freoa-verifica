@@ -1,4 +1,4 @@
-"""Eventos sintéticos da 0098; sem navegador, rede ou fixture real."""
+"""Eventos simulados da 0098; sem navegador ou rede; a 0099 reutiliza a fixture real da LSA."""
 
 import json
 import ast
@@ -23,6 +23,62 @@ from tests.assistida_0089_util import CanalSintetico, VigiaSintetico, URL, BODY,
 from tests.test_transport_assistida_0089 import eventos, pedido
 
 NATIVO = "Mozilla/5.0 HeadlessChrome/158.0.0.0 Safari/537.36"
+
+
+def test_0099_porta_navegador_lsa_recibo_derivado_e_proveniencia(tmp_path, monkeypatch):
+    from freoa_verifica.connectors.guarda import da_chamada
+    from freoa_verifica.service import Verifica
+    from freoa_verifica.store import repo
+    from freoa_verifica.texto_resposta import ORIGEM_PADRAO_FONTE
+    from freoa_verifica.verify import WorkKey
+
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    corpo = (Path(__file__).parent / "fixtures" / "planalto_lei_6404_1976.html").read_bytes()
+    ad = adapter()
+    try:
+        request(ad)
+        entregar(ad, body=corpo, headers={"Content-Type": "text/html"})
+        resp = ad.resultado()
+        assert resp.body == corpo and resp.sha256 == hashlib.sha256(corpo).hexdigest()
+        captura = ad.pedidos["cdp", "pedido"].admitida
+        assert (captura.codificacao, captura.origem_da_codificacao) == ("cp1252", ORIGEM_PADRAO_FONTE)
+        monkeypatch.setattr(t, "capturar_navegador", lambda *args, **kw: resp)
+        n.config_gravar(tmp_path, True)
+        with Verifica(home=tmp_path) as svc:
+            con = svc._get("planalto")
+            con.home = tmp_path
+            cand = replace(con.resolve({"tipo": "LEI", "numero": 6404, "ano": 1976}), url=URL)
+            with da_chamada():
+                obtida = con.fetch(cand)
+                doc = con.parse(obtida)
+            svc.conn.execute("INSERT INTO source(id, authority, profile, hosts_json) "
+                             "VALUES ('planalto','Planalto','planalto','[]')")
+            repo.save_capture(svc.conn, obtida, "planalto", home=tmp_path)
+            svc.indexar_obra(source_id="planalto", work_key=WorkKey("federal", "lei", "6404", 1976),
+                             document=doc, body=obtida.body, content_type=obtida.content_type,
+                             url=obtida.final_url, fetched_at=obtida.fetched_at, label="Lei 6.404/1976")
+            disp = svc.obter_dispositivo("art. 1º da Lei 6.404/1976")
+            assert disp["status"] == "encontrada", disp
+            assert disp["proveniencia"]["interpretacao"] == ORIGEM_PADRAO_FONTE
+            cap = svc.conn.execute("SELECT * FROM capture WHERE sha256=?", (resp.sha256,)).fetchone()
+            assert (cap["content_type"], cap["codificacao"], cap["origem_da_codificacao"]) == (
+                "text/html", "cp1252", ORIGEM_PADRAO_FONTE)
+            der = svc.conn.execute("SELECT interpretacao_codificacao, interpretacao_origem "
+                                   "FROM parsed_document WHERE capture_id=?", (cap["id"],)).fetchone()
+            assert tuple(der) == ("cp1252", ORIGEM_PADRAO_FONTE)
+            ev = svc.obter_evidencia(cap["id"])
+            assert ev["proveniencia"]["interpretacao"] == ORIGEM_PADRAO_FONTE
+            assert ev["proveniencia"]["recibo"]["sha256"] == resp.sha256
+            ver = svc.verificar_citacao("art. 1º da Lei 6.404/1976", trecho=disp["texto"])
+            assert ver["text"]["status"] == "verified", ver
+            assert ver["text"]["evidence"][0]["proveniencia"]["interpretacao"] == ORIGEM_PADRAO_FONTE
+            assert svc.reprocessar_capturas()["falhas"] == []
+            # Mesmo após releitura e reabertura, origem nova e recibo são reproduzidos.
+            assert repo.get_capture(svc.conn, cap["id"])["origem_da_codificacao"] == ORIGEM_PADRAO_FONTE
+        with Verifica(home=tmp_path) as svc:
+            assert svc.obter_dispositivo("art. 1º da Lei 6.404/1976")["proveniencia"]["interpretacao"] == ORIGEM_PADRAO_FONTE
+    finally:
+        ad.descartar()
 
 
 def adapter():
