@@ -1748,7 +1748,7 @@ class Verifica:
 
     @_authenticated_output
     def resolver_citacao(self, citacao: str) -> dict[str, Any]:
-        cite = parse_one(citacao)
+        cite = parse_one(citacao, apelidos_novos=True)
         out: dict[str, Any] = {
             "citacao": citacao,
             "parseada": _citation_to_dict(cite),
@@ -2525,9 +2525,11 @@ class Verifica:
         _cite: Citation | None = None,
     ) -> dict[str, Any]:
         citacao = _dispositivo_posposto(citacao)
-        cite = parse_one(citacao)
+        cite = parse_one(citacao, apelidos_novos=True)
         if _path is not None:
-            cite = next((c for c in extract(citacao) if c.path == _path), None)
+            cite = next((c for c in extract(citacao, apelidos_novos=True) if c.path == _path), None)
+        if _cite is not None and _cite.apelido_novo:
+            cite = _cite  # a citação já extraída do texto inteiro (com o qualificador que o recorte não tem)
         if cite and cite.work is None and (cite.decision is not None or cite.kind == "processo") and _cite is None:
             return self._verificar_decisao_avulsa(cite, citacao, trecho, data, modo, proposicao)
         if cite and cite.work is not None:
@@ -2601,6 +2603,8 @@ class Verifica:
             resolver=self._resolver_adapter(),
             _path=_path,
             persistir=False,  # C4: só _finalizar grava o recibo
+            apelidos_novos=True,
+            _cite=_cite if _cite is not None and _cite.apelido_novo else None,
         )
         out = _result_to_json(result)
         out["proposicao"] = proposicao
@@ -2873,17 +2877,24 @@ class Verifica:
                 "total": 0,
                 "data": data,
             }
-        cites = extract(texto)
-        total_detectado = len(cites)
+        base = extract(texto)
+        novas = [c for c in extract(texto, apelidos_novos=True) if c.apelido_novo]
+        # as citações da extração de sempre são processadas primeiro e por inteiro (limite e trechos como sempre); as por apelido
+        # de uso corrente ocupam só os lugares que sobram até o limite e nunca delimitam o trecho das outras
+        total_detectado = len(base) + len(novas)
         truncado = total_detectado > 200  # A8: nunca cortar calado
-        if truncado:
-            cites = cites[:200]
+        base = base[:200]
+        novas = novas[: max(0, 200 - len(base))]
+        cites = sorted([*base, *novas], key=lambda c: (c.span[0], -c.span[1]))
         resultados: list[dict[str, Any]] = []
-        for cite in cites:
+        # consulta primeiro as citações da extração de sempre (na ordem dela) e depois as de apelido novo: uma consulta que falha
+        # ou bloqueia a fonte numa citação nova nunca muda o resultado de uma citação da base; a resposta sai ordenada por posição
+        for cite in [*base, *novas]:
             status = "formato_invalido"
             evidencia: dict[str, Any] | None = None
             verif: dict[str, Any] | None = None
-            next_start = min([c.span[0] for c in cites if c.span[0] >= cite.span[1]] or [len(texto)])
+            next_start = min([c.span[0] for c in (cites if cite.apelido_novo else base) if c.span[0] >= cite.span[1]]
+                             or [len(texto)])
             trecho = self._trecho_apos_aspas(texto[:next_start], cite.span[1])
             if cite.kind == "processo" or (cite.work is None and cite.decision is not None):
                 # C11: processo, decisão e súmula passam pelo mesmo caminho de registro das verificações avulsas
@@ -2948,6 +2959,7 @@ class Verifica:
                     "parseada": _citation_to_dict(cite),
                 }
             )
+        resultados.sort(key=lambda r: (r["span"][0], -r["span"][1]))
         return {
             "texto_tamanho": len(texto),
             "citacoes": resultados,
@@ -4943,7 +4955,7 @@ def _guardar(fn):
                                 "motivo": "IDENTIDADE_AMBIGUA"}
                     if fn.__name__ == "verificar_citacao":
                         texto = entrada.get("citacao", "")
-                        cite = parse_one(texto)
+                        cite = parse_one(texto, apelidos_novos=True)
                         resposta = self._finalizar({
                             "identity": {"status": "ambiguous", "reason_code": "IDENTIDADE_AMBIGUA", "evidence": []},
                             "text": {"status": "not_assessed", "reason_code": "IDENTIDADE_AMBIGUA", "evidence": []},
