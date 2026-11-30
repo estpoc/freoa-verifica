@@ -1,8 +1,8 @@
 # 0098 - Captura por navegador automatizado honesto (lista fechada: Planalto e NPL)
 
-Status: proposta do supervisor em 29/11/2026, sobre a sonda T6-bis aprovada pelo titular ("Aceito a proposta.
-Execute."). A implementação (item 4) depende do merge do PR #53 (0089). As janelas J2 e J3 do T6-bis completam a
-prova antes da ativação.
+Status: aprovada pelo titular em 30/11/2026 ("2 - ligar"), com a 0099; rota ligada no home do titular
+depois da release que a contém. Proposta de 29/11 sobre a sonda T6-bis. As janelas J2 e J3 do T6-bis completam
+o registro da prova.
 
 ## Problema
 

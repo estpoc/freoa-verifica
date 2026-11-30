@@ -1,7 +1,7 @@
 # 0099 - Codificação padrão da fonte em captura nova do Planalto
 
-Status: **proposta do supervisor, 30/11/2026; depende de aprovação do titular para ativar.** A implementação entra
-no ramo da 0098, que já nasce desligada por padrão; nenhum home passa a usá-la sem a opção ligada.
+Status: aprovada pelo titular em 30/11/2026 ("1 - aprovo a proposta"), nos termos propostos: windows-1252
+só nas quatro condições cumulativas, `verified` possível, origem `padrao_da_fonte_whatwg` exposta.
 
 ## Problema
 
