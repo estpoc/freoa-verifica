@@ -1,8 +1,13 @@
 """Eventos sintéticos da 0098; sem navegador, rede ou fixture real."""
 
 import json
+import ast
+import base64
+import gzip
+import hashlib
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -30,14 +35,27 @@ def adapter():
     return ad
 
 
-def entregar(ad, *, rid="pedido", **kw):
+def entregar(ad, *, rid="pedido", fetch_result=None, **kw):
     p = pedido(url=ad.url_navegacao, chave=ad.pedidos["cdp", rid].chave)
-    for e in eventos(p, **{"body": BODY, **kw}):
-        dados = e.dados
+    evs = eventos(p, **{"body": BODY, **kw})
+    extra = next(e.dados for e in evs if e.metodo == "responseReceivedExtraInfo")
+    response = next(e.dados["response"] for e in evs if e.metodo == "responseReceived")
+    pausa(ad, rid=rid, responseStatusCode=response["status"],
+          responseHeaders=[{"name": k, "value": v} for k, v in extra["headers"].items()])
+    cmd = ad.canal.comandos[-1]
+    resultado = fetch_result if fetch_result is not None else {
+        "base64Encoded": True, "body": base64.b64encode(kw.get("body", BODY)).decode("ascii")}
+    ad.processar({"id": cmd["id"], "result": resultado})
+    continuar = ad.canal.comandos[-1]
+    ad.processar({"id": continuar["id"], "result": {}})
+    for e in evs:
+        dados = dict(e.dados)
         if e.metodo == "streamResourceContent":
-            cmd = ad.canal.comandos[-1]
-            ad.processar({"id": cmd["id"], "result": dados})
             continue
+        if e.metodo == "dataReceived":
+            dados.pop("data", None)
+        if e.metodo == "loadingFinished":
+            dados["encodedDataLength"] = len(kw.get("body", BODY)) + 256
         if e.metodo == "requestWillBeSentExtraInfo":
             dados = {"headers": {"User-Agent": ad.ua, "Accept-Language": n.ACCEPT_LANGUAGE},
                      "associatedCookies": []}
@@ -106,8 +124,8 @@ def test_recusa_prova_e_desafio(kw):
     ad = adapter()
     try:
         request(ad)
-        entregar(ad, **kw)
         with pytest.raises(a.RecusaSessao):
+            entregar(ad, **kw)
             ad.resultado()
     finally:
         ad.descartar()
@@ -253,6 +271,12 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         assert documento.navegador_automatizado["navegador"] == "HeadlessChrome/158.0.0.0"
         enviados = [c for c in ad.canal.comandos if c["method"] == "Network.setUserAgentOverride"]
         assert all(c["params"] == {"userAgent": NATIVO + " " + USER_AGENT_IDENTIFICADO} for c in enviados)
+        fetches = [c for c in ad.canal.comandos if c["method"] == "Fetch.enable"]
+        assert [c["params"] for c in fetches] == [
+            {"patterns": [{"urlPattern": u, "resourceType": "Document", "requestStage": "Response"}],
+             "handleAuthRequests": False}
+            for u in ("https://www.planalto.gov.br/robots.txt", URL)
+        ]
     finally:
         ad.descartar()
 
@@ -416,3 +440,227 @@ def test_motores_com_politica_recusados_antes_do_perfil(tmp_path, monkeypatch):
     with pytest.raises(Unavailable, match="EXTENSAO_FORCADA_POLITICA"):
         t.capturar_navegador(URL, home=tmp_path)
     assert chamados == ["chrome"]
+
+
+def pausa(ad, *, rid="pedido", **kw):
+    dados = {"requestId": "fetch-" + rid, "networkId": rid, "frameId": "raiz",
+             "resourceType": "Document", "request": {"url": ad.url_navegacao, "method": "GET"},
+             "responseStatusCode": 200,
+             "responseHeaders": [{"name": "Content-Type", "value": "text/html; charset=windows-1252"}]}
+    dados.update(kw)
+    ad.processar({"sessionId": "cdp", "method": "Fetch.requestPaused", "params": dados})
+
+
+@pytest.mark.parametrize("comprimido", [False, True])
+@pytest.mark.parametrize("extra_tardio", [False, True])
+def test_resposta_curta_fetch_preserva_bytes_antes_do_charset(comprimido, extra_tardio):
+    # Servidor/CDP sintéticos: o corpo inteiro já chegou quando o comando é atendido.
+    # cp1252 contém bytes que se perderiam numa ida e volta por texto UTF-8.
+    enviado = b"<html><body>Art. 1. A\xe7\xe3o \x96 \x80.</body></html>"
+    wire = gzip.compress(enviado, mtime=0) if comprimido else enviado
+    headers = {"Content-Type": "text/html; charset=windows-1252", "Content-Length": str(len(wire))}
+    if comprimido:
+        headers["Content-Encoding"] = "gzip"
+    ad = adapter()
+    try:
+        request(ad)
+        pausa(ad, responseHeaders=[{"name": k, "value": v} for k, v in headers.items()])
+        cmd = next(c for c in ad.canal.comandos if c["method"] == "Fetch.getResponseBody")
+        bruto = gzip.decompress(wire) if comprimido else wire
+        ad.processar({"id": cmd["id"], "result": {
+            "base64Encoded": True, "body": base64.b64encode(bruto).decode("ascii")}})
+        continuar = ad.canal.comandos[-1]
+        assert continuar["method"] == "Fetch.continueResponse"
+        assert continuar["params"] == {"requestId": "fetch-pedido"}
+        tardio = None
+        for e in eventos(pedido(), body=enviado, headers=headers, encoded_length=len(wire)):
+            if e.metodo == "streamResourceContent":
+                continue
+            dados = dict(e.dados)
+            if e.metodo == "dataReceived":
+                dados.pop("data")  # Network não foi habilitado para streaming.
+            if e.metodo == "loadingFinished":
+                dados["encodedDataLength"] = len(wire) + 180
+            if e.metodo == "requestWillBeSentExtraInfo":
+                dados = {"headers": {"User-Agent": ad.ua, "Accept-Language": n.ACCEPT_LANGUAGE},
+                         "associatedCookies": []}
+            obj = {"sessionId": "cdp", "method": "Network." + e.metodo,
+                   "params": {"requestId": "pedido", **dados}}
+            if extra_tardio and e.metodo == "responseReceivedExtraInfo":
+                tardio = obj
+            else:
+                ad.processar(obj)
+        # ACK de continueResponse pode chegar depois do loadingFinished: não admitir antes.
+        with pytest.raises(a.RecusaSessao, match="PROVA_NAVEGADOR_INCOMPLETA"):
+            ad.resultado()
+        ad.processar({"id": continuar["id"], "result": {}})
+        if extra_tardio:
+            with pytest.raises(a.RecusaSessao, match="PROVA_NAVEGADOR_INCOMPLETA"):
+                ad.resultado()
+            ad.processar(tardio)
+        resp = ad.resultado()
+        assert resp.body == enviado
+        assert resp.sha256 == hashlib.sha256(enviado).hexdigest()
+        assert resp.content_type == "text/html; charset=windows-1252"
+        assert not any(c["method"] == "Network.streamResourceContent" for c in ad.canal.comandos)
+    finally:
+        ad.descartar()
+
+
+def test_resposta_curta_passiva_continua_recusando_stream_tardio():
+    from tests.assistida_0089_util import adapter as passivo
+    from freoa_verifica.assistida.perfis import PERFIS
+    s = t.SessaoPortaAssistida(PERFIS["planalto"].porta, navegador="Brave 1")
+    ad = passivo(s)
+    try:
+        request(ad)
+        for e in eventos(pedido(), antes_stream=len(BODY), body=BODY):
+            if e.metodo == "streamResourceContent":
+                continue  # Resposta só chegaria depois de loadingFinished.
+            dados = dict(e.dados)
+            if e.metodo == "dataReceived":
+                dados.pop("data", None)
+            if e.metodo == "requestWillBeSentExtraInfo":
+                dados = {"headers": {}, "associatedCookies": []}
+            ad.processar({"sessionId": "cdp", "method": "Network." + e.metodo,
+                          "params": {"requestId": "pedido", **dados}})
+        assert ad.pedidos["cdp", "pedido"].admitida is None
+        assert ad.motivos_recusas[-1][1] == "STREAMING_ASSISTIDO_TARDIO"
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("mudanca", [
+    {"networkId": "outro"}, {"networkId": None}, {"frameId": "filho"},
+    {"resourceType": "XHR"}, {"requestId": ""},
+    {"request": {"url": URL + "x", "method": "GET"}},
+    {"request": {"url": URL, "method": "POST"}},
+    {"responseStatusCode": 302}, {"responseStatusCode": None},
+    {"redirectedRequestId": "anterior"}, {"responseErrorReason": "Failed"},
+])
+def test_pausa_exige_correlacao_documento_principal(mudanca):
+    ad = adapter()
+    try:
+        request(ad)
+        with pytest.raises(a.RecusaSessao):
+            pausa(ad, **mudanca)
+        assert not any(c["method"] == "Fetch.getResponseBody" for c in ad.canal.comandos)
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("r", [
+    {"body": "ação", "base64Encoded": False}, {"body": "YWJj", "base64Encoded": 1},
+    {"body": "ação", "base64Encoded": True}, {"base64Encoded": True},
+])
+def test_fetch_textual_ou_sem_bytes_recusado(r):
+    ad = adapter()
+    try:
+        request(ad)
+        pausa(ad)
+        cmd = ad.canal.comandos[-1]
+        with pytest.raises(a.RecusaSessao, match="CORPO_FETCH_NAVEGADOR_NAO_BINARIO"):
+            ad.processar({"id": cmd["id"], "result": r})
+        assert not any(c["method"] == "Fetch.continueResponse" for c in ad.canal.comandos)
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("campo,valor", [
+    ("responseCode", 200), ("responsePhrase", "OK"), ("responseHeaders", []),
+    ("binaryResponseHeaders", ""), ("body", ""), ("requestId", "outro"),
+])
+def test_fetch_continue_sem_campos_de_alteracao(campo, valor):
+    ad = adapter()
+    try:
+        request(ad)
+        pausa(ad)
+        cmd = ad.canal.comandos[-1]
+        ad.processar({"id": cmd["id"], "result": {"base64Encoded": True, "body": "YWJj"}})
+        with pytest.raises(a.RecusaSessao, match="PARAMETROS_FETCH"):
+            ad.comando("Fetch.continueResponse", {"requestId": "fetch-pedido", campo: valor}, sid="cdp")
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("metodo,resultado", [
+    ("responseReceived", {"response": {"status": 201}}),
+    ("responseReceivedExtraInfo", {"statusCode": 201}),
+    ("responseReceivedExtraInfo", {"headers": {"Content-Type": "text/plain"}}),
+])
+@pytest.mark.parametrize("extra_antes", [False, True])
+def test_fetch_confronta_status_e_headers_reais(metodo, resultado, extra_antes):
+    ad = adapter()
+    try:
+        request(ad)
+        e = next(e for e in eventos(pedido()) if e.metodo == metodo)
+        dados = dict(e.dados)
+        if "response" in resultado:
+            dados["response"] = {**dados["response"], **resultado["response"]}
+        else:
+            dados.update(resultado)
+        def rede():
+            ad.processar({"sessionId": "cdp", "method": "Network." + metodo,
+                          "params": {"requestId": "pedido", **dados}})
+        headers = [{"name": "Content-Type", "value": "text/html; charset=utf-8"},
+                   {"name": "Content-Length", "value": str(len(BODY))}]
+        if extra_antes:
+            rede()
+            with pytest.raises(a.RecusaSessao, match="RESPOSTA_FETCH_NAVEGADOR_DIVERGENTE"):
+                pausa(ad, responseHeaders=headers)
+        else:
+            pausa(ad, responseHeaders=headers)
+            with pytest.raises(a.RecusaSessao, match="RESPOSTA_FETCH_NAVEGADOR_DIVERGENTE"):
+                rede()
+        assert ad.pedidos["cdp", "pedido"].admitida is None
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("encoded", [None, -1, float("nan"), 0, 9, 10.5, 10**400])
+def test_fetch_termino_exige_contador_codificado(encoded):
+    ad = adapter()
+    try:
+        request(ad)
+        pausa(ad)
+        ad.processar({"sessionId": "cdp", "method": "Network.dataReceived",
+                      "params": {"requestId": "pedido", "dataLength": 3, "encodedDataLength": 10}})
+        with pytest.raises(a.RecusaSessao, match="TERMINO_FETCH_NAVEGADOR_SEM_PROVA"):
+            ad.processar({"sessionId": "cdp", "method": "Network.loadingFinished",
+                          "params": {"requestId": "pedido", "timestamp": 102.0, "encodedDataLength": encoded}})
+        assert ad.pedidos["cdp", "pedido"].admitida is None
+    finally:
+        ad.descartar()
+
+
+def test_fronteira_ast_fetch_exclusivo_ativo():
+    from freoa_verifica.assistida import cdp
+    arvore = ast.parse(Path(cdp.__file__).read_text(encoding="utf-8"))
+    assert not any(isinstance(no, ast.Constant) and isinstance(no.value, str)
+                   and (no.value.startswith(("Fetch.", "IO.")) or no.value == "Network.getResponseBody")
+                   for no in ast.walk(arvore))
+    assert not any(m.startswith(("Fetch.", "IO.")) for m in cdp.METODOS)
+    ad = adapter()
+    base = AdaptadorCDP(ad.perfil, ad.sessao, CanalSintetico(), VigiaSintetico())
+    try:
+        for metodo in ("Fetch.enable", "Fetch.getResponseBody", "Fetch.continueResponse"):
+            with pytest.raises(a.RecusaSessao, match="METODO_CDP_RECUSADO"):
+                base.comando(metodo, {}, sid="cdp")
+    finally:
+        base.descartar()
+        ad.descartar()
+
+
+@pytest.mark.parametrize("kw,motivo", [
+    ({"data_length": len(BODY) - 1}, "STREAMING_ASSISTIDO_DIVERGENTE"),
+    ({"fetch_result": {"base64Encoded": True, "body": "!!!!"}}, "STREAMING_ASSISTIDO_INVALIDO"),
+])
+def test_fetch_nao_substitui_contadores_reais_nem_aceita_base64_invalido(kw, motivo):
+    ad = adapter()
+    try:
+        request(ad)
+        entregar(ad, **kw)
+        with pytest.raises(a.RecusaSessao, match=motivo):
+            ad.resultado()
+    finally:
+        ad.descartar()

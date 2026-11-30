@@ -282,6 +282,16 @@ identificação própria. Cache, service worker, prefetch, pré-renderização, 
 navegação de documento, redirecionamento, desafio ou página intermediária recusam a captura; não há alternativa
 automática de identificação. A sessão humana da 0089 mantém sua lista passiva de comandos CDP.
 
+Só o adaptador ativo habilita `Fetch`, antes de navegar, com padrão literal da URL declarada, tipo `Document`
+e estágio `Response`. A pausa precisa corresponder ao pedido Network, à sessão CDP e ao quadro principal.
+`Fetch.getResponseBody` é aceito apenas com `base64Encoded=true`: os bytes são posteriores a Content-Encoding
+e anteriores à conversão de charset. Não se usa `Network.getResponseBody` nem se recodifica texto.
+`Fetch.continueResponse` recebe somente `requestId`, sem alterar status, cabeçalhos ou corpo. A admissão exige
+seu ACK e `loadingFinished` real, contador codificado válido, status e cabeçalhos concordantes entre Fetch e
+Network/ExtraInfo, e tamanho do corpo igual à soma dos `dataLength` observados. A porta da 0089 recebe o corpo
+integral como buffer, conservando seus limites, prazos, validações de origem, TLS, conteúdo e interpretação.
+O modo passivo conserva o streaming original e continua recusando a resposta cujo comando termina tarde.
+
 `fv --home DIRETORIO config` consulta a opção local. `config --planalto-navegador ligado|desligado` a grava em
 `navegador-0098.json`. A ausência do arquivo equivale a desligado. Ligado exige Brave disponível e ambiente aprovado
 pela verificação de política, ACL, inventário e vigilância da 0089; ausência ou recusa do motor não acionam HTTP.

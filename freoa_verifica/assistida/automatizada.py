@@ -1,4 +1,4 @@
-"""0098: navegador identificado. Reutiliza ambiente, streaming e porta da 0089.
+"""0098: navegador identificado. Reutiliza ambiente e porta da 0089.
 
 Os métodos ativos pertencem só a esta classe; o observador assistido permanece
 passivo. robots.txt é a única URL administrativa fora dos prefixos de documentos.
@@ -7,11 +7,12 @@ passivo. robots.txt é a única URL administrativa fora dos prefixos de document
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import threading
 import time
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 
@@ -180,6 +181,32 @@ def conferir_recibo(recibo, url):
         raise ValueError("RECIBO_NAVEGADOR_INVALIDO")
 
 
+def _hash_headers_fetch(headers):
+    # ExtraInfo reúne repetições por LF; Fetch as expõe em entradas separadas.
+    # Não conserva Set-Cookie nem qualquer outro valor do cabeçalho.
+    campos = []
+    for nome, valor in headers:
+        if not isinstance(nome, str) or not isinstance(valor, str):
+            raise ValueError
+        campos.extend((nome.lower(), v.strip(" \t")) for v in valor.split("\n"))
+    return hashlib.sha256(json.dumps(sorted(campos), ensure_ascii=True).encode("ascii")).digest()
+
+
+@dataclass
+class _RespostaFetch:
+    chave: t.ChaveAssistida
+    id: str
+    status: int
+    headers_hash: bytes
+    corpo: str | None = None
+    reserva: int = 0
+    continuada: bool = False
+    fim: dict | None = None
+    entregue: bool = False
+    leitura_pedida: bool = False
+    continuacao_pedida: bool = False
+
+
 class AdaptadorNavegador(AdaptadorCDP):
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -189,8 +216,25 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.documentos = 0
         self.carregada = False
         self.cabecalhos_conferidos = set()
+        self.resposta_fetch = None
+        self.prova_fetch = {}
+        self.codificados_fetch = 0
+
+    def _padrao_fetch(self):
+        # CDP usa glob, não regex: até os metacaracteres da URL são literais.
+        url = self.url_navegacao
+        for char in ("\\", "*", "?"):
+            url = url.replace(char, "\\" + char)
+        return {"patterns": [{"urlPattern": url, "resourceType": "Document", "requestStage": "Response"}],
+                "handleAuthRequests": False}
 
     def comando(self, metodo, params=None, sid=None, retorno=None):
+        if metodo == "Network.streamResourceContent":
+            # _pedido da base abre a porta e solicita streaming. Só no ativo,
+            # a fonte de bytes será Fetch; nenhum comando de streaming é emitido.
+            if sid != self.sid_navegacao or (sid, (params or {}).get("requestId")) not in self.pedidos:
+                raise a.RecusaSessao("CORRELACAO_FETCH_NAVEGADOR_INVALIDA")
+            return
         if metodo == "Browser.getVersion":
             callback = retorno
             def versao(r):
@@ -201,7 +245,8 @@ class AdaptadorNavegador(AdaptadorCDP):
                 if callback:
                     callback(r)
             return super().comando(metodo, params, sid, versao)
-        ativos = {"Page.navigate", "Network.setUserAgentOverride", "Network.setExtraHTTPHeaders"}
+        ativos = {"Page.navigate", "Network.setUserAgentOverride", "Network.setExtraHTTPHeaders",
+                  "Fetch.enable", "Fetch.getResponseBody", "Fetch.continueResponse"}
         if metodo not in ativos:
             return super().comando(metodo, params, sid, retorno)
         if sid not in self.alvos or self.alvos[sid].tipo != "page" or not self.ua:
@@ -213,8 +258,23 @@ class AdaptadorNavegador(AdaptadorCDP):
         elif metodo == "Network.setUserAgentOverride":
             if params != {"userAgent": self.ua}:
                 raise a.RecusaSessao("IDENTIDADE_NAVEGADOR_RECUSADA")
-        elif params != {"headers": {"Accept-Language": ACCEPT_LANGUAGE}}:
+        elif metodo == "Network.setExtraHTTPHeaders" and params != {"headers": {"Accept-Language": ACCEPT_LANGUAGE}}:
             raise a.RecusaSessao("CABECALHOS_NAVEGADOR_RECUSADOS")
+        elif metodo.startswith("Fetch."):
+            f = self.resposta_fetch
+            if sid != self.sid_navegacao or not self.url_navegacao:
+                raise a.RecusaSessao("ALVO_FETCH_NAVEGADOR_RECUSADO")
+            if metodo == "Fetch.enable":
+                if params != self._padrao_fetch():
+                    raise a.RecusaSessao("PADRAO_FETCH_NAVEGADOR_RECUSADO")
+            elif f is None or params != {"requestId": f.id} or (
+                metodo == "Fetch.getResponseBody" and f.leitura_pedida
+            ) or (metodo == "Fetch.continueResponse" and (f.corpo is None or f.continuacao_pedida)):
+                raise a.RecusaSessao("PARAMETROS_FETCH_NAVEGADOR_RECUSADOS")
+            if metodo == "Fetch.getResponseBody":
+                f.leitura_pedida = True
+            elif metodo == "Fetch.continueResponse":
+                f.continuacao_pedida = True
         self._reter(4096)
         self.numero += 1
         self.pendentes[self.numero] = (metodo, sid, retorno)
@@ -225,8 +285,85 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.url_navegacao, self.sid_navegacao = url, sid
         self.documentos = 0
         self.carregada = False
+        self.resposta_fetch = None
+        self.prova_fetch = {}
+        self.codificados_fetch = 0
+
+    def _conferir_fetch(self):
+        f = self.resposta_fetch
+        if f is None:
+            return
+        if any(status != f.status for nome, status in self.prova_fetch.items() if nome != "headers") or (
+            "headers" in self.prova_fetch and self.prova_fetch["headers"] != f.headers_hash
+        ):
+            raise a.RecusaSessao("RESPOSTA_FETCH_NAVEGADOR_DIVERGENTE")
+
+    def _pausar_resposta(self, sid, p):
+        rid = p.get("networkId")
+        curso = self.pedidos.get((sid, rid))
+        if (
+            sid != self.sid_navegacao or sid not in self.alvos
+            or self.resposta_fetch is not None or curso is None or curso.recusada
+            or not self.id_valido(p.get("requestId"))
+            or p.get("resourceType") != "Document" or p.get("frameId") != self.alvos[sid].raiz
+            or p.get("request", {}).get("url") != self.url_navegacao
+            or p.get("request", {}).get("method") != "GET"
+            or "redirectedRequestId" in p or "responseErrorReason" in p
+            or type(p.get("responseStatusCode")) is not int
+            or not 100 <= p["responseStatusCode"] <= 599
+            or 300 <= p["responseStatusCode"] <= 399
+            or not isinstance(p.get("responseHeaders"), list)
+        ):
+            raise a.RecusaSessao("CORRELACAO_FETCH_NAVEGADOR_INVALIDA")
+        headers_hash = _hash_headers_fetch((h["name"], h["value"]) for h in p["responseHeaders"])
+        self._reter(1024)
+        f = self.resposta_fetch = _RespostaFetch(curso.chave, p["requestId"], p["responseStatusCode"], headers_hash)
+        self._conferir_fetch()
+
+        def corpo(r):
+            # BodyReader do Chromium codifica o pipe em base64 sem interpretar
+            # charset. Resultado textual nunca é recodificado neste adaptador.
+            if self.resposta_fetch is not f:
+                raise a.RecusaSessao("CORRELACAO_FETCH_NAVEGADOR_INVALIDA")
+            valor = r.get("body")
+            if r.get("base64Encoded") is not True or not isinstance(valor, str) or not valor.isascii():
+                raise a.RecusaSessao("CORPO_FETCH_NAVEGADOR_NAO_BINARIO")
+            if len(valor) > 4 * ((self.sessao.perfil.max_bytes + 2) // 3):
+                raise a.RecusaSessao("TAMANHO_FETCH_NAVEGADOR_EXCEDIDO")
+            f.reserva = len(valor) + 128
+            self._reter(f.reserva)
+            f.corpo = valor
+            def continuada(_):
+                if self.resposta_fetch is not f:
+                    raise a.RecusaSessao("CORRELACAO_FETCH_NAVEGADOR_INVALIDA")
+                f.continuada = True
+                self._terminar_fetch(curso)
+            self.comando("Fetch.continueResponse", {"requestId": f.id}, sid=sid, retorno=continuada)
+
+        self.comando("Fetch.getResponseBody", {"requestId": f.id}, sid=sid, retorno=corpo)
+
+    def _terminar_fetch(self, curso):
+        f = self.resposta_fetch
+        if f is None or not f.continuada or f.fim is None or f.entregue:
+            return
+        if f.chave != curso.chave:
+            raise a.RecusaSessao("CORRELACAO_FETCH_NAVEGADOR_INVALIDA")
+        self._conferir_fetch()
+        f.entregue = True
+        # Projeção para a porta existente, não um evento Network fabricado:
+        # bufferedData contém o corpo Fetch integral. A porta confronta seu
+        # tamanho com TODOS os dataLength reais observados antes do término.
+        super()._observar(curso, "streamResourceContent", {"bufferedData": f.corpo})
+        f.corpo = None
+        self.retido -= f.reserva
+        self.sessao.liberar(f.reserva)
+        f.reserva = 0
+        super()._observar(curso, "loadingFinished", f.fim)
 
     def _processar(self, obj):
+        if obj.get("method") == "Fetch.requestPaused":
+            super()._processar(obj)  # Ambiente, prazo, canal e gramática dos IDs.
+            return self._pausar_resposta(obj.get("sessionId"), obj.get("params", {}))
         if self.url_navegacao and obj.get("method") == "Network.requestWillBeSent" and obj.get("params", {}).get("type") == "Document" and obj.get("sessionId") != self.sid_navegacao:
             raise a.RecusaSessao("MULTIPLOS_DOCUMENTOS_NAVEGADOR")
         if obj.get("sessionId") == self.sid_navegacao and self.url_navegacao:
@@ -255,12 +392,42 @@ class AdaptadorNavegador(AdaptadorCDP):
         return super()._recusar(url, codigo, motivo)
 
     def _evento_validado(self, curso, metodo, dados):
+        f = self.resposta_fetch
+        if f is not None and f.fim is not None and metodo not in {
+            "requestWillBeSentExtraInfo", "responseReceivedExtraInfo"
+        }:
+            raise a.RecusaSessao("EVENTO_NAVEGADOR_APOS_TERMINO")
         if metodo == "requestWillBeSentExtraInfo":
             for campo, esperado in (("user-agent", self.ua), ("accept-language", ACCEPT_LANGUAGE)):
                 valores = [v for k, v in dados["headers"].items() if k.lower() == campo]
                 if valores != [esperado]:
                     raise a.RecusaSessao("CABECALHOS_ENVIADOS_NAVEGADOR_DIVERGENTES")
             self.cabecalhos_conferidos.add(curso.chave)
+        elif metodo == "responseReceived":
+            self.prova_fetch["response"] = dados["response"]["status"]
+            self._conferir_fetch()
+        elif metodo == "responseReceivedExtraInfo":
+            self.prova_fetch["extra"] = dados["statusCode"]
+            self.prova_fetch["headers"] = _hash_headers_fetch(dados["headers"].items())
+            self._conferir_fetch()
+        elif metodo == "dataReceived":
+            # Não há streaming Network neste modo; bytes só podem vir de Fetch.
+            if "data" in dados:
+                raise a.RecusaSessao("FONTE_BYTES_NAVEGADOR_INESPERADA")
+            if type(dados.get("encodedDataLength")) is not int or dados["encodedDataLength"] < 0:
+                raise ValueError
+            self.codificados_fetch += dados["encodedDataLength"]
+        elif metodo == "loadingFinished":
+            f = self.resposta_fetch
+            encoded = dados.get("encodedDataLength")
+            if (
+                f is None or f.chave != curso.chave or f.fim is not None
+                or type(encoded) not in (int, float) or not 0 < encoded <= 2**53 - 1
+                or encoded != int(encoded) or encoded < self.codificados_fetch
+            ):
+                raise a.RecusaSessao("TERMINO_FETCH_NAVEGADOR_SEM_PROVA")
+            f.fim = {k: dados[k] for k in ("timestamp", "encodedDataLength")}
+            return self._terminar_fetch(curso)
         return super()._evento_validado(curso, metodo, dados)
 
     def resultado(self):
@@ -316,7 +483,8 @@ class AdaptadorNavegador(AdaptadorCDP):
                      retorno=lambda _: pronto.append("ua"))
         self.comando("Network.setExtraHTTPHeaders", {"headers": {"Accept-Language": ACCEPT_LANGUAGE}}, sid=sid,
                      retorno=lambda _: pronto.append("headers"))
-        self.aguardar(lambda: len(pronto) == 2, prazo)
+        self.comando("Fetch.enable", self._padrao_fetch(), sid=sid, retorno=lambda _: pronto.append("fetch"))
+        self.aguardar(lambda: len(pronto) == 3, prazo)
         TAXA.aguardar(url)
         def navegada(r):
             if r.get("errorText"):

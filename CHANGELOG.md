@@ -2,10 +2,14 @@
 
 ## Não publicado
 
-- **0098 — captura por Brave headless identificado.** Nova porta `transport.capturar_navegador`, com streaming e
+- **0098 — captura por Brave headless identificado.** Nova porta `transport.capturar_navegador`, com bytes brutos e
   validações da 0089, perfil efêmero, UA nativo mais identificação do projeto, idioma fixo, robots na própria sessão,
   intervalo mínimo de 2 s por host e nenhuma repetição automática. Proveniência `navegador_automatizado` conservada
   no banco, na evidência e no snapshot; sem migração adicional à 018.
+- No modo ativo, `Fetch.enable` pausa somente o documento da URL declarada no estágio de resposta;
+  `Fetch.getResponseBody` fornece base64 após Content-Encoding e antes de charset, inclusive em respostas curtas.
+  `Fetch.continueResponse` envia somente o ID. Bytes, status, cabeçalhos e contadores continuam confrontados com
+  os eventos Network; o observador passivo e sua recusa de streaming tardio permanecem intactos.
 - `fv captura --navegador URL` entrega recibo JSON. `fv config --planalto-navegador ligado|desligado` escolhe a rota
   do Planalto no home, antes da obtenção. Padrão desligado; NPL somente em captura avulsa. Não altera `verified`.
 - Aceite real pendente: neste sandbox a proteção ACL do perfil é recusada antes do lançamento do navegador.
