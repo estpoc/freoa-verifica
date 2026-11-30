@@ -31,6 +31,9 @@ PREFIXOS = (
     "https://portaldalegislacao.presidencia.gov.br/ccivil_03/",
 )
 ACCEPT_LANGUAGE = "pt-BR,pt;q=0.9"
+# Só o caminho ativo: a 0089 conserva seu prazo e seu encerramento.
+PRAZO_GRACIOSO_S = 5
+PRAZO_SAIDA_ATIVA_S = 45
 
 
 def _falha_rede(texto):
@@ -105,6 +108,65 @@ class _ContabilidadeJob(ctypes.Structure):
         "TotalPageFaultCount", "TotalProcesses", "ActiveProcesses", "TotalTerminatedProcesses")]
 
 
+def _tipo_processo(linha):
+    """Projeção fechada: nunca devolve valor livre da linha de comando."""
+    args = a._argumentos_processo(linha)
+    tipos = [arg[7:] for arg in args if arg.startswith("--type=")]
+    if not tipos:
+        return "principal"
+    return tipos[0] if len(tipos) == 1 and tipos[0] in {
+        "renderer", "utility", "gpu-process", "crashpad-handler", "zygote",
+    } else "outro"
+
+
+def _tipos_processos_job(kernel, job):
+    """Diagnóstico local do Job, sem CIM global, PID ou linha de comando no log.
+
+    Snapshot sujeito a corrida com a saída. Indisponibilidade não prova saída;
+    só a contabilidade obrigatória participa da decisão de entrega.
+    """
+    class Lista(ctypes.Structure):
+        _fields_ = [("atribuidos", a.w.DWORD), ("quantidade", a.w.DWORD),
+                    ("pids", ctypes.c_size_t * 256)]
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", a.w.USHORT), ("MaximumLength", a.w.USHORT), ("Buffer", ctypes.c_void_p)]
+
+    tipos = {}
+    try:
+        lista = Lista()
+        if not kernel.QueryInformationJobObject(job, 3, ctypes.byref(lista), ctypes.sizeof(lista), None):
+            return {"indisponivel": 1}
+        nt = ctypes.WinDLL("ntdll")
+        nt.NtQueryInformationProcess.argtypes = (
+            a.w.HANDLE, a.w.ULONG, ctypes.c_void_p, a.w.ULONG, ctypes.POINTER(a.w.ULONG))
+        kernel.OpenProcess.argtypes = (a.w.DWORD, a.w.BOOL, a.w.DWORD)
+        kernel.OpenProcess.restype = a.w.HANDLE
+        for pid in lista.pids[:min(lista.quantidade, 256)]:
+            tipo = "indisponivel"
+            handle = kernel.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+            if handle:
+                try:
+                    tamanho = a.w.ULONG()
+                    nt.NtQueryInformationProcess(handle, 60, None, 0, ctypes.byref(tamanho))
+                    if ctypes.sizeof(UnicodeString) <= tamanho.value <= 131072:
+                        buf = ctypes.create_string_buffer(tamanho.value)
+                        if nt.NtQueryInformationProcess(handle, 60, buf, tamanho, ctypes.byref(tamanho)) == 0:
+                            texto = UnicodeString.from_buffer(buf)
+                            inicio = ctypes.addressof(buf)
+                            if (texto.Buffer and texto.Length % 2 == 0 and
+                                    inicio <= texto.Buffer <= inicio + len(buf) - texto.Length):
+                                tipo = _tipo_processo(ctypes.wstring_at(texto.Buffer, texto.Length // 2))
+                finally:
+                    kernel.CloseHandle(handle)
+            tipos[tipo] = tipos.get(tipo, 0) + 1
+        if lista.atribuidos > lista.quantidade:
+            tipos["indisponivel"] = tipos.get("indisponivel", 0) + lista.atribuidos - lista.quantidade
+    except (OSError, ValueError, a.RecusaSessao):
+        tipos["indisponivel"] = tipos.get("indisponivel", 0) + 1
+    return tipos
+
+
 class EncerramentoAtivo:
     """Prova de saída do Job mantido aberto; só o headless usa este caminho."""
 
@@ -112,6 +174,18 @@ class EncerramentoAtivo:
         self.proc = proc
         self.saida_confirmada = False
         self.limpeza_pendente = False
+        self.gracioso = None
+        self.diagnostico = None
+
+    def _registrar(self, evento, **dados):
+        if self.diagnostico:
+            self.diagnostico.encerramento(evento, **dados)
+
+    def pedir_fechamento(self, adaptador, escrita):
+        # O leitor CDP pode estar perdido ou o pipe cheio. Só nesta última
+        # escrita, sem novas navegações, a tentativa não pode bloquear o kill.
+        os.set_blocking(escrita.fileno(), False)
+        adaptador.comando("Browser.close")
 
     def fechar(self):
         job = getattr(self.proc, "_fv_job", None)
@@ -123,27 +197,57 @@ class EncerramentoAtivo:
             a.w.HANDLE, ctypes.c_int, ctypes.c_void_p, a.w.DWORD, ctypes.c_void_p)
         kernel.CloseHandle.argtypes = (a.w.HANDLE,)
         try:
+            inicio = time.monotonic()
+            self._registrar("inicio")
+            if self.gracioso is not None:
+                try:
+                    self.gracioso()
+                except (OSError, ValueError, a.RecusaSessao, t.TransportError):
+                    # Não publicar exceção livre e não depender de ACK/EOF do CDP.
+                    self._registrar("Browser.close_falhou")
+                else:
+                    self._registrar("Browser.close_enviado")
+                    if self._aguardar(kernel, job, inicio + PRAZO_GRACIOSO_S, "gracioso"):
+                        return
+            self._registrar("TerminateJobObject_inicio")
             if not kernel.TerminateJobObject(job, 1):
+                self._registrar("TerminateJobObject_falhou")
                 raise a.RecusaSessao("TERMINO_JOB_NAVEGADOR_FALHOU")
-            limite = time.monotonic() + a.PRAZO_SAIDA_NAVEGADOR_S
-            while True:
-                info = _ContabilidadeJob()
-                if not kernel.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
-                    raise a.RecusaSessao("CONSULTA_JOB_NAVEGADOR_FALHOU")
-                # A saída do principal isoladamente não prova a dos filhos,
-                # inclusive os que não têm --user-data-dir na linha de comando.
-                if info.ActiveProcesses == 0 and self.proc.poll() is not None:
-                    self.saida_confirmada = True
-                    return
-                restante = limite - time.monotonic()
-                if restante <= 0:
-                    raise a.RecusaSessao("SAIDA_ASSISTIDA_NAO_CONFIRMADA")
-                time.sleep(min(a.INTERVALO_LIMPEZA_S, restante))
+            self._registrar("TerminateJobObject_retorno")
+            if not self._aguardar(kernel, job, time.monotonic() + PRAZO_SAIDA_ATIVA_S, "forcado"):
+                raise a.RecusaSessao("SAIDA_ASSISTIDA_NAO_CONFIRMADA")
         finally:
             # KILL_ON_JOB_CLOSE continua sendo a contenção de emergência, mesmo
             # se a consulta falhar; nesse caso nenhum resultado é entregue.
             kernel.CloseHandle(job)
             self.proc._fv_job = None
+            self._registrar("handle_fechado")
+
+    def _aguardar(self, kernel, job, limite, fase):
+        proximo_inventario = 0
+        while True:
+            info = _ContabilidadeJob()
+            if not kernel.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+                self._registrar("consulta_falhou", fase=fase)
+                raise a.RecusaSessao("CONSULTA_JOB_NAVEGADOR_FALHOU")
+            codigo = self.proc.poll()
+            agora = time.monotonic()
+            tipos = None
+            if self.diagnostico and info.ActiveProcesses and agora >= proximo_inventario:
+                tipos = _tipos_processos_job(kernel, job)
+                proximo_inventario = agora + 1
+            self._registrar("amostra", fase=fase, ativos=info.ActiveProcesses,
+                            codigo_principal=codigo, tipos=tipos)
+            # Inclui filhos sem --user-data-dir. ACK/EOF e principal morto não bastam.
+            if info.ActiveProcesses == 0 and codigo is not None:
+                self.saida_confirmada = True
+                self._registrar("saida_confirmada", fase=fase, ativos=0, codigo_principal=codigo)
+                return True
+            restante = limite - time.monotonic()
+            if restante <= 0:
+                self._registrar("prazo_esgotado", fase=fase)
+                return False
+            time.sleep(min(a.INTERVALO_LIMPEZA_S, restante))
 
     def limpar(self, path, raiz):
         path = a._perfil_confinado(path, raiz)
@@ -182,6 +286,23 @@ class DiagnosticoCDP:
         self.sessao = sessao
         self.total = 0
         self.pendentes = []
+
+    def encerramento(self, evento, *, fase=None, ativos=None, codigo_principal=None, tipos=None):
+        # Esta trilha é independente do orçamento de eventos CDP, inclusive após
+        # sessão recusada/encerrada. Falha do diagnóstico não interrompe o kill.
+        linha = {"evento": "encerramento." + evento, "monotonic_s": time.monotonic()}
+        if fase is not None:
+            linha["fase"] = fase
+        if ativos is not None:
+            linha["ActiveProcesses"] = ativos
+            linha["codigo_principal"] = codigo_principal
+        if tipos is not None:
+            linha["tipos"] = tipos
+        try:
+            with self.path.open("a", encoding="utf-8") as arquivo:
+                arquivo.write(json.dumps(linha, sort_keys=True) + "\n")
+        except OSError:
+            pass  # Evidência incompleta, nunca convalida saída.
 
     def fechar(self):
         for _, _, reserva in self.pendentes:
@@ -1040,6 +1161,8 @@ def executar(url, *, home=None):
         sessao = SessaoNavegador(perfil.porta, navegador=nome)
         proc, leitura, escrita = a.lancar_pipe(exe, path, "about:blank", automatizado=True, url_declarada=url)
         encerramento = EncerramentoAtivo(proc)
+        if os.environ.get("FV_0098_DIAGNOSTICO_CDP") == "1":
+            encerramento.diagnostico = DiagnosticoCDP(home / (path.name + "-cdp.jsonl"), sessao)
         recursos = ExitStack()
         limpeza.callback(recursos.close)
         # Registra imediatamente: falha ao construir canal/adaptador também mata o Job.
@@ -1048,10 +1171,11 @@ def executar(url, *, home=None):
         recursos.callback(escrita.close)
         canal = CanalPipe(leitura, escrita, sessao)
         ad = AdaptadorNavegador(perfil, sessao, canal, vigia)
+        encerramento.gracioso = lambda: encerramento.pedir_fechamento(ad, escrita)
         ad.argumentos_lancamento = list(getattr(proc, "args", a.argumentos(
             exe, path, "about:blank", automatizado=True, url_declarada=url)))
-        if os.environ.get("FV_0098_DIAGNOSTICO_CDP") == "1":
-            ad.diagnostico = DiagnosticoCDP(home / (path.name + "-cdp.jsonl"), sessao)
+        if encerramento.diagnostico:
+            ad.diagnostico = encerramento.diagnostico
             recursos.callback(ad.diagnostico.fechar)
         # Fechar o processo antes de fechar o pipe e apagar o perfil.
         recursos.callback(ad.descartar)

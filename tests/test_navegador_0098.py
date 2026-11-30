@@ -1451,7 +1451,8 @@ def test_content_type_fetch_nao_mascara_extra_invalido(alteracao):
 
 
 @pytest.mark.parametrize("falha", [None, "disco", "captura", "filho"])
-def test_ciclo_ativo_so_devolve_bytes_depois_de_saida_comprovada(tmp_path, monkeypatch, falha):
+@pytest.mark.parametrize("canal_disponivel", [False, True])
+def test_ciclo_ativo_so_devolve_bytes_depois_de_saida_comprovada(tmp_path, monkeypatch, falha, canal_disponivel):
     from contextlib import nullcontext
     import io
     ad = adapter()
@@ -1471,19 +1472,28 @@ def test_ciclo_ativo_so_devolve_bytes_depois_de_saida_comprovada(tmp_path, monke
     monkeypatch.setattr(a, "Vigilancia", lambda *_: None)
     monkeypatch.setattr(a, "ObservadorWindows", lambda *_: SimpleNamespace(fechar=lambda: acoes.append("observador")))
     proc = SimpleNamespace(_fv_job=123, poll=lambda: 0)
-    monkeypatch.setattr(a, "lancar_pipe", lambda *_, **__: (proc, io.BytesIO(), io.BytesIO()))
+    escrita = io.BytesIO()
+    escrita.fileno = lambda: 456
+    monkeypatch.setattr(n.os, "set_blocking", lambda fd, blocking: None)
+    monkeypatch.setattr(a, "lancar_pipe", lambda *_, **__: (proc, io.BytesIO(), escrita))
     monkeypatch.setattr(n, "CanalPipe", lambda *_: SimpleNamespace(iniciar=lambda: None, fechar=lambda: acoes.append("canal")))
     def navegar(_):
         acoes.append("captura")
         if falha == "captura":
             raise a.RecusaSessao("CAPTURA_SINTETICA_RECUSADA")
         return resposta
+    def comando(metodo):
+        assert metodo == "Browser.close"
+        acoes.append("close")
+        if not canal_disponivel:
+            raise OSError("SEGREDO")
     monkeypatch.setattr(n, "AdaptadorNavegador", lambda *_: SimpleNamespace(
-        iniciar=lambda: None, navegar=navegar, descartar=lambda: acoes.append("adaptador")))
+        iniciar=lambda: None, navegar=navegar, comando=comando, descartar=lambda: acoes.append("adaptador")))
     def terminar(*_):
         acoes.append("job")
         return True
     def consultar(_, __, ponteiro, *___):
+        acoes.append("query")
         ponteiro._obj.ActiveProcesses = int(falha == "filho")
         return True
     def fechar(*_):
@@ -1491,12 +1501,13 @@ def test_ciclo_ativo_so_devolve_bytes_depois_de_saida_comprovada(tmp_path, monke
         return True
     monkeypatch.setattr(a, "_dlls", lambda: (SimpleNamespace(
         TerminateJobObject=terminar, QueryInformationJobObject=consultar, CloseHandle=fechar), None))
-    monkeypatch.setattr(a, "PRAZO_SAIDA_NAVEGADOR_S", 0)
+    monkeypatch.setattr(n, "PRAZO_GRACIOSO_S", 0)
+    monkeypatch.setattr(n, "PRAZO_SAIDA_ATIVA_S", 0)
     monkeypatch.setattr(n.time, "sleep", lambda _: None)
     remover = a.shutil.rmtree
     def apagar(p):
         acoes.append("apagar")
-        assert acoes.index("job") < acoes.index("canal") < acoes.index("observador")
+        assert acoes.index("query") < acoes.index("canal") < acoes.index("observador")
         if falha == "disco":
             raise PermissionError("SEGREDO")
         return remover(p)
@@ -1511,7 +1522,12 @@ def test_ciclo_ativo_so_devolve_bytes_depois_de_saida_comprovada(tmp_path, monke
         assert capturada.body == resposta.body
         assert capturada.navegador_automatizado.get("avisos", []) == (
             ["LIMPEZA_ASSISTIDA_PENDENTE"] if falha == "disco" else [])
-    assert acoes[:5] == ["captura", "job", "handle", "canal", "adaptador"]
+    if canal_disponivel and falha != "filho":
+        assert "job" not in acoes
+    else:
+        assert acoes.index("close") < acoes.index("job") < acoes.index("handle")
+    assert acoes[:2] == ["captura", "close"]
+    assert acoes.index("handle") < acoes.index("canal") < acoes.index("adaptador")
     sobras = list((tmp_path / "staging/sessoes-assistidas").glob("sessao-0089-*"))
     assert bool(sobras) == (falha in {"filho", "disco"})
     if falha == "disco":

@@ -591,7 +591,8 @@ def argumentos(navegador, perfil, inicio, *, extras=(), automatizado=False, url_
         "--no-proxy-server",
         "--disable-breakpad",
         "--remote-debugging-pipe",
-        *(["--headless=new", "--accept-lang=pt-BR"] if automatizado else []),
+        *(["--headless=new", "--accept-lang=pt-BR", "--disable-component-update",
+           "--disable-background-networking", "--no-pings", "--disable-domain-reliability"] if automatizado else []),
         *rede,
         str(inicio),
     ]
