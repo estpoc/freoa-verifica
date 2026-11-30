@@ -1,5 +1,92 @@
 # Histórico de versões
 
+## 1.4.0a10 - (decisão 0096)
+
+- **Leitura idêntica no Windows e no Linux.** A lxml traz libxml2 2.11 no Windows e 2.14 no Linux, e as duas liam de
+  modo diferente o HTML do Planalto: referências numéricas de 128 a 159 (`&#150;`, o travessão do inciso) viravam
+  caracteres de controle no Windows, e `</body></html>` soltos no meio da página mudavam o que era lido. O parser
+  1.2.6 normaliza as duas coisas antes da lxml. Corrige a falha da atualização da 1.4.0a9 no Windows sobre home com
+  acervo (`reprocessamento falhou em 10 captura(s): interpretacao_indisponivel`).
+- **Rito.** Antes da tag, o candidato é instalado no Windows sobre a cópia de um home com histórico.
+- `DERIVED_VERSION` 8: acervo reconstruído e snapshot novo.
+
+## 1.4.0a9 - 28/11/2026 (decisão 0094)
+
+- **Parser Planalto 1.2.5: deixa de confirmar texto errado.** Artigo de outro ato dentro de link não vira artigo
+  da obra; redação viva vazia depois de riscada e nota editorial cortada no meio não são servidas (os dispositivos
+  afetados saem `unknown`). O inciso sem travessão da CF continua pendente (decisão 0095).
+- **Citação.** Complemento de dispositivo ou alternativa logo depois da norma ("art. 5º da CF/88, § 2º", "... ou do
+  ADCT?", "art. 5º da Lei 6.404/1976, § 2º") não confirma o artigo; data diferente da promulgação da Constituição
+  não é exata.
+- **Renovação.** A pendência só sai com captura de data posterior à anterior e ao sinal que a abriu; mesmos bytes,
+  captura mantida pela monotonia ou intermediária vão para `sem_renovacao`.
+- `DERIVED_VERSION` 7: acervo reconstruído e snapshot novo.
+
+## 1.4.0a8 - 27/11/2026 (decisão 0093)
+
+- **Atualizar o pacote não paralisa mais a manutenção.** O recibo persistido do robots.txt (e o do termo da Câmara)
+  exigia o User-Agent exato da versão em execução; depois da atualização para a 1.4.0a7, toda obtenção falhava como
+  `persistencia_local_falhou`, sem prazo para passar. Os recibos aceitam o User-Agent identificado de qualquer
+  versão do pacote; os demais campos continuam conferidos contra os bytes.
+- **Reabertura dos bloqueios herdados do parser.** `fv acervo abrir-normas-leg --decisao "…"
+  --liberar-recursos-do-parser` libera, com registro, os bloqueios por recurso gravados como `resposta_inesperada`
+  antes da publicação da 1.4.0a7, quando a leitura não aceitava `encoding` como objeto único; bloqueios posteriores
+  não são tocados.
+- Snapshot oficial `freoa-verifica-snapshot-20261127-1.4.0a8.tar.gz` (mesmo acervo da 1.4.0a7).
+
+## 1.4.0a7 - 26/11/2026 (decisão 0092)
+
+- **Instalador do Windows não para mais por aviso em stderr.** Com a saída redirecionada, o aviso de versão nova do
+  pip derrubava a etapa "instalar wheel" (visto na instalação da 1.4.0a6). O instalador desliga esse aviso e só o
+  código de saída decide a falha de cada etapa.
+- **Instalador para Linux e macOS** (`scripts/instalar-freoa-verifica.sh`), com as mesmas etapas e exigências de
+  attestation do instalador do Windows.
+- **Manutenção do acervo agendada pelos instaladores** (`-SemAgendamento` / `--sem-agendamento` dispensam), com
+  `agendamento` gravado em `instalacao.json`. `fv acervo agendar` ganhou LaunchAgent no macOS e, no Linux sem systemd
+  de usuário, o crontab do usuário.
+- **Correções do teste em Debian 13.** A CF volta a renovar pelo normas.leg.br (escolha da manifestação em
+  português); lei com versão única (`encoding` como objeto) deixa de dar `resposta_inesperada`; teto de chamadas
+  adia a rodada sem registrar falha (também quando o motivo vem agregado por fonte), `fv acervo manter` sai com 0 em
+  resultado parcial e com 1 quando nada foi concluído (`adiado`); o agendamento no systemd
+  tenta habilitar lingering e avisa quando não consegue; o instalador sh mostra o motivo da falha do `fv`; mensagem
+  informativa do systemd sai em `detalhe`, não em `erro`.
+
+## 1.4.0a6 - 25/11/2026 (decisão 0091)
+
+- **Auditoria r1 (emenda A).** Dez achados do parecer Codex: fronteira no parser, Constituição por ano, reconfirmação estrita, rota normas_leg, cursor de manutenção, metadados, MCP, evidência, manifesto, bateria.
+- **Parser do Planalto 1.2.4 (confirmação indevida corrigida).** Dispositivo em fonte órfã fora de `<p>` era
+  descartado; artigos inteiros (CF arts. 57, 62, 126, 222; ADCT art. 52) ficavam fora do modelo e seus parágrafos
+  sob o artigo anterior. `art. 61, § 3º, da CF` com o texto do art. 62, § 3º saía `verified`; `art. 5º, LXXVIII`
+  saía `inexistente`. Também LINDB art. 6º, § 1º, Lei 6.385 art. 21 e DL 1.978/1982. Fonte com mais de um
+  dispositivo gera `DISPOSITIVO_FORA_DA_ARVORE` e impede negativa.
+- **Derivados 6.** Homes anteriores respondem `ACERVO_DESATUALIZADO` até `fv acervo reconstruir`. Emenda à 0065:
+  decisão legada já conferida não exige modelo idêntico quando muda a versão do parser.
+- **`obter_dispositivo(abrangencia="integral")`** (MCP, REST, `fv lei --integral`): artigo com incisos, parágrafos e
+  alíneas, cada um com vigência própria, e `texto_integral`.
+- **Capturas recentes não canônicas** (`capturas_recentes_nao_canonicas`) declaradas em `obter_dispositivo`; reconfirmação retirada na auditoria r2.
+  `capturas_recentes_nao_canonicas` explica por que a captura servida é antiga.
+- **Citação:** "Constituição Federal de 1988, art. 5º", "CF/88", "CRFB/88" e "CR/88"; Constituições de 1824 a 1969
+  como obras próprias (nunca a de 1988); Constituição estadual não vira Federal. Semente e `planalto.work_key`
+  deixam de registrar toda `CF` como 1988.
+- **`fv acervo renovar`** e aviso `acervo_envelhecendo` (`doctor`, início do MCP); agendamento em
+  `docs/operacao/renovacao-do-acervo.md`.
+- **Emenda A da 0091:** `fv acervo revalidar` lê os metadados do normas.leg.br (`dateModified` e versão `Current`) e
+  marca para renovação o que mudou (gatilho, nunca prova); `fv acervo manter` (revalidar e renovar) e
+  `fv acervo agendar` (tarefa diária do usuário, sem administrador); `fv acervo abrir-normas-leg` com escopo
+  `metadados_e_renovacao` por home; URL de metadados com URN literal; `doctor` com `acervo_manutencao`.
+- **Rodadas r2 a r4 (auditoria Codex).** Fonte órfã ambígua (remissão "Art. 45 da Lei ...", abertura citada sem
+  introdução, itens numéricos na mesma fonte) bloqueia o artigo em vez de virar dispositivo; abertura citada órfã
+  depois de "...redação:" segue para a máquina de citação, como no `<p>`; alínea só com rótulo é dispositivo próprio,
+  servido como `unknown` / `dispositivo_sem_redacao_normativa` e marcado em `texto_integral`; metadados do
+  normas.leg.br com qualquer identificador de outra obra são recusados; Constituição estadual só pelo complemento
+  sintático da ocorrência; `manter` com guardas independentes.
+- **Regra conservadora do titular (rodadas r5 e r6).** Artigo inteiro em fonte órfã só entra se continua a
+  numeração do ato; remissão com preposição e determinante vira fronteira. "Constituição" sem Federal, da República,
+  do Brasil, ano ou CF/CRFB/CR, ou com qualificador territorial na mesma frase, sai `provavel`
+  (`requer_conferencia`), nunca exata. Encerramento: marca de ente estadual ou municipal em qualquer ponto do texto
+  (Constituição Estadual, CE/SP, Lei Orgânica, "do Estado de ...") também impede a exata; resíduo do parser
+  declarado na 0091.
+
 ## 1.4.0a5 - 15/11/2026
 
 Mesmo conteúdo funcional da 1.4.0a4, que foi construída (tag `v1.4.0a4`, rascunho no GitHub) e não

@@ -10,6 +10,7 @@ from lxml import etree
 from lxml import html as lhtml
 
 from freoa_verifica.texto_resposta import codec_html_declarado
+from freoa_verifica.parsers.html_paridade import normalizar_para_lxml
 from freoa_verifica.parsers.model import (
     Annotation,
     EditorialBlock,
@@ -26,7 +27,8 @@ from freoa_verifica.parsers.paths import (
     supplement_scope_from_heading,
 )
 
-PARSER_VERSION = "1.2.3"
+PARSER_VERSION = "1.2.6"  # 1.2.6: leitura idêntica em qualquer libxml2 (decisão 0096). 1.2.5: marcas defensivas da decisão 0094 (artigo em link de outro ato, redação viva vazia
+# depois de riscada, nota editorial truncada); 1.2.4: fonte órfã sob o body (decisão 0091)
 
 DEFAULT_MAX_INPUT_BYTES = 30 * 1024 * 1024
 DEFAULT_MAX_NESTING = 200
@@ -240,6 +242,8 @@ def paragraph_mixed_strike(el) -> tuple[str, str] | None:
 
 def paragraph_plain_text(el) -> str:
     return _normalize_ws("".join(t for _, t in walk_text_parts(el)))
+
+
 
 
 def extract_annotations_from_element(
@@ -554,6 +558,8 @@ def _classify_line(text: str) -> tuple[str, dict] | None:
     t = text.strip()
     if not t:
         return None
+    if m := re.fullmatch(r"([a-z])\)", t):  # alínea só com rótulo (nota já extraída): "h) (Revogado ...)"
+        return ("ali", {"letter": m.group(1), "rest": ""})
     # Remove aspas iniciais para classificar texto citado
     t_unq = _strip_quotes(t) if _starts_with_quote(t) else t
 
@@ -621,7 +627,172 @@ def _classify_line(text: str) -> tuple[str, dict] | None:
     return None
 
 
-def _iter_device_blocks(root) -> tuple[list, dict[int, str]]:
+_SEGUNDO_DISPOSITIVO = re.compile(
+    r"[.;:]\s+(?:Art\.?\s*(?:\d{1,3}(?:\.\d{3})+|\d+)(?![0-9])|§\s*\d|Par[aá]grafo\s+[úu]nico|[IVXLCDM]+(?:-[A-Za-z])?\s*[-–—]\s|[a-z]\)\s)"
+    r"|(?<![Aa]rt)[.;:]\s+\d+[.)]\s")  # item numérico ("1. julgar; 2. processar."), não "Art. 57. O"
+
+
+def paragraph_plain_text_preserve_breaks(el) -> str:
+    """Texto da fonte/paragrafo preservando quebras como newline."""
+    buf: list[str] = []
+    for node in el.iter():
+        tag = getattr(node, "tag", None)
+        if tag == "br":
+            buf.append("\n")
+        if node.text:
+            buf.append(node.text)
+        if node.tail:
+            buf.append(node.tail)
+    raw = "".join(buf)
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in raw.split("\n")]
+    return "\n".join(ln for ln in lines if ln)
+
+
+_LABEL_LINE_START = re.compile(
+    r"(?m)^\s*(?:Art\.?\s*(?:\d{1,3}(?:\.\d{3})+|\d+)(?![0-9])|§\s*\d|Par[aá]grafo\s+[úu]nico|"
+    r"[IVXLCDM]+(?:-[A-Za-z])?\s*[-–—]\s|[a-z]\)\s|\d+[.)]\s)",
+    re.I,
+)
+
+
+# Abertura citada ("“Art. 2 Novo texto:") também é artigo: entra como bloco para a máquina de citação controlar o
+# contexto, como no <p> equivalente (0091, r3 achado 15).
+# Preposição seguida de determinante referencial ("Da referida Lei", "Desse mesmo artigo"), de palavra com inicial
+# maiúscula ("Da Lei", "DO DECRETO") ou de nome de ato: classe da remissão partida pelo markup. Caput começa por
+# preposição + substantivo comum ("Em caso de", "Da decisão", "No prazo") e continua admitido (0091, r5, titular).
+_INICIO_REMISSIVO = re.compile(
+    r"(?i:d[aoe]s?|dest[ae]s?|dess[ae]s?|daquel[ae]s?|n[ao]s?|nest[ae]s?|ness[ae]s?|pel[ao]s?)\s+"
+    r"(?:(?i:(?:referid|citad|mencionad|aludid|supracitad|retrocitad|suprarreferid|mesm|pr[oó]pri|respectiv|indicad"
+    r"|transcrit)[oa]s?|presentes?|precedentes?|anteriore?s?|seguintes?)\b"
+    r"|[A-ZÁÉÍÓÚÂÊÔÃÕÇ]"
+    r"|(?i:Lei|Decreto|Constitui[cç][aã]o|C[oó]digo|Medida|Emenda|Resolu[cç][aã]o|Portaria|Instru[cç][aã]o|Ato|ADCT"
+    r"|Regulamento|Estatuto|art(?:igo)?s?|inciso|par[aá]grafo|al[ií]nea|§)\b)"
+)
+_ARTIGO_MAIUSCULO = re.compile(r"\s*[\"“«]?\s*Art\.?\s*\d")
+
+# Nota editorial aberta e não fechada no fim da redação ("(Redação dada pela Emenda Constitucional no 40, de 2"):
+# o resto da nota ficou em outro nó (0094, achado 8).
+_NOTA_EDITORIAL_TRUNCADA = re.compile(
+    r"\((?:Reda[cç][aã]o\s+dada|Inclu[ií]d[oa]|Acrescid[oa]|Revogad[oa]|Vide|Renumerad[oa]|Vig[eê]ncia|Produ[cç][aã]o"
+    r"\s+de\s+efeitos|Vetad[oa]|VETAD[OA]|Regulamento|Promulga[cç][aã]o)[^()]*$",
+    re.I,
+)
+
+
+def _artigo_inteiro_em_link_de_outro_ato(el, proprio: str | None) -> bool:
+    """Todo o texto da fonte órfã está dentro de links para OUTRO ato (0094, achado 7 do colega).
+
+    `href` com arquivo diferente do da própria obra (ou qualquer arquivo, se a URL da obra não é conhecida); âncora
+    da própria página (`#art2`) ou do próprio arquivo continua sendo o artigo."""
+    texto = _normalize_ws(paragraph_plain_text(el))
+    if not texto:
+        return False
+    links = el.xpath(".//a[@href]")
+    if not links:
+        return False
+    em_link = _normalize_ws(" ".join(paragraph_plain_text(a) for a in links))
+    if em_link != texto:
+        return False
+    for a in links:
+        if _mesmo_documento(a.get("href") or "", proprio):
+            return False
+    return True
+
+
+def _documento(url: str) -> str:
+    """Identidade do documento: host e caminho, sem esquema, consulta nem fragmento, em minúsculas."""
+    from urllib.parse import urlsplit
+
+    partes = urlsplit(url)
+    return f"{partes.netloc.lower()}{partes.path.lower()}"
+
+
+def _mesmo_documento(href: str, base_url: str | None) -> bool:
+    """`href` aponta para a própria obra: só fragmento, ou o mesmo documento resolvido contra a URL da obra.
+
+    Sem URL da obra conhecida, só o fragmento puro é a própria obra (0094, Codex r1, achado 3)."""
+    from urllib.parse import urljoin
+
+    href = href.strip()
+    if not href.split("#", 1)[0]:
+        return True
+    if not base_url:
+        return False
+    return _documento(urljoin(base_url, href)) == _documento(base_url)
+
+
+def _fonte_orfa_composta(plain_breaks: str, plain: str) -> bool:
+    if _SEGUNDO_DISPOSITIVO.search(plain):
+        return True
+    return len(_LABEL_LINE_START.findall(plain_breaks or plain)) > 1
+
+
+def _fonte_orfa_parece_dispositivo(el) -> bool:
+    """Fronteira documental: rótulo reconhecido por `_classify_line`, sem critério de conteúdo mínimo."""
+    if el.xpath(".//p"):
+        return False
+    plain = paragraph_plain_text(el)
+    kind = _classify_line(plain)
+    if not kind:
+        return False
+    if kind[0] == "art":
+        if not _ARTIGO_MAIUSCULO.match(plain):
+            return False  # "art. 45 da Lei ..." em minúscula é remissão (resto de nota), não fronteira de artigo
+        return True
+    return kind[0] in {"par", "parunico", "inc", "ali", "item"}
+
+
+def _fonte_orfa_admissivel(el) -> bool:
+    plain = paragraph_plain_text(el)
+    plain_breaks = paragraph_plain_text_preserve_breaks(el)
+    kind = _classify_line(plain)
+    if not kind:
+        return False
+    if kind[0] == "art" and not (kind[1].get("rest") or "").strip():
+        return False
+    # Rótulo só com nota ("h) (Revogado ...)", "Art. 2 (Revogado).") é dispositivo: entra como o <p> equivalente.
+    if kind[0] == "art":
+        if not _ARTIGO_MAIUSCULO.match(plain):  # "art." minúsculo é remissão
+            return False
+        # Caput começa por maiúscula ou nota; "Art. 45 da Lei ..." / "Art. 45 desta Lei" é remissão partida
+        # pelo markup: não vira artigo próprio, e a região fica bloqueada como fronteira (0091, r3 achado 14).
+        citada = re.match(r"\s*[\"“«]", plain)
+        resto = (kind[1].get("rest") or "").strip()
+        if not citada and not re.match(r"[(\"“«]|[^\W\d_a-zà-ÿ]", resto):
+            return False
+        # Remissão com maiúscula ("Art. 45 Da Lei ...", "DESTA LEI"): preposição seguida de nome de ato é remissão,
+        # não caput ("Art. 62. Em caso de ...", "Art. 5o Da decisão ..."); fronteira (r4, achado 14).
+        if not citada and _INICIO_REMISSIVO.match(resto):
+            return False
+    return not _fonte_orfa_composta(plain_breaks, plain)
+
+
+
+def fontes_orfas_de_dispositivo(root, *, todas: bool = False) -> list:
+    """Fontes sob o body, fora de qualquer <p>, com rótulo de dispositivo.
+
+    `todas=False`: só as admitidas como bloco único.
+    `todas=True`: todas as fronteiras não admitidas (sentinela legada)."""
+    if todas:
+        return [el for el in root.xpath("//body/font") if _fonte_orfa_parece_dispositivo(el) and not _fonte_orfa_admissivel(el)]
+    return [el for el in root.xpath("//body/font") if _fonte_orfa_admissivel(el)]
+
+
+def _abertura_citada_introduzida(el) -> bool:
+    """Abertura citada órfã só entra como bloco logo depois do texto que a introduz ("... seguinte redação:").
+
+    Fora disso (markup mutilado, ordem documental incerta) vira fronteira: na dúvida, bloqueia (0091, r3 achado 15)."""
+    if not re.match(r"\s*[\"“«]", paragraph_plain_text(el)):
+        return True
+    for prev in el.itersiblings(preceding=True):
+        texto = paragraph_plain_text(prev) if getattr(prev, "tag", None) in ("p", "font") else ""
+        if texto.strip():
+            # Só a introdução que a máquina de emendas reconhece; dois-pontos genéricos não bastam (r4, achado 17).
+            return texto.rstrip().endswith(":") and bool(_AMEND_TRIGGER.search(texto))
+    return False
+
+
+def _iter_device_blocks(root, base_url: str | None = None) -> tuple[list, dict[int, str], set[int]]:
     """Parágrafos + fontes órfãs 'Art N' sob body (markup quebrado do Planalto).
 
     Só inclui //body/font cujo texto é rótulo de artigo sem corpo (ex.: "Art 9º"),
@@ -660,16 +831,70 @@ def _iter_device_blocks(root) -> tuple[list, dict[int, str]]:
         merged_by_id[id(el)] = _normalize_ws(plain + " " + extra + suffix)
         orphan_fonts.append(el)
 
-    if not orphan_fonts:
-        return blocks, merged_by_id
+    # Dispositivo inteiro fora de <p> (ex.: "<p></font><font>LXXVIII - ...", CF art. 5º): o </font> órfão
+    # esvazia o <p> e o lxml põe a fonte sob o body. Entra na ordem do documento quando contém um só
+    # dispositivo; com mais de um (ou com <p> dentro), a sentinela de órfãos impede negativa (decisão 0091).
+    # Referências vivas: o lxml mantém um único proxy por nó enquanto houver referência (id() estável).
+    consumidas = [el.getnext() for el in orphan_fonts if el.getnext() is not None]
+    ids_consumidas = {id(el) for el in consumidas}
+    fronteira_ids: set[int] = set()
+    fronteira_fonts: list = []
+    ids_inteiras: set[int] = set()
+    for el in root.xpath("//body/font"):
+        if id(el) in ids_consumidas or id(el) in merged_by_id:
+            continue
+        if not _fonte_orfa_parece_dispositivo(el):
+            continue
+        if _artigo_inteiro_em_link_de_outro_ato(el, base_url):
+            fronteira_ids.add(id(el))  # texto de outro ato não abre dispositivo da obra (0094, achado 7)
+            fronteira_fonts.append(el)
+            continue
+        if _fonte_orfa_admissivel(el) and _abertura_citada_introduzida(el):
+            orphan_fonts.append(el)
+            ids_inteiras.add(id(el))
+        else:
+            fronteira_ids.add(id(el))
+            fronteira_fonts.append(el)
+
+    if not orphan_fonts and not fronteira_fonts:
+        return blocks, merged_by_id, fronteira_ids
 
     # Reconstroi na ordem do documento
-    wanted = {id(el) for el in blocks + orphan_fonts}
+    wanted = {id(el) for el in blocks + orphan_fonts + fronteira_fonts}
     ordered: list = []
     for el in root.iter():
         if id(el) in wanted:
             ordered.append(el)
-    return (ordered if ordered else blocks), merged_by_id
+    _exigir_sequencia_de_artigos(ordered, merged_by_id, ids_inteiras, fronteira_ids)
+    return (ordered if ordered else blocks), merged_by_id, fronteira_ids
+
+
+def _exigir_sequencia_de_artigos(ordered: list, merged_by_id: dict[int, str], ids_inteiras: set[int],
+                                 fronteira_ids: set[int]) -> None:
+    """Artigo inteiro em fonte órfã só é admitido se continua a numeração (N+1 do artigo anterior, ou N-A).
+
+    Critério estrutural, não lexical: remissão partida pelo markup ("Art. 45 Da sobredita Lei" depois do art. 1º)
+    quebra a sequência e vira fronteira, qualquer que seja a redação (0091, conferência r6, titular)."""
+    ultimo: int | None = None
+    for el in ordered:
+        texto = merged_by_id.get(id(el)) or paragraph_plain_text(el)
+        if re.match(r"\s*[\"“«]", texto):
+            continue  # texto citado não conta na numeração do ato
+        kind = _classify_line(texto)
+        if not kind or kind[0] != "art":
+            continue
+        try:
+            num = int(str(kind[1].get("num")).replace(".", ""))
+        except ValueError:
+            continue
+        if id(el) in ids_inteiras and ultimo is not None:
+            # Art. 1 reinicia a numeração (ADCT depois do corpo permanente).
+            sequencial = num == ultimo + 1 or num == 1 or (num == ultimo and kind[1].get("letter"))
+            if not sequencial:
+                ids_inteiras.discard(id(el))
+                fronteira_ids.add(id(el))
+                continue
+        ultimo = num
 
 
 def extract_title_ementa(paragraphs: list) -> tuple[str, str | None]:
@@ -862,6 +1087,8 @@ def parse_html_devices(
     # lxml recusa str com `<?xml encoding?>`; a codificação já foi decidida antes (FIX17, como `arvore_html`).
     html_text = re.sub(r"^﻿?\s*<\?xml[^>]*\?>", "", html_text)
     # HTMLParser: huge_tree/no_network (resolve_entities só existe no XMLParser).
+    # 0096: leitura idêntica em qualquer libxml2 (referências de 128 a 159 e fechamentos de body/html soltos).
+    html_text = normalizar_para_lxml(html_text)
     parser = etree.HTMLParser(huge_tree=False, no_network=True, recover=True)
     root = lhtml.fromstring(html_text, parser=parser)
     depth = _max_element_depth(root)
@@ -880,12 +1107,23 @@ def parse_html_devices(
     title, ementa = extract_title_ementa(paragraphs)
     # Planalto às vezes quebra <p> com </font> órfão: "Art 9º" fica em
     # //body/font fora de qualquer <p>. Inclui esses blocos na ordem do documento.
-    blocks, merged_by_id = _iter_device_blocks(root)
+    blocks, merged_by_id, fronteira_ids = _iter_device_blocks(root, base_url)
     ctx = _Ctx()
     ctx.issues.extend(early_issues)
     prev_in_bq = False
 
     for el in blocks:
+        if id(el) in fronteira_ids:
+            trecho = _normalize_ws(paragraph_plain_text(el))[:160]
+            ctx.issues.append(
+                Issue(
+                    "DISPOSITIVO_FORA_DA_ARVORE",
+                    ctx.art_path,
+                    trecho,
+                    blocking_scope="provision" if ctx.art_path else None,
+                )
+            )
+            continue  # o contexto segue; o artigo corrente fica ambíguo (leitura e negativa bloqueadas)
         merged = merged_by_id.get(id(el))
         full_plain = merged or paragraph_plain_text(el)
         if not full_plain:
@@ -1246,6 +1484,7 @@ def parse_html_devices(
 
     doc_text = "".join(ctx.doc_parts)
     provisions = list(ctx.provisions.values())
+    ctx.issues.extend(_marcas_de_redacao(provisions))
     return (
         title,
         ementa,
@@ -1255,6 +1494,28 @@ def parse_html_devices(
         ctx.amendments,
         ctx.editorial_blocks,
     )
+
+
+def _marcas_de_redacao(provisions: list) -> list[Issue]:
+    """Redação vigente que não pode ser servida (0094, achados 1 e 8 do colega); nunca corrige o texto."""
+    marcas = []
+    for prov in provisions:
+        if prov.ambiguous or not prov.redactions:
+            continue
+        vigente = next((r for r in reversed(prov.redactions) if not r.struck and not r.superseded_without_strike), None)
+        if vigente is None:
+            continue
+        notas = {a.kind for a in vigente.annotations}
+        if (not vigente.text.strip() and any(r.struck for r in prov.redactions)
+                and not notas & {"revogado", "veto"}):
+            # Texto novo perdido (</font> órfão tirou o fim do <p>): a redação viva vazia não é a vigente.
+            marcas.append(Issue("REDACAO_VIVA_VAZIA", prov.path, "redação viva vazia depois de redação riscada",
+                                blocking_scope="provision"))
+        elif (m := _NOTA_EDITORIAL_TRUNCADA.search(vigente.text)) and not re.search(r"\b\d{4}\s*$", m.group(0)):
+            # Só nota cortada no meio ("..., de 2", "(Vigência"); nota completa a que falta o ")" final não esconde
+            # texto normativo (Lei 11.076, 29 provisões) e fica como estava.
+            marcas.append(Issue("NOTA_EDITORIAL_TRUNCADA", prov.path, vigente.text[-80:], blocking_scope="provision"))
+    return marcas
 
 
 def _append_mixed(

@@ -39,7 +39,22 @@ def test_published_pin():
          "versao_pacote_min": "1.4.0a3", "derived_version": 5},
         {"arquivo": "freoa-verifica-snapshot-20261115-1.4.0a5.tar.gz",
          "sha256": "ae728d50dba100ccb20621bc5688f5f6454e930bf41a0b83d617b482713ff232",
-         "versao_pacote_min": "1.4.0a5", "derived_version": 5}]
+         "versao_pacote_min": "1.4.0a5", "derived_version": 5},
+        {"arquivo": "freoa-verifica-snapshot-20261125-1.4.0a6.tar.gz",
+         "sha256": "4320cac27d311dc984debe441e7bf0371e348acb5e0a349621c09a608eb836ac",
+         "versao_pacote_min": "1.4.0a6", "derived_version": 6},
+        {"arquivo": "freoa-verifica-snapshot-20261126-1.4.0a7.tar.gz",
+         "sha256": "9d51baf7e928586752e4846479b195e75cc6259b5aa95fdd9c32d34792fbe54e",
+         "versao_pacote_min": "1.4.0a7", "derived_version": 6},
+        {"arquivo": "freoa-verifica-snapshot-20261127-1.4.0a8.tar.gz",
+         "sha256": "e8bb209f1029ff4c7715b53ad48a14d9c3c4212eb66a88230ec5a13f23395bef",
+         "versao_pacote_min": "1.4.0a8", "derived_version": 6},
+        {"arquivo": "freoa-verifica-snapshot-20261127-1.4.0a9.tar.gz",
+         "sha256": "22a0320b1196f1ef81381039e75b8012b937346e774e1f64423ce79368d158ea",
+         "versao_pacote_min": "1.4.0a9", "derived_version": 7},
+        {"arquivo": "freoa-verifica-snapshot-20261128-1.4.0a10.tar.gz",
+         "sha256": "bd99184f5f862858b5272408fce761652bbcbb82baef827e581ae26e5b517f57",
+         "versao_pacote_min": "1.4.0a10", "derived_version": 8}]
 
 
 @pytest.mark.parametrize("packed", [True, False])
