@@ -19,10 +19,18 @@ from freoa_verifica.assistida.cdp import AdaptadorCDP, Alvo
 from freoa_verifica.identidade_http import (
     USER_AGENT_IDENTIFICADO, user_agent_do_modo,
 )
-from tests.assistida_0089_util import CanalSintetico, VigiaSintetico, URL, BODY, request
+from tests.assistida_0089_util import CanalSintetico, VigiaSintetico, URL, BODY, request as request_rede
 from tests.test_transport_assistida_0089 import eventos, pedido
 
 NATIVO = "Mozilla/5.0 HeadlessChrome/158.0.0.0 Safari/537.36"
+
+
+def request(ad, *, rid="pedido", url=URL, tipo="Document", **kw):
+    # Gerador ativo: representa a pausa e sua decisão real antes do evento
+    # Network. Testes de ausência/ordem usam request_rede explicitamente.
+    if tipo == "Document" and url == ad.url_navegacao and not ad.pedido_principal_emitido:
+        pausa_pedido(ad, networkId=rid)
+    return request_rede(ad, rid=rid, url=url, tipo=tipo, **kw)
 
 
 def test_0099_porta_navegador_lsa_recibo_derivado_e_proveniencia(tmp_path, monkeypatch):
@@ -92,7 +100,7 @@ def adapter():
     return ad
 
 
-def entregar(ad, *, rid="pedido", fetch_result=None, **kw):
+def entregar(ad, *, rid="pedido", fetch_result=None, antes_do_corpo=None, **kw):
     p = pedido(url=ad.url_navegacao, chave=ad.pedidos["cdp", rid].chave)
     evs = eventos(p, **{"body": BODY, **kw})
     extra = next(e.dados for e in evs if e.metodo == "responseReceivedExtraInfo")
@@ -100,6 +108,8 @@ def entregar(ad, *, rid="pedido", fetch_result=None, **kw):
     pausa(ad, rid=rid, responseStatusCode=response["status"],
           responseHeaders=[{"name": k, "value": v} for k, v in extra["headers"].items()])
     cmd = ad.canal.comandos[-1]
+    if antes_do_corpo:
+        antes_do_corpo()
     resultado = fetch_result if fetch_result is not None else {
         "base64Encoded": True, "body": base64.b64encode(kw.get("body", BODY)).decode("ascii")}
     ad.processar({"id": cmd["id"], "result": resultado})
@@ -308,7 +318,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         if metodo == "Page.navigate":
             url = cmd["params"]["url"]
             rid = "robots" if url.endswith("robots.txt") else "pedido"
-            assert pausa_pedido(ad)["method"] == "Fetch.continueRequest"
+            assert pausa_pedido(ad, networkId=rid)["method"] == "Fetch.continueRequest"
             request(ad, url=url, rid=rid)
             if rid == "robots":
                 entregar(ad, rid=rid, status=404, body=b"Not Found",
@@ -336,6 +346,11 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
              "handleAuthRequests": False}
             for u in ("https://www.planalto.gov.br/robots.txt", URL)
         ]
+        scripts = [c for c in ad.canal.comandos if c["method"] == "Emulation.setScriptExecutionDisabled"]
+        navegacoes = [c for c in ad.canal.comandos if c["method"] == "Page.navigate"]
+        assert len(scripts) == len(navegacoes) == 2
+        assert all(s["params"] == {"value": True} and s["sessionId"] == p["sessionId"]
+                   and s["id"] < p["id"] for s, p in zip(scripts, navegacoes))
     finally:
         ad.descartar()
 
@@ -531,6 +546,222 @@ def pausa_pedido(ad, *, rid="fetch-principal", **kw):
     return cmd
 
 
+@pytest.mark.parametrize("tipo", ["service_worker", "worker", "shared_worker", "iframe"])
+@pytest.mark.parametrize("fetch_suportado", [False, True])
+def test_r7_alvos_secundarios_contidos_sem_retomada(tipo, fetch_suportado):
+    ad = adapter()
+    try:
+        pausa_pedido(ad)
+        info = {"targetId": "novo", "type": tipo, "url": URL}
+        ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": info}})
+        ad.processar({"method": "Target.attachedToTarget", "params": {
+            "sessionId": "secundario", "targetInfo": info, "waitingForDebugger": True}})
+        habilitar = ad.canal.comandos[-1]
+        assert habilitar["method"] == "Fetch.enable"
+        assert habilitar["params"] == {"patterns": [{"urlPattern": "*", "requestStage": "Request"}],
+                                      "handleAuthRequests": False}
+        # Evento sintético injetado inclusive enquanto a habilitação está pendente.
+        ad.processar({"sessionId": "secundario", "method": "Fetch.requestPaused", "params": {
+            "requestId": "fetch-indice", "networkId": "indice", "resourceType": "Fetch",
+            "request": {"url": "https://www.planalto.gov.br/assets/busca/indice.json", "method": "GET"}}})
+        bloqueio = ad.canal.comandos[-1]
+        assert bloqueio["method"] == "Fetch.failRequest"
+        assert bloqueio["params"] == {"requestId": "fetch-indice", "errorReason": "BlockedByClient"}
+        ad.processar({"id": bloqueio["id"], "result": {}})
+        resposta = {"result": {}} if fetch_suportado else {"error": {"code": -32601, "message": "unsupported"}}
+        ad.processar({"id": habilitar["id"], **resposta})
+        fechar = ad.canal.comandos[-1]
+        assert fechar["method"] == "Target.closeTarget" and fechar["params"] == {"targetId": "novo"}
+        ad.processar({"id": fechar["id"], "result": {"success": True}})
+        assert not any(c["method"] in {"Runtime.runIfWaitingForDebugger", "Fetch.continueRequest"}
+                       and c.get("sessionId") == "secundario" for c in ad.canal.comandos)
+        request(ad)
+        entregar(ad)
+        recibo = ad.resultado().navegador_automatizado
+        assert recibo["alvos_novos"] == {tipo: 1}  # criação e anexação contam uma vez
+        motivo = "ALVO_SECUNDARIO_FECHADO" if fetch_suportado else "FETCH_ALVO_INDISPONIVEL"
+        assert recibo["contencoes_alvos"] == {motivo: 1}
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("evento", ["Target.targetCreated", "Target.attachedToTarget"])
+def test_r7_aba_nova_recusa_mesmo_sem_pedido(evento):
+    ad = adapter()
+    try:
+        pausa_pedido(ad)
+        request(ad)
+        entregar(ad)
+        ad.processar({"method": evento, "params": {"sessionId": "nova", "waitingForDebugger": True,
+                     "targetInfo": {"targetId": "nova", "type": "page", "url": "about:blank"}}})
+        with pytest.raises(a.RecusaSessao, match="MULTIPLOS_ALVOS_NAVEGADOR"):
+            ad.resultado()
+        assert not any(c["method"] == "Runtime.runIfWaitingForDebugger" for c in ad.canal.comandos)
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("evento", ["webSocketCreated", "webSocketWillSendHandshakeRequest",
+                                   "webSocketHandshakeResponseReceived"])
+@pytest.mark.parametrize("sid", ["cdp", "secundario"])
+def test_r7_websocket_recusa_qualquer_origem_e_sessao(evento, sid):
+    ad = adapter()
+    try:
+        pausa_pedido(ad)
+        request(ad)
+        entregar(ad)
+        with pytest.raises(a.RecusaSessao, match="WEBSOCKET_NAVEGADOR"):
+            ad.processar({"sessionId": sid, "method": "Network." + evento,
+                          "params": {"requestId": "ws", "url": "wss://example.org/", "response": {"status": 101}}})
+        with pytest.raises(a.RecusaSessao, match="WEBSOCKET_NAVEGADOR"):
+            ad.resultado()
+    finally:
+        ad.descartar()
+
+
+def test_r7_replay_sem_pausa_request_recusado():
+    ad = adapter()
+    try:
+        request_rede(ad)
+        entregar(ad)
+        with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+            ad.resultado()
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("pausa_antes", [False, True])
+def test_r7_pausa_correlacionada_pelo_network_id(pausa_antes):
+    ad = adapter()
+    try:
+        if pausa_antes:
+            pausa_pedido(ad)
+        request_rede(ad)
+        if not pausa_antes:
+            pausa_pedido(ad)
+        entregar(ad)
+        assert ad.resultado().body == BODY
+    finally:
+        ad.descartar()
+
+
+def test_r7_pedido_da_pagina_sem_decisao_recusa():
+    ad = adapter()
+    try:
+        pausa_pedido(ad)
+        request(ad)
+        request(ad, rid="sem-decisao", tipo="Fetch", url=URL + ".json")
+        entregar(ad)
+        with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+            ad.resultado()
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("network_id,antes,admitido", [
+    (None, True, True), (None, False, False), ("outro", True, False), ("outro", False, False),
+])
+def test_r7_ordem_ou_network_id_exigem_prova(network_id, antes, admitido):
+    ad = adapter()
+    try:
+        if antes:
+            pausa_pedido(ad, networkId=network_id)
+        request_rede(ad)
+        if not antes:
+            pausa_pedido(ad, networkId=network_id)
+        entregar(ad)
+        if admitido:
+            assert ad.resultado().body == BODY
+        else:
+            with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+                ad.resultado()
+    finally:
+        ad.descartar()
+
+
+def test_r7_pausa_apos_resposta_nao_prova_decisao_previa():
+    ad = adapter()
+    try:
+        request_rede(ad)
+        entregar(ad)
+        pausa_pedido(ad)
+        with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+            ad.resultado()
+    finally:
+        ad.descartar()
+
+
+def test_r7_pausa_request_apos_fetch_response_nao_prova_decisao_previa():
+    ad = adapter()
+    try:
+        request_rede(ad)
+        entregar(ad, antes_do_corpo=lambda: pausa_pedido(ad))
+        with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+            ad.resultado()
+    finally:
+        ad.descartar()
+
+
+def test_r7_navegacao_exige_confirmacao_de_scripts_desabilitados():
+    ad = adapter()
+    try:
+        with pytest.raises(a.RecusaSessao, match="SCRIPTS_NAVEGADOR_SEM_PROVA"):
+            ad.comando("Page.navigate", {"url": URL}, sid="cdp")
+        ad.comando("Emulation.setScriptExecutionDisabled", {"value": True}, sid="cdp")
+        cmd = ad.canal.comandos[-1]
+        with pytest.raises(a.RecusaSessao, match="SCRIPTS_NAVEGADOR_SEM_PROVA"):
+            ad.comando("Page.navigate", {"url": URL}, sid="cdp")
+        ad.processar({"id": cmd["id"], "result": {}})
+        ad.comando("Page.navigate", {"url": URL}, sid="cdp")
+        assert ad.canal.comandos[-1]["method"] == "Page.navigate"
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("estado", ["criado", "fetch_pendente", "fechamento_pendente", "fechamento_falhou"])
+def test_r7_alvo_sem_contencao_confirmada_impede_admissao(estado):
+    ad = adapter()
+    try:
+        request(ad)
+        entregar(ad)
+        info = {"targetId": "novo", "type": "worker", "url": URL}
+        ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": info}})
+        if estado != "criado":
+            ad.processar({"method": "Target.attachedToTarget", "params": {
+                "sessionId": "novo", "targetInfo": info, "waitingForDebugger": True}})
+        if estado in {"fechamento_pendente", "fechamento_falhou"}:
+            ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {}})
+        if estado == "fechamento_falhou":
+            with pytest.raises(a.RecusaSessao, match="FECHAMENTO_ALVO_NAVEGADOR_FALHOU"):
+                ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {"success": False}})
+        with pytest.raises(a.RecusaSessao, match="SEM_CONTENCAO|FECHAMENTO_ALVO_NAVEGADOR_FALHOU"):
+            ad.resultado()
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("metodo,params,sid", [
+    ("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}], "handleAuthRequests": False}, "novo"),
+    ("Fetch.continueRequest", {"requestId": "solto"}, "novo"),
+    ("Fetch.failRequest", {"requestId": "solto", "errorReason": "BlockedByClient"}, "novo"),
+    ("Runtime.runIfWaitingForDebugger", {}, "novo"),
+    ("Target.closeTarget", {"targetId": "novo"}, None),
+    ("Emulation.setScriptExecutionDisabled", {"value": False}, "cdp"),
+])
+def test_r7_comandos_soltos_nao_abrem_contencao(metodo, params, sid):
+    ad = adapter()
+    try:
+        info = {"targetId": "novo", "type": "worker", "url": URL}
+        ad.processar({"method": "Target.attachedToTarget", "params": {
+            "sessionId": "novo", "targetInfo": info, "waitingForDebugger": True}})
+        antes = len(ad.canal.comandos)
+        with pytest.raises(a.RecusaSessao):
+            ad.comando(metodo, params, sid=sid)
+        assert len(ad.canal.comandos) == antes
+    finally:
+        ad.descartar()
+
+
 @pytest.mark.parametrize("tipo", ["Fetch", "XHR", "Script", "Image", "Stylesheet", "Document", "Other"])
 @pytest.mark.parametrize("url", [URL + ".json", URL + ".css", "https://www.planalto.gov.br/assets/busca/indice.json",
     "https://portaldalegislacao.presidencia.gov.br/ccivil_03/a.js", "https://example.org/a.js", URL])
@@ -592,6 +823,9 @@ def test_r6_script_waf_bloqueado_sem_mudar_classificacao_do_corpo(desafio):
     from importlib.resources import files
     ad = adapter()
     try:
+        ad.comando("Emulation.setScriptExecutionDisabled", {"value": True}, sid="cdp")
+        ad.processar({"id": ad.canal.comandos[-1]["id"], "result": {}})
+        assert ad.scripts_desabilitados
         pausa_pedido(ad)
         script = "https://www.planalto.gov.br/TSPD/controle.js"
         request(ad, rid="rede-waf", tipo="Script", url=script)
@@ -772,7 +1006,8 @@ def test_r4_npl_robots_set_cookie_omitido_fetch(extra_antes, caso, tmp_path):
             if caso == "omitidos":
                 linhas = [json.loads(linha) for linha in (tmp_path / "traco.jsonl").read_text().splitlines()]
                 extra = next(linha for linha in linhas if linha["evento"] == "Network.responseReceivedExtraInfo")
-                fetch_diag = next(linha for linha in linhas if linha["evento"] == "Fetch.requestPaused")
+                fetch_diag = next(linha for linha in linhas if linha["evento"] == "Fetch.requestPaused"
+                                  and "responseHeaders" in linha)
                 assert extra["headers"] == extra["headersText"] == extra["headersInterpretados"] == {
                     "connection": 1, "content-encoding": 1, "content-type": 1, "date": 1, "etag": 1,
                     "last-modified": 1, "set-cookie": 2, "strict-transport-security": 1,
@@ -850,7 +1085,7 @@ def test_resposta_curta_passiva_continua_recusando_stream_tardio():
     s = t.SessaoPortaAssistida(PERFIS["planalto"].porta, navegador="Brave 1")
     ad = passivo(s)
     try:
-        request(ad)
+        request_rede(ad)
         for e in eventos(pedido(), antes_stream=len(BODY), body=BODY):
             if e.metodo == "streamResourceContent":
                 continue  # Resposta só chegaria depois de loadingFinished.
@@ -1097,8 +1332,9 @@ def test_diagnostico_preserva_extra_anterior_ao_pedido_sem_subrecursos(tmp_path)
         request(ad)
         texto = trace.read_text(encoding="utf-8")
         linhas = [json.loads(l) for l in texto.splitlines()]
-        assert [l["evento"] for l in linhas] == ["Network.responseReceivedExtraInfo", "Network.requestWillBeSent"]
-        assert [l["sequencia"] for l in linhas] == [1, 3]
+        assert [l["evento"] for l in linhas] == ["Network.responseReceivedExtraInfo", "Fetch.requestPaused",
+                                                "Network.requestWillBeSent"]
+        assert [l["sequencia"] for l in linhas] == [1, 3, 4]
         assert "SEGREDO" not in texto
         assert n.DiagnosticoCDP.identificador("subrecurso") not in texto
     finally:
