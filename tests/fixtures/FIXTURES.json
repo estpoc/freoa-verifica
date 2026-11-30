@@ -978,6 +978,30 @@
   "file": "camara_legin/camara_textos_original_lei6404.captura.json",
   "sha256": "f4f0ce4a6b754cdc92b1ea35f718bb3c512435b1bde1a8e997ca5b1f713ce418"
  },
+ "cf88_planalto_20261018": {
+  "bytes": 1507127,
+  "capturado_em": "2026-10-18T00:00:00+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/html",
+  "file": "cf88_planalto_20261018.html",
+  "origem_metadados": "desconhecida",
+  "sha256": "bef596e85c1fc9a5cee7474a8b3f330763cab38de09318f4a4b84e9dea955555",
+  "status": 200,
+  "url": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicao.htm",
+  "url_final": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicao.htm"
+ },
+ "cf88_portal_novo_20261120": {
+  "bytes": 1131733,
+  "capturado_em": "2026-11-20T00:00:00+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/html; charset=utf-8",
+  "file": "cf88_portal_novo_20261120.html",
+  "origem_metadados": "desconhecida",
+  "sha256": "fb02c0cc08db62405a88ae631de1f11085ab4354f997e6451a1b3e9d01a79262",
+  "status": 200,
+  "url": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/constituicao/constituicao.htm",
+  "url_final": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/constituicao/constituicao.htm"
+ },
  "challenge_aws_waf_sample": {
   "bytes": 92,
   "capturado_em": "2026-10-17T21:40:38.269354+00:00",
@@ -1994,6 +2018,42 @@
   "status": 200,
   "url": "https://www.planalto.gov.br/ccivil_03/leis/l6404consol.htm",
   "url_final": "https://www.planalto.gov.br/ccivil_03/leis/l6404consol.htm"
+ },
+ "portal_novo_l14133": {
+  "bytes": 445002,
+  "capturado_em": "2026-11-19T20:00:00+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/html; charset=utf-8",
+  "file": "portal_novo/l14133.htm",
+  "origem_metadados": "desconhecida",
+  "sha256": "ac6b49d279a624e1e0f417fd113c6508fb0f63a154a2ae99f7906eeeb95424a9",
+  "status": 200,
+  "url": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/_ato2019-2022/2021/lei/l14133.htm",
+  "url_final": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/_ato2019-2022/2021/lei/l14133.htm"
+ },
+ "portal_novo_l6404compilada": {
+  "bytes": 472434,
+  "capturado_em": "2026-11-19T20:00:00+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/html; charset=utf-8",
+  "file": "portal_novo/l6404compilada.htm",
+  "origem_metadados": "desconhecida",
+  "sha256": "d3388bd85d66c7608b731023b6635a71cd89db887b211ab81773b776aa25410c",
+  "status": 200,
+  "url": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/leis/l6404compilada.htm",
+  "url_final": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/leis/l6404compilada.htm"
+ },
+ "portal_novo_l8078compilado": {
+  "bytes": 160715,
+  "capturado_em": "2026-11-19T20:00:00+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/html; charset=utf-8",
+  "file": "portal_novo/l8078compilado.htm",
+  "origem_metadados": "desconhecida",
+  "sha256": "896ad82ca4a8a45ccc878f501ed90ce806bc0ef632c4844fffb383c0bb96ec35",
+  "status": 200,
+  "url": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/leis/l8078compilado.htm",
+  "url_final": "https://portaldalegislacao.presidencia.gov.br/ccivil_03/leis/l8078compilado.htm"
  },
  "prosa_audit_final10": {
   "bytes": 17937,
