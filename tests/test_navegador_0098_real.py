@@ -1,6 +1,7 @@
 """Ensaio 0098 nas origens oficiais; opt-in, sem persistir corpus no repositório."""
 
 import json
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -24,3 +25,5 @@ def test_captura_real_brave(tmp_path, url):
     assert r["user_agent"].endswith(" " + USER_AGENT_IDENTIFICADO)
     assert "HeadlessChrome/" in r["user_agent"]
     assert r["cabecalhos"] == {"Accept-Language": "pt-BR,pt;q=0.9"}
+    assert f"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {urlsplit(url).hostname}" in r["argumentos_lancamento"]
+    assert "--no-proxy-server" in r["argumentos_lancamento"]

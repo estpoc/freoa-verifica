@@ -156,7 +156,7 @@ def test_recusa_antes_de_abrir(url, monkeypatch):
 
 def test_argumentos_isolados_e_assistida_inalterada(tmp_path):
     exe = tmp_path / "brave.exe"
-    args = a.argumentos(exe, tmp_path, "about:blank", automatizado=True)
+    args = a.argumentos(exe, tmp_path, "about:blank", automatizado=True, url_declarada=URL)
     assert "--headless=new" in args and "--accept-lang=pt-BR" in args
     assert "--remote-debugging-pipe" in args
     assert not any("AutomationControlled" in x for x in args)
@@ -293,6 +293,12 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
     p = n.perfil_para("https://www.planalto.gov.br/robots.txt")
     s = n.SessaoNavegador(p.porta, navegador="brave")
     ad = n.AdaptadorNavegador(p, s, CanalSintetico(), VigiaSintetico(), relogio=lambda: instante[0])
+    ad.vigia.perfil, ad.vigia.navegador = Path("perfil-sintetico"), Path("brave-sintetico")
+    inventarios = []
+    def componentes(perfil, navegador):
+        inventarios.append((perfil, navegador))
+        return {"a" * 32}
+    monkeypatch.setattr(n, "componentes_admitidos", componentes)
     cursor = [0]
     def passo():
         instante[0] += 0.1
@@ -335,6 +341,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         ad.perfil = n.perfil_para(URL)
         s.perfil = ad.perfil.porta
         documento = ad.navegar(URL)
+        assert len(inventarios) == 2 and ad.componentes_admitidos == {"a" * 32}
         assert documento.body == BODY and documento.navegador_automatizado["documentos"] == 1
         assert documento.navegador_automatizado["navegador"] == "HeadlessChrome/158.0.0.0"
         enviados = [c for c in ad.canal.comandos if c["method"] == "Network.setUserAgentOverride"]
@@ -577,6 +584,10 @@ def test_r7_alvos_secundarios_contidos_sem_retomada(tipo, fetch_suportado):
                        and c.get("sessionId") == "secundario" for c in ad.canal.comandos)
         request(ad)
         entregar(ad)
+        if not fetch_suportado:
+            with pytest.raises(a.RecusaSessao, match="SEM_CONTENCAO"):
+                ad.resultado()
+            return
         recibo = ad.resultado().navegador_automatizado
         assert recibo["alvos_novos"] == {tipo: 1}  # criação e anexação contam uma vez
         motivo = "ALVO_SECUNDARIO_FECHADO" if fetch_suportado else "FETCH_ALVO_INDISPONIVEL"
@@ -610,10 +621,11 @@ def test_r7_websocket_recusa_qualquer_origem_e_sessao(evento, sid):
         pausa_pedido(ad)
         request(ad)
         entregar(ad)
-        with pytest.raises(a.RecusaSessao, match="WEBSOCKET_NAVEGADOR"):
+        motivo = "WEBSOCKET_NAVEGADOR" if sid == "cdp" else "ALVO_SECUNDARIO_SEM_CONTENCAO"
+        with pytest.raises(a.RecusaSessao, match=motivo):
             ad.processar({"sessionId": sid, "method": "Network." + evento,
                           "params": {"requestId": "ws", "url": "wss://example.org/", "response": {"status": 101}}})
-        with pytest.raises(a.RecusaSessao, match="WEBSOCKET_NAVEGADOR"):
+        with pytest.raises(a.RecusaSessao, match=motivo):
             ad.resultado()
     finally:
         ad.descartar()
@@ -623,8 +635,9 @@ def test_r7_replay_sem_pausa_request_recusado():
     ad = adapter()
     try:
         request_rede(ad)
-        entregar(ad)
-        with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+        with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
+            entregar(ad)
+        with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
             ad.resultado()
     finally:
         ad.descartar()
@@ -669,11 +682,13 @@ def test_r7_ordem_ou_network_id_exigem_prova(network_id, antes, admitido):
         request_rede(ad)
         if not antes:
             pausa_pedido(ad, networkId=network_id)
-        entregar(ad)
         if admitido:
+            entregar(ad)
             assert ad.resultado().body == BODY
         else:
-            with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+            with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
+                entregar(ad)
+            with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
                 ad.resultado()
     finally:
         ad.descartar()
@@ -683,9 +698,10 @@ def test_r7_pausa_apos_resposta_nao_prova_decisao_previa():
     ad = adapter()
     try:
         request_rede(ad)
-        entregar(ad)
+        with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
+            entregar(ad)
         pausa_pedido(ad)
-        with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+        with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
             ad.resultado()
     finally:
         ad.descartar()
@@ -695,8 +711,10 @@ def test_r7_pausa_request_apos_fetch_response_nao_prova_decisao_previa():
     ad = adapter()
     try:
         request_rede(ad)
-        entregar(ad, antes_do_corpo=lambda: pausa_pedido(ad))
-        with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+        with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
+            entregar(ad, antes_do_corpo=lambda: pausa_pedido(ad))
+        pausa_pedido(ad)
+        with pytest.raises(a.RecusaSessao, match="RESPOSTA_ANTES_DA_DECISAO"):
             ad.resultado()
     finally:
         ad.descartar()
@@ -1325,6 +1343,8 @@ def test_diagnostico_preserva_extra_anterior_ao_pedido_sem_subrecursos(tmp_path)
     trace = tmp_path / "cdp.jsonl"
     ad.diagnostico = n.DiagnosticoCDP(trace, ad.sessao)
     try:
+        pausa_pedido(ad)
+        pausa_pedido(ad, rid="fetch-sub", networkId="subrecurso", resourceType="Fetch")
         for rid in ("pedido", "subrecurso"):
             ad.processar({"sessionId": "cdp", "method": "Network.responseReceivedExtraInfo", "params": {
                 "requestId": rid, "headers": {"Content-Type": "text/html", "X-SEGREDO": "SEGREDO"},
@@ -1332,9 +1352,9 @@ def test_diagnostico_preserva_extra_anterior_ao_pedido_sem_subrecursos(tmp_path)
         request(ad)
         texto = trace.read_text(encoding="utf-8")
         linhas = [json.loads(l) for l in texto.splitlines()]
-        assert [l["evento"] for l in linhas] == ["Network.responseReceivedExtraInfo", "Fetch.requestPaused",
+        assert [l["evento"] for l in linhas] == ["Fetch.requestPaused", "Network.responseReceivedExtraInfo",
                                                 "Network.requestWillBeSent"]
-        assert [l["sequencia"] for l in linhas] == [1, 3, 4]
+        assert [l["sequencia"] for l in linhas] == [1, 3, 5]
         assert "SEGREDO" not in texto
         assert n.DiagnosticoCDP.identificador("subrecurso") not in texto
     finally:

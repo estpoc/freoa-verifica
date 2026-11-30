@@ -382,6 +382,25 @@ class _RespostaFetch:
     continuacao_pedida: bool = False
 
 
+def componentes_admitidos(perfil, navegador):
+    """IDs do inventário 0089 §2.2(3)(c), só no perfil dedicado."""
+    a.inventariar(perfil, navegador)
+    admitidos = set()
+    try:
+        for nome in ("Secure Preferences", "Preferences"):
+            settings = json.loads((perfil / "Default" / nome).read_text(encoding="utf-8")).get(
+                "extensions", {}).get("settings", {})
+            for ident, item in settings.items():
+                caminho = Path(item["path"])
+                if (item["location"] == 5 and caminho.is_absolute()
+                        and caminho.resolve().is_relative_to(navegador.parent.resolve())
+                        and re.fullmatch(r"[a-p]{32}", ident)):
+                    admitidos.add(ident)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise a.RecusaSessao("INVENTARIO_ASSISTIDO_INDISPONIVEL") from None
+    return admitidos
+
+
 class AdaptadorNavegador(AdaptadorCDP):
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -405,9 +424,19 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.alvos_novos = {}
         self.contencoes_alvos = {}
         self.alvos_sem_contencao = set()
+        self.alvos_contidos = set()
+        self.alvos_rede_sem_contencao = set()
+        self.alvo_page_inicial = None
+        self.alvos_extensoes = {}
+        self.sessoes_componentes = {}
+        self.componentes_admitidos = set()
+        self.componentes_retomados = set()
+        self.componentes_encerrados = set()
+        self.argumentos_lancamento = []
         self._contencao = None
         self.pedidos_observados = set()
         self.pedidos_decididos = set()
+        self.pedidos_secundarios_decididos = set()
         self.network_id_principal = None
         self.pedido_confirmado = False
         self.rid_documento = None
@@ -415,7 +444,19 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.scripts_desabilitados = False
 
     def _contar_alvo(self, info):
-        if not self.url_navegacao or info["targetId"] in self.alvos_contados:
+        principal = self.alvos.get(self.sid_principal or self.sid_navegacao)
+        if principal is not None and principal.id == info["targetId"]:
+            return
+        if info.get("url", "").startswith("chrome-extension://"):
+            if info["targetId"] not in self.alvos_extensoes:
+                self._reter(1024)
+            self.alvos_extensoes[info["targetId"]] = urlsplit(info["url"]).netloc
+            return
+        if (not self.url_navegacao and self.sid_principal is None and info["type"] == "page"
+                and self.alvo_page_inicial in (None, info["targetId"])):
+            self.alvo_page_inicial = info["targetId"]
+            return
+        if info["targetId"] in self.alvos_contados:
             return
         self._reter(1024)
         self.alvos_contados.add(info["targetId"])
@@ -441,15 +482,33 @@ class AdaptadorNavegador(AdaptadorCDP):
                 self._recusar(self.url_navegacao or "", "RespostaInvalida", "FECHAMENTO_ALVO_NAVEGADOR_FALHOU")
                 self.invalidar()
                 raise a.RecusaSessao("FECHAMENTO_ALVO_NAVEGADOR_FALHOU")
-            self.alvos_sem_contencao.discard(self.alvos_secundarios[sid])
+            alvo = self.alvos_secundarios[sid]
+            if alvo in self.alvos_contidos and alvo not in self.alvos_rede_sem_contencao:
+                self.alvos_sem_contencao.discard(alvo)
         self._comando_contencao("Target.closeTarget", {"targetId": self.alvos_secundarios[sid]}, retorno=fechado)
+
+    def _conferir_componentes(self):
+        if any(ident not in self.componentes_admitidos for ident in self.alvos_extensoes.values()):
+            self._recusar(self.url_navegacao or "", "RespostaInvalida", "EXTENSAO_NAVEGADOR_NAO_ADMITIDA")
+            raise a.RecusaSessao("EXTENSAO_NAVEGADOR_NAO_ADMITIDA")
+        for sid in self.sessoes_componentes.keys() - self.componentes_retomados - self.componentes_encerrados:
+            self.componentes_retomados.add(sid)
+            self._comando_contencao("Runtime.runIfWaitingForDebugger", {}, sid=sid)
 
     def _anexar(self, p):
         sid, info = p["sessionId"], p["targetInfo"]
-        if sid in self.alvos:
+        if sid in self.alvos or sid in self.sessoes_componentes:
             raise a.RecusaSessao("SESSAO_CDP_REPETIDA")
+        if info.get("url", "").startswith("chrome-extension://"):
+            self._contar_alvo(info)
+            self._reter(1024)
+            self.sessoes_componentes[sid] = info["targetId"]
+            # O inventário só está disponível após o assentamento. Até lá,
+            # mantém a pausa, sem fechar nem interceptar componentes potenciais.
+            return
         principal = self.sid_principal or self.sid_navegacao
-        if principal is None and info["type"] == "page":
+        if (principal is None and info["type"] == "page"
+                and self.alvo_page_inicial in (None, info["targetId"])):
             self.sid_principal = sid
             return super()._anexar(p)
         # Nenhuma sessão secundária é retomada. Mesmo Fetch disponível não
@@ -460,9 +519,12 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.alvos_secundarios[sid] = info["targetId"]
         if p.get("waitingForDebugger") is not True:
             self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_NAVEGADOR_SEM_PAUSA")
+        def contido(_):
+            self.alvos_contidos.add(info["targetId"])
+            self._fechar_secundario(sid, "ALVO_SECUNDARIO_FECHADO")
         self._comando_contencao("Fetch.enable", {
             "patterns": [{"urlPattern": "*", "requestStage": "Request"}], "handleAuthRequests": False,
-        }, sid=sid, retorno=lambda _: self._fechar_secundario(sid, "ALVO_SECUNDARIO_FECHADO"))
+        }, sid=sid, retorno=contido)
 
     def _padrao_fetch(self):
         # CDP usa glob, não regex: até os metacaracteres da URL são literais.
@@ -576,12 +638,15 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.rid_documento = None
         self.resposta_sem_decisao = False
         self.scripts_desabilitados = False
-        self.alvos_contados = set()
-        self.alvos_novos = {}
-        self.contencoes_alvos = {}
 
     def _pausar_pedido(self, sid, p):
         if sid in self.alvos_secundarios:
+            rid = p.get("networkId")
+            if rid is not None:
+                if not self.id_valido(rid) or (sid, rid) in self.pedidos_secundarios_decididos:
+                    raise a.RecusaSessao("CORRELACAO_PEDIDO_NAVEGADOR_INVALIDA")
+                self._reter(512)
+                self.pedidos_secundarios_decididos.add((sid, rid))
             return self._comando_contencao("Fetch.failRequest", {
                 "requestId": p["requestId"], "errorReason": "BlockedByClient"}, sid=sid)
         if sid != self.sid_navegacao or sid not in self.alvos or not self.url_navegacao:
@@ -631,8 +696,10 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("RESPOSTA_FETCH_NAVEGADOR_DIVERGENTE")
 
     def _pausar_resposta(self, sid, p):
-        if not self.pedido_principal_emitido:
+        if p.get("networkId") not in self.pedidos_decididos:
             self.resposta_sem_decisao = True
+            self._recusar(self.url_navegacao or "", "RespostaInvalida", "RESPOSTA_ANTES_DA_DECISAO")
+            raise a.RecusaSessao("RESPOSTA_ANTES_DA_DECISAO")
         rid = p.get("networkId")
         curso = self.pedidos.get((sid, rid))
         if (
@@ -696,6 +763,27 @@ class AdaptadorNavegador(AdaptadorCDP):
 
     def _processar(self, obj):
         metodo, p = obj.get("method"), obj.get("params", {})
+        sid = obj.get("sessionId")
+        if (isinstance(metodo, str) and metodo.startswith("Network.") and sid is not None
+                and sid not in {self.sid_principal, self.sid_navegacao}
+                and sid not in self.sessoes_componentes
+                and self.alvos_secundarios.get(sid) not in self.alvos_contidos):
+            alvo = self.alvos_secundarios.get(sid)
+            if alvo is not None and alvo not in self.alvos_rede_sem_contencao:
+                self._reter(128)
+                self.alvos_rede_sem_contencao.add(alvo)
+            self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_SECUNDARIO_SEM_CONTENCAO")
+            raise a.RecusaSessao("ALVO_SECUNDARIO_SEM_CONTENCAO")
+        if (metodo in {
+                "Network.responseReceivedExtraInfo", "Network.responseReceived", "Network.dataReceived",
+                "Network.loadingFinished"} and (
+                    sid == self.sid_navegacao and self.url_navegacao
+                    and p.get("requestId") not in self.pedidos_decididos
+                    or sid in self.alvos_secundarios
+                    and (sid, p.get("requestId")) not in self.pedidos_secundarios_decididos)):
+            self.resposta_sem_decisao = True
+            self._recusar(self.url_navegacao, "RespostaInvalida", "RESPOSTA_ANTES_DA_DECISAO")
+            raise a.RecusaSessao("RESPOSTA_ANTES_DA_DECISAO")
         if "error" in obj and "id" in obj:
             pendente = self.pendentes.get(obj["id"])
             if pendente and pendente[0] == "Fetch.enable" and pendente[1] in self.alvos_secundarios:
@@ -725,6 +813,9 @@ class AdaptadorNavegador(AdaptadorCDP):
         if obj.get("method") == "Fetch.requestPaused":
             super()._processar(obj)  # Ambiente, prazo, canal e gramática dos IDs.
             if obj.get("sessionId") in self.alvos_secundarios:
+                if "responseStatusCode" in p or "responseErrorReason" in p:
+                    self._recusar(self.url_navegacao or "", "RespostaInvalida", "RESPOSTA_ANTES_DA_DECISAO")
+                    raise a.RecusaSessao("RESPOSTA_ANTES_DA_DECISAO")
                 return self._pausar_pedido(obj.get("sessionId"), p)
             if "responseStatusCode" not in p and "responseErrorReason" not in p:
                 return self._pausar_pedido(obj.get("sessionId"), p)
@@ -762,8 +853,13 @@ class AdaptadorNavegador(AdaptadorCDP):
         resultado = super()._processar(obj)
         if metodo == "Target.targetCreated":
             self._contar_alvo(p["targetInfo"])
+        elif metodo == "Target.targetInfoChanged" and p["targetInfo"]["url"].startswith("chrome-extension://"):
+            self._contar_alvo(p["targetInfo"])
         elif metodo == "Target.targetDestroyed":
-            self.alvos_sem_contencao.discard(p["targetId"])
+            self.componentes_encerrados.update(
+                s for s, alvo in self.sessoes_componentes.items() if alvo == p["targetId"])
+        elif metodo == "Target.detachedFromTarget" and p["sessionId"] in self.sessoes_componentes:
+            self.componentes_encerrados.add(p["sessionId"])
         return resultado
 
     def _recusar(self, url, codigo, motivo):
@@ -816,6 +912,7 @@ class AdaptadorNavegador(AdaptadorCDP):
         return super()._evento_validado(curso, metodo, dados)
 
     def resultado(self):
+        self._conferir_componentes()
         cursos = [c for c in self.pedidos.values() if c.url == self.url_navegacao]
         if self.documentos != 1:
             raise a.RecusaSessao("DOCUMENTO_NAVEGADOR_AUSENTE")
@@ -856,6 +953,9 @@ class AdaptadorNavegador(AdaptadorCDP):
             "content_encoding": c.content_encoding, "encoded_data_length": c.encoded_data_length,
             "contagens_cookies_extra_info": dict(self.contagens_cookies_extra),
             "alvos_novos": dict(self.alvos_novos), "contencoes_alvos": dict(self.contencoes_alvos),
+            "alvos_sem_contencao": len(self.alvos_sem_contencao),
+            "componentes_admitidos": len(self.alvos_extensoes),
+            "argumentos_lancamento": list(self.argumentos_lancamento),
         }
         if c.resposta.status == 404 and urlsplit(self.url_navegacao).path == "/robots.txt":
             recibo["corpo_descartado"] = True
@@ -875,6 +975,8 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("MULTIPLOS_ALVOS_NAVEGADOR")
         sid, _ = pages[0]
         self.vigia.barreira()
+        self.componentes_admitidos = componentes_admitidos(self.vigia.perfil, self.vigia.navegador)
+        self._conferir_componentes()
         self.abrir_navegacao(url, sid)
         pronto = []
         self.comando("Network.setUserAgentOverride", {"userAgent": self.ua}, sid=sid,
@@ -936,7 +1038,7 @@ def executar(url, *, home=None):
         limpeza.callback(observador.fechar)
         perfil = perfil_para(f"https://{urlsplit(url).hostname}/robots.txt")
         sessao = SessaoNavegador(perfil.porta, navegador=nome)
-        proc, leitura, escrita = a.lancar_pipe(exe, path, "about:blank", automatizado=True)
+        proc, leitura, escrita = a.lancar_pipe(exe, path, "about:blank", automatizado=True, url_declarada=url)
         encerramento = EncerramentoAtivo(proc)
         recursos = ExitStack()
         limpeza.callback(recursos.close)
@@ -946,6 +1048,8 @@ def executar(url, *, home=None):
         recursos.callback(escrita.close)
         canal = CanalPipe(leitura, escrita, sessao)
         ad = AdaptadorNavegador(perfil, sessao, canal, vigia)
+        ad.argumentos_lancamento = list(getattr(proc, "args", a.argumentos(
+            exe, path, "about:blank", automatizado=True, url_declarada=url)))
         if os.environ.get("FV_0098_DIAGNOSTICO_CDP") == "1":
             ad.diagnostico = DiagnosticoCDP(home / (path.name + "-cdp.jsonl"), sessao)
             recursos.callback(ad.diagnostico.fechar)
