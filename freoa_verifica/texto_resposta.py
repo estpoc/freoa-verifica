@@ -452,11 +452,6 @@ def interpretar(corpo: bytes, content_type: str | None = None, *, parcial: bool 
     nome, enc, origem, erros = bom, None, "bom", "strict"
     if nome is None:
         enc, nome, origem = _declarado(corpo, content_type, mime)
-        # 0099: a fonte vem do chamador; declaração XML também impede o padrão em HTML.
-        if fonte is not None and mime == "text/html" and origem == "padrao":
-            xml = _declaracao_xml(corpo)
-            if xml is not None:
-                enc, nome, origem = *xml, "declaracao_xml"
         if enc == "windows-1252":
             erros = "fv_whatwg_c1"
     if nome == "-":

@@ -308,6 +308,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         if metodo == "Page.navigate":
             url = cmd["params"]["url"]
             rid = "robots" if url.endswith("robots.txt") else "pedido"
+            assert pausa_pedido(ad)["method"] == "Fetch.continueRequest"
             request(ad, url=url, rid=rid)
             if rid == "robots":
                 entregar(ad, rid=rid, status=404, body=b"Not Found",
@@ -330,7 +331,8 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         assert all(c["params"] == {"userAgent": NATIVO + " " + USER_AGENT_IDENTIFICADO} for c in enviados)
         fetches = [c for c in ad.canal.comandos if c["method"] == "Fetch.enable"]
         assert [c["params"] for c in fetches] == [
-            {"patterns": [{"urlPattern": u, "resourceType": "Document", "requestStage": "Response"}],
+            {"patterns": [{"urlPattern": "*", "requestStage": "Request"},
+                          {"urlPattern": u, "resourceType": "Document", "requestStage": "Response"}],
              "handleAuthRequests": False}
             for u in ("https://www.planalto.gov.br/robots.txt", URL)
         ]
@@ -404,7 +406,8 @@ def test_npl_fica_fora_do_conector(tmp_path, monkeypatch):
         con.fetch(Candidate("planalto", "x", "x", URL.replace("www.planalto.gov.br", "portaldalegislacao.presidencia.gov.br")))
 
 
-def test_snapshot_e_evidencia_preservam_recibo(tmp_path):
+@pytest.mark.parametrize("comprimido", [False, True])
+def test_snapshot_e_evidencia_preservam_recibo(tmp_path, comprimido):
     from freoa_verifica.service import Verifica
     from freoa_verifica.store.repo import save_capture
     from freoa_verifica.snapshot import _merge_attach
@@ -413,14 +416,20 @@ def test_snapshot_e_evidencia_preservam_recibo(tmp_path):
     origem, destino = tmp_path / "origem", tmp_path / "destino"
     try:
         request(ad)
-        entregar(ad)
+        wire = gzip.compress(BODY, mtime=0) if comprimido else BODY
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        if comprimido:
+            headers["Content-Encoding"] = "gzip"
+        entregar(ad, headers=headers, encoded_length=len(wire))
         resp = ad.resultado()
+        compressao = {"content_encoding": "gzip" if comprimido else None, "encoded_data_length": len(wire)}
         with Verifica(home=origem) as svc:
             svc.conn.execute("INSERT INTO source(id, authority, profile, hosts_json) VALUES ('planalto','Planalto','planalto','[]')")
             cid = save_capture(svc.conn, resp, "planalto", home=origem)
             evidencia = svc.obter_evidencia(cid)
             assert evidencia["proveniencia"]["modalidade_acesso"] == "navegador_automatizado"
             assert evidencia["proveniencia"]["recibo"]["user_agent"] == ad.ua
+            assert {k: evidencia["proveniencia"]["recibo"][k] for k in compressao} == compressao
         with Verifica(home=destino):
             pass
         assert _merge_attach(destino / "verifica.sqlite3", origem / "verifica.sqlite3") == []
@@ -430,6 +439,9 @@ def test_snapshot_e_evidencia_preservam_recibo(tmp_path):
             assert cap["procedencia"] == "snapshot"
             assert cap["modalidade_acesso"] == "navegador_automatizado"
             assert json.loads(cap["assistida_json"])["user_agent"] == ad.ua
+            assert {k: json.loads(cap["assistida_json"])[k] for k in compressao} == compressao
+            evidencia = svc.obter_evidencia(cap["id"])
+            assert {k: evidencia["proveniencia"]["recibo"][k] for k in compressao} == compressao
     finally:
         ad.descartar()
 
@@ -506,6 +518,100 @@ def pausa(ad, *, rid="pedido", **kw):
              "responseHeaders": [{"name": "Content-Type", "value": "text/html; charset=windows-1252"}]}
     dados.update(kw)
     ad.processar({"sessionId": "cdp", "method": "Fetch.requestPaused", "params": dados})
+
+
+def pausa_pedido(ad, *, rid="fetch-principal", **kw):
+    """Request sintético: só continueRequest representa emissão de rede."""
+    dados = {"requestId": rid, "networkId": "pedido" if rid == "fetch-principal" else "rede-" + rid, "frameId": "raiz",
+             "resourceType": "Document", "request": {"url": ad.url_navegacao, "method": "GET"}}
+    dados.update(kw)
+    ad.processar({"sessionId": "cdp", "method": "Fetch.requestPaused", "params": dados})
+    cmd = ad.canal.comandos[-1]
+    ad.processar({"id": cmd["id"], "result": {}})
+    return cmd
+
+
+@pytest.mark.parametrize("tipo", ["Fetch", "XHR", "Script", "Image", "Stylesheet", "Document", "Other"])
+@pytest.mark.parametrize("url", [URL + ".json", URL + ".css", "https://www.planalto.gov.br/assets/busca/indice.json",
+    "https://portaldalegislacao.presidencia.gov.br/ccivil_03/a.js", "https://example.org/a.js", URL])
+def test_r6_subrecurso_bloqueado_antes_da_emissao(tipo, url):
+    ad = adapter()
+    try:
+        assert {"urlPattern": "*", "requestStage": "Request"} in ad._padrao_fetch()["patterns"]
+        assert pausa_pedido(ad)["method"] == "Fetch.continueRequest"
+        if url.endswith(".json"):
+            assert not n.robots_permite("User-agent: *\nDisallow: /*.json$\nDisallow: /assets/busca/\n", url)
+        if tipo != "Document":
+            request(ad, rid="rede-subrecurso", url=url, tipo=tipo)
+        cmd = pausa_pedido(ad, rid="subrecurso", resourceType=tipo,
+                           request={"url": url, "method": "GET"})
+        assert cmd["method"] == "Fetch.failRequest"
+        assert cmd["params"] == {"requestId": "subrecurso", "errorReason": "BlockedByClient"}
+        ad.processar({"sessionId": "cdp", "method": "Network.loadingFailed", "params": {
+            "requestId": "rede-subrecurso", "errorText": "net::ERR_BLOCKED_BY_CLIENT", "blockedReason": "inspector"}})
+        request(ad)
+        entregar(ad)
+        assert ad.resultado().body == BODY
+        assert [c["params"] for c in ad.canal.comandos if c["method"] == "Fetch.continueRequest"] == [
+            {"requestId": "fetch-principal"}]
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("mudanca", [
+    {"resourceType": "XHR"}, {"frameId": "filho"}, {"redirectedRequestId": "anterior"},
+    {"request": {"url": URL, "method": "POST"}},
+    {"request": {"url": "https://example.org/", "method": "GET"}},
+])
+def test_r6_so_documento_principal_declarado_pode_ser_emitido(mudanca):
+    ad = adapter()
+    try:
+        assert pausa_pedido(ad, **mudanca)["method"] == "Fetch.failRequest"
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("metodo,params", [
+    ("Fetch.continueRequest", {"requestId": "solto"}),
+    ("Fetch.continueRequest", {"requestId": "solto", "url": URL}),
+    ("Fetch.continueRequest", {"requestId": "solto", "headers": []}),
+    ("Fetch.failRequest", {"requestId": "solto", "errorReason": "BlockedByClient"}),
+])
+def test_r6_comandos_request_exigem_decisao_do_evento_pausado(metodo, params):
+    ad = adapter()
+    try:
+        with pytest.raises(a.RecusaSessao, match="PARAMETROS_FETCH_NAVEGADOR_RECUSADOS"):
+            ad.comando(metodo, params, sid="cdp")
+        assert ad.canal.comandos == []
+    finally:
+        ad.descartar()
+
+
+@pytest.mark.parametrize("desafio", [False, True])
+def test_r6_script_waf_bloqueado_sem_mudar_classificacao_do_corpo(desafio):
+    from importlib.resources import files
+    ad = adapter()
+    try:
+        pausa_pedido(ad)
+        script = "https://www.planalto.gov.br/TSPD/controle.js"
+        request(ad, rid="rede-waf", tipo="Script", url=script)
+        cmd = pausa_pedido(ad, rid="waf", resourceType="Script",
+                           request={"url": script, "method": "GET"})
+        assert cmd["method"] == "Fetch.failRequest"
+        ad.processar({"sessionId": "cdp", "method": "Network.loadingFailed", "params": {
+            "requestId": "rede-waf", "errorText": "net::ERR_BLOCKED_BY_CLIENT", "blockedReason": "inspector"}})
+        cauda = files("freoa_verifica").joinpath("data/planalto_cauda_0089.bin").read_bytes()
+        corpo = (b"<html>captcha g-recaptcha</html>" if desafio else BODY) + cauda.replace(b"<TOKEN>", b"A" * 128)
+        request(ad)
+        if desafio:
+            with pytest.raises(a.RecusaSessao, match="DESAFIO_NAVEGADOR"):
+                entregar(ad, body=corpo)
+                ad.resultado()
+        else:
+            entregar(ad, body=corpo)
+            assert ad.resultado().body == corpo
+    finally:
+        ad.descartar()
 
 
 def entregar_traco_r4(ad, *, status, protocolo, campos, corpo, fetch_campos=None,
@@ -729,6 +835,10 @@ def test_resposta_curta_fetch_preserva_bytes_antes_do_charset(comprimido, extra_
         assert resp.body == enviado
         assert resp.sha256 == hashlib.sha256(enviado).hexdigest()
         assert resp.content_type == "text/html; charset=windows-1252"
+        captura = ad.pedidos["cdp", "pedido"].admitida
+        assert resp.navegador_automatizado["content_encoding"] == captura.content_encoding
+        assert resp.navegador_automatizado["encoded_data_length"] == captura.encoded_data_length == len(wire)
+        assert captura.content_encoding == ("gzip" if comprimido else None)
         assert not any(c["method"] == "Network.streamResourceContent" for c in ad.canal.comandos)
     finally:
         ad.descartar()
@@ -870,7 +980,8 @@ def test_fronteira_ast_fetch_exclusivo_ativo():
     ad = adapter()
     base = AdaptadorCDP(ad.perfil, ad.sessao, CanalSintetico(), VigiaSintetico())
     try:
-        for metodo in ("Fetch.enable", "Fetch.getResponseBody", "Fetch.continueResponse"):
+        for metodo in ("Fetch.enable", "Fetch.getResponseBody", "Fetch.continueResponse",
+                       "Fetch.continueRequest", "Fetch.failRequest"):
             with pytest.raises(a.RecusaSessao, match="METODO_CDP_RECUSADO"):
                 base.comando(metodo, {}, sid="cdp")
     finally:

@@ -397,13 +397,16 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.contagens_cookies_extra = {}
         self.codificados_fetch = 0
         self.diagnostico = None
+        self.pedido_principal_emitido = False
+        self.decisao_pedido = None
 
     def _padrao_fetch(self):
         # CDP usa glob, não regex: até os metacaracteres da URL são literais.
         url = self.url_navegacao
         for char in ("\\", "*", "?"):
             url = url.replace(char, "\\" + char)
-        return {"patterns": [{"urlPattern": url, "resourceType": "Document", "requestStage": "Response"}],
+        return {"patterns": [{"urlPattern": "*", "requestStage": "Request"},
+                             {"urlPattern": url, "resourceType": "Document", "requestStage": "Response"}],
                 "handleAuthRequests": False}
 
     def comando(self, metodo, params=None, sid=None, retorno=None):
@@ -424,7 +427,8 @@ class AdaptadorNavegador(AdaptadorCDP):
                     callback(r)
             return super().comando(metodo, params, sid, versao)
         ativos = {"Page.navigate", "Network.setUserAgentOverride", "Network.setExtraHTTPHeaders",
-                  "Fetch.enable", "Fetch.getResponseBody", "Fetch.continueResponse"}
+                  "Fetch.enable", "Fetch.getResponseBody", "Fetch.continueResponse",
+                  "Fetch.continueRequest", "Fetch.failRequest"}
         if metodo not in ativos:
             return super().comando(metodo, params, sid, retorno)
         if sid not in self.alvos or self.alvos[sid].tipo != "page" or not self.ua:
@@ -445,6 +449,12 @@ class AdaptadorNavegador(AdaptadorCDP):
             if metodo == "Fetch.enable":
                 if params != self._padrao_fetch():
                     raise a.RecusaSessao("PADRAO_FETCH_NAVEGADOR_RECUSADO")
+            elif metodo in {"Fetch.continueRequest", "Fetch.failRequest"}:
+                # Só a decisão síncrona do Request pausado pode emitir ou vetar;
+                # não há override de URL, método, cabeçalhos ou corpo.
+                if self.decisao_pedido != (metodo, params):
+                    raise a.RecusaSessao("PARAMETROS_FETCH_NAVEGADOR_RECUSADOS")
+                self.decisao_pedido = None
             elif f is None or params != {"requestId": f.id} or (
                 metodo == "Fetch.getResponseBody" and f.leitura_pedida
             ) or (metodo == "Fetch.continueResponse" and (f.corpo is None or f.continuacao_pedida)):
@@ -468,6 +478,35 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.cookies_extra = {}
         self.contagens_cookies_extra = {}
         self.codificados_fetch = 0
+        self.pedido_principal_emitido = False
+        self.decisao_pedido = None
+
+    def _pausar_pedido(self, sid, p):
+        if sid != self.sid_navegacao or sid not in self.alvos or not self.url_navegacao:
+            raise a.RecusaSessao("ALVO_FETCH_NAVEGADOR_RECUSADO")
+        principal = (
+            not self.pedido_principal_emitido
+            and p.get("resourceType") == "Document"
+            and p.get("frameId") == self.alvos[sid].raiz
+            and p.get("request", {}).get("url") == self.url_navegacao
+            and p.get("request", {}).get("method") == "GET"
+            and "redirectedRequestId" not in p
+        )
+        # A captura usa o corpo de rede, não o DOM. Nenhum subrecurso é
+        # necessário, inclusive o script do WAF. Bloqueio anterior à emissão
+        # cobre qualquer tipo/origem, mesmo sem robots conhecido nessa origem.
+        params = {"requestId": p["requestId"]}
+        if principal:
+            self.pedido_principal_emitido = True
+            metodo = "Fetch.continueRequest"
+        else:
+            metodo = "Fetch.failRequest"
+            params["errorReason"] = "BlockedByClient"
+        self.decisao_pedido = (metodo, params)
+        try:
+            self.comando(metodo, params, sid=sid)
+        finally:
+            self.decisao_pedido = None
 
     def _conferir_fetch(self):
         f = self.resposta_fetch
@@ -561,6 +600,8 @@ class AdaptadorNavegador(AdaptadorCDP):
                                            principal=principal)
         if obj.get("method") == "Fetch.requestPaused":
             super()._processar(obj)  # Ambiente, prazo, canal e gramática dos IDs.
+            if "responseStatusCode" not in p and "responseErrorReason" not in p:
+                return self._pausar_pedido(obj.get("sessionId"), p)
             return self._pausar_resposta(obj.get("sessionId"), obj.get("params", {}))
         if self.url_navegacao and obj.get("method") == "Network.requestWillBeSent" and obj.get("params", {}).get("type") == "Document" and obj.get("sessionId") != self.sid_navegacao:
             raise a.RecusaSessao("MULTIPLOS_DOCUMENTOS_NAVEGADOR")
@@ -659,6 +700,7 @@ class AdaptadorNavegador(AdaptadorCDP):
             "url": c.resposta.final_url, "sha256": c.resposta.sha256, "status": c.resposta.status,
             "protocolo": c.protocolo, "ip_remoto": c.ip_remoto,
             "emissor_certificado": c.emissor_certificado,
+            "content_encoding": c.content_encoding, "encoded_data_length": c.encoded_data_length,
             "contagens_cookies_extra_info": dict(self.contagens_cookies_extra),
         }
         if c.resposta.status == 404 and urlsplit(self.url_navegacao).path == "/robots.txt":
@@ -760,8 +802,13 @@ def executar(url, *, home=None):
         robots = ad.navegar(robots_url)
         if robots.status != 404:
             try:
-                texto = robots.body.decode("utf-8-sig", errors="strict")
-            except UnicodeError:
+                from freoa_verifica.texto_resposta import interpretar
+                # RFC 9309: robots é UTF-8; a interpretação única trata o BOM.
+                decisao = interpretar(robots.body, "text/plain; charset=utf-8")
+                if decisao.codificacao not in {"utf-8", "utf-8-sig"}:
+                    raise a.RecusaSessao("ROBOTS_NAVEGADOR_INVALIDO")
+                texto = decisao.texto
+            except t.RespostaInvalida:
                 raise a.RecusaSessao("ROBOTS_NAVEGADOR_INVALIDO") from None
             if robots.mime != "text/plain" or not robots_permite(texto, url):
                 raise a.RecusaSessao("ROBOTS_NAVEGADOR_VEDA")

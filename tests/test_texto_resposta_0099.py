@@ -43,7 +43,7 @@ def test_utf8_valido_continua_utf8():
     (b"<meta charset=iso-8859-1>A\xe7\xe3o", "text/html", "cp1252", "meta"),
     (codecs.BOM_UTF8 + "Ação".encode(), "text/html; charset=windows-1252", "utf-8-sig", "bom"),
     (b'<?xml version="1.0" encoding="iso-8859-1"?><html>A\xe7\xe3o</html>',
-     "text/html", "cp1252", "declaracao_xml"),
+     "application/xhtml+xml", "cp1252", "declaracao_xml"),
 ])
 def test_declaracao_prevalece(corpo, ctype, codec, origem):
     d = interpretar(corpo, ctype, fonte="planalto")
@@ -116,3 +116,45 @@ def test_padrao_da_fonte_nao_esconde_desafio(status):
 def test_amostra_utf8_cortada_no_fim_nao_aplica_padrao():
     d = interpretar(b"<html>\xc3", "text/html", parcial=True, fonte="planalto")
     assert (d.codificacao, d.origem) == ("utf-8", "padrao")
+
+
+@pytest.mark.parametrize("fonte", ["planalto", "inexistente", None])
+@pytest.mark.parametrize("rotulo", ["windows-1252", "x-inexistente"])
+def test_r6_xml_em_html_utf8_preserva_interpretacao_anterior(fonte, rotulo):
+    corpo = f'<?xml version="1.0" encoding="{rotulo}"?><html>Ação</html>'.encode()
+    d = interpretar(corpo, "text/html", fonte=fonte)
+    assert d == interpretar(corpo, "text/html")
+    assert (d.codificacao, d.origem, d.texto) == ("utf-8", "padrao", corpo.decode())
+
+
+@pytest.mark.parametrize("fonte", ["planalto", "inexistente", None])
+def test_r6_xml_cp1252_em_html_impede_fallback_sem_declarar_codec(fonte):
+    corpo = b'<?xml version="1.0" encoding="windows-1252"?><html>A\xe7\xe3o</html>'
+    with pytest.raises(RespostaInvalida):
+        interpretar(corpo, "text/html", fonte=fonte)
+
+
+def test_r6_releitura_recibo_anterior_utf8_com_xml_html(tmp_path, monkeypatch):
+    from freoa_verifica.service import Verifica
+    from freoa_verifica.store import repo
+    from freoa_verifica.transport import Response
+    from hashlib import sha256
+
+    corpo = '<?xml version="1.0" encoding="windows-1252"?><html>Ação</html>'.encode()
+    url = "https://www.planalto.gov.br/ccivil_03/leis/l6404.htm"
+    resp = Response(url, url, 200, {"content-type": "text/html"}, corpo,
+                    sha256(corpo).hexdigest(), "2026-11-29T00:00:00+00:00", [], "text/html",
+                    content_type="text/html")
+    with Verifica(home=tmp_path) as svc:
+        svc.conn.execute("INSERT INTO source(id, authority, profile, hosts_json) "
+                         "VALUES ('planalto','Planalto','planalto','[]')")
+        # Grava pela interpretação anterior, sem fonte; o recibo é imutável.
+        anterior = repo.interpretacao_do_recibo
+        with monkeypatch.context() as m:
+            m.setattr(repo, "interpretacao_do_recibo", lambda r, **kw: anterior(r))
+            cid = repo.save_capture(svc.conn, resp, "planalto", home=tmp_path)
+    with Verifica(home=tmp_path) as svc:
+        row = svc.conn.execute("SELECT * FROM capture WHERE id=?", (cid,)).fetchone()
+        relida, decisao = svc._resposta_da_captura(row)
+        assert relida.body == corpo
+        assert decisao == ("text/html", "utf-8", "padrao")
