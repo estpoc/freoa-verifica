@@ -163,6 +163,7 @@ def urls_for_work(tipo: str, numero: int | str, ano: int | str | None = None) ->
 
 @register
 class PlanaltoConnector(Connector):
+    home = None
     id = "planalto"
     authority = "Presidência da República / Planalto"
     hosts = frozenset({"www.planalto.gov.br", "planalto.gov.br"})
@@ -198,15 +199,15 @@ class PlanaltoConnector(Connector):
         # negativo: lei inexistente
         try:
             urls = generate_lei_urls(999999, 2026)
-            connector_fetch(
-                urls[0],
-                hosts=self.hosts,
-                path_prefixes=self.path_prefixes,
-                mimes=self.mimes,
-                user_agent=self.user_agent,
-                timeout=20.0,
-                reclassificar=_reclassificar_recusa,
-            )
+            from freoa_verifica.assistida.automatizada import config_ler
+            if config_ler(self.home):
+                self.fetch(Candidate(self.id, "sonda_negativa", "sonda negativa", urls[0]))
+            else:
+                connector_fetch(
+                    urls[0], hosts=self.hosts, path_prefixes=self.path_prefixes,
+                    mimes=self.mimes, user_agent=self.user_agent, timeout=20.0,
+                    reclassificar=_reclassificar_recusa,
+                )
             probes.append(HealthProbe("negativo", "failed", "esperava 404"))
         except Unavailable as exc:
             if "http_404" in exc.reason:
@@ -272,6 +273,37 @@ class PlanaltoConnector(Connector):
         )
 
     def fetch(self, candidate: Candidate) -> Response:
+        from freoa_verifica.assistida.automatizada import config_ler, validar_url
+        from freoa_verifica.assistida.ambiente import RecusaSessao
+        from freoa_verifica import transport
+
+        try:
+            navegador = config_ler(self.home)
+        except RecusaSessao as exc:
+            raise Unavailable(str(exc), "resposta_inesperada") from None
+        if navegador:
+            # A fonte declara a rota ANTES de tentar obter. Não há fallback.
+            if not candidate.url:
+                raise Unavailable("sem_url")
+            from urllib.parse import urlsplit
+            from freoa_verifica.connectors.guarda import ativa
+            if urlsplit(candidate.url).hostname == "portaldalegislacao.presidencia.gov.br":
+                raise Unavailable("NPL_FORA_DO_CONECTOR", "resposta_inesperada")
+            try:
+                validar_url(candidate.url)
+            except RecusaSessao as exc:
+                raise Unavailable(str(exc), "resposta_inesperada") from None
+            guarda = ativa()
+            return guarda.executar(
+                "GET", candidate.url, None, cacheavel=True,
+                baixar=lambda: transport.capturar_navegador(candidate.url, home=self.home),
+                revalidar=lambda resp: transport.revalidar_captura(
+                    resp, allowed_hosts=frozenset({urlsplit(candidate.url).hostname}),
+                    allowed_mimes=self.mimes,
+                ),
+                politica=("navegador_0098",),
+                cabecalhos={"\0modo": "navegador_identificado"},
+            )
         urls = list(candidate.metadata.get("urls") or [])
         if candidate.url and candidate.url not in urls:
             urls.insert(0, candidate.url)

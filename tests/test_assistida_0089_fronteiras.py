@@ -57,11 +57,14 @@ def test_item13_ast_fecho_transitivo_sem_porta_ou_adaptador():
     assert (
         len(visitados) > 30
     )  # Prova transitiva, não grep só nos cinco pontos de entrada.
-    assert (
-        not {"freoa_verifica.assistida.cdp", "freoa_verifica.assistida.sessao"}
-        & visitados
-    )
+    # 0098 torna o CDP compartilhado alcançável pela rota automática explícita.
+    # A sessão humana e seus disparos continuam exclusivos da CLI interativa.
+    assert "freoa_verifica.assistida.sessao" not in visitados
+    compartilhados_0098 = {"freoa_verifica.assistida.automatizada", "freoa_verifica.assistida.cdp"}
     for nome in visitados:
+        if nome in compartilhados_0098:
+            assert "freoa_verifica.assistida.sessao" not in arestas[nome]
+            continue
         for no in ast.walk(arvores[nome]):
             if isinstance(no, ast.ImportFrom):
                 assert not any(

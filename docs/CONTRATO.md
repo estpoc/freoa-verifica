@@ -266,6 +266,36 @@ Campos de estado fechado: o conjunto de literais abaixo é parte do contrato. O 
 **`politica`**: `completo`, `sem_conteudo` (em `obter_registro`).
 **`motivo`** (aberto; códigos observados): `offline`, `COBERTURA`, `PARTE_NAO_CAPTURADA`, `CNJ_DIGITO_VERIFICADOR_INVALIDO`, `EVIDENCIA_AUSENTE`, `IDENTIFICADOR_EM_MAIS_DE_UM_REGISTRO`, `DISPOSITIVO_INEXISTENTE`, `orcamento`, `fonte_nao_suportada`. Motivo novo é aditivo.
 
+## Captura por navegador automatizado (0098; experimental)
+
+`fv --home DIRETORIO captura --navegador URL` chama exclusivamente `transport.capturar_navegador` e devolve
+`{"status":"capturado","recibo":{...}}`; falha devolve `{"status":"unavailable","motivo":"CODIGO"}` e código de
+saída 2. A captura avulsa não indexa a obra nem atribui estado jurídico. A saída contém o recibo, não o corpo.
+
+O recibo identifica `procedencia` e `modalidade_acesso` como `navegador_automatizado`, com versão do motor reportada
+por `Browser.getVersion`, UA efetivamente confrontado com o pedido, cabeçalho `Accept-Language: pt-BR,pt;q=0.9`,
+URL, status, SHA-256 e número de documentos (um). O documento inclui também o recibo do `robots.txt` da origem.
+Somente esse recurso administrativo admite 404 e URL fora de `/ccivil_03/`; 404 de documento é indisponibilidade.
+
+O UA é o nativo headless mais um espaço e `USER_AGENT_IDENTIFICADO`. O cliente HTTP continua usando somente sua
+identificação própria. Cache, service worker, prefetch, pré-renderização, 304 e 206 não são admitidos. Segunda
+navegação de documento, redirecionamento, desafio ou página intermediária recusam a captura; não há alternativa
+automática de identificação. A sessão humana da 0089 mantém sua lista passiva de comandos CDP.
+
+`fv --home DIRETORIO config` consulta a opção local. `config --planalto-navegador ligado|desligado` a grava em
+`navegador-0098.json`. A ausência do arquivo equivale a desligado. Ligado exige Brave disponível e ambiente aprovado
+pela verificação de política, ACL, inventário e vigilância da 0089; ausência ou recusa do motor não acionam HTTP.
+O NPL não entra no conector `planalto` por essa opção.
+
+Na persistência, a modalidade nova ocupa os campos TEXT da migração 018, e `assistida_json` conserva o recibo do
+modo indicado por `modalidade_acesso`. Em snapshot, `procedencia` passa a `snapshot`, conservando modalidade e
+recibo. A cobertura publica `acesso.navegador_automatizado.capturas` separadamente de HTTP e sessão humana.
+Esses campos não dispensam identidade, âncora ou confronto exigidos para `verified`.
+
+O ensaio real de aceitação tem marcador `navegador_automatizado` e `live`, excluído da CI. A execução no sandbox
+de desenvolvimento foi recusada na proteção ACL, antes de iniciar Brave; captura real e auditoria independente
+permanecem pendentes.
+
 ## Inconsistências conhecidas
 
 Registradas sem correção, para decisão do supervisor (`service.py` de 239bef6; as linhas são desta base).

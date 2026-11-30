@@ -59,7 +59,7 @@ def interpretacao_indisponivel(capture_sha256: str | None = None, url: str | Non
     return Unavailable("interpretacao_indisponivel", "resposta_inesperada", evidencia)
 
 
-PROCEDENCIAS_DE_GRAVACAO = frozenset({"captura_direta", "sessao_assistida"})
+PROCEDENCIAS_DE_GRAVACAO = frozenset({"captura_direta", "sessao_assistida", "navegador_automatizado"})
 
 
 def save_capture(
@@ -79,9 +79,17 @@ def save_capture(
     `procedencia` (0075, §3.2) é gravada por captura: `captura_direta` (conector neste home) ou
     `sessao_assistida`. `snapshot` só entra pela instalação de snapshot.
     """
+    if resp.navegador_automatizado is not None:
+        from freoa_verifica.assistida.automatizada import conferir_recibo
+        if procedencia != "captura_direta" or assistida is not None or source_id != "planalto":
+            raise ValueError("RECIBO_NAVEGADOR_CONFLITANTE")
+        conferir_recibo(resp.navegador_automatizado, resp.final_url)
+        procedencia, assistida = "navegador_automatizado", resp.navegador_automatizado
+    elif procedencia == "navegador_automatizado":
+        raise ValueError("RECIBO_NAVEGADOR_AUSENTE")
     if procedencia not in PROCEDENCIAS_DE_GRAVACAO:
         raise ValueError(f"procedencia inválida: {procedencia!r}")
-    if assistida is not None and procedencia != "sessao_assistida":
+    if assistida is not None and procedencia not in {"sessao_assistida", "navegador_automatizado"}:
         raise ValueError("recibo assistido exclusivo da sessão")
     legado_assistido = False
     if procedencia == "sessao_assistida":
@@ -131,7 +139,7 @@ def save_capture(
             codificacao,
             origem,
             procedencia,
-            None if legado_assistido else "sessao_assistida" if procedencia == "sessao_assistida" else "automatico",
+            None if legado_assistido else procedencia if procedencia in {"sessao_assistida", "navegador_automatizado"} else "automatico",
             json.dumps(assistida, ensure_ascii=False, sort_keys=True) if assistida is not None else None,
         ),
     )

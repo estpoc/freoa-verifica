@@ -245,7 +245,7 @@ def _inferir_procedencia(rw: ResolvedWork) -> str:
     return "nao_identificado"
 
 
-_PROCEDENCIAS = frozenset({"captura_direta", "snapshot", "cadeia_de_alteracoes", "sessao_assistida", "nao_identificado"})
+_PROCEDENCIAS = frozenset({"captura_direta", "snapshot", "cadeia_de_alteracoes", "sessao_assistida", "navegador_automatizado", "nao_identificado"})
 
 
 def campos_evidencia(capture_id: str | None, sha256: str | None, url: str | None, fetched_at: str | None, *,

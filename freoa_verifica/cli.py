@@ -81,6 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    p = sub.add_parser("captura", help="captura avulsa por navegador identificado (0098)")
+    p.add_argument("--navegador", required=True, metavar="URL")
+    p = sub.add_parser("config", help="opções locais do home")
+    p.add_argument("--planalto-navegador", choices=("ligado", "desligado"))
+
     p = sub.add_parser("sessao", help="sessão assistida no terminal do titular (0089)")
     p.add_argument("fonte", choices=("planalto", "normas_leg"))
     p.add_argument("--alvo")
@@ -310,6 +315,26 @@ def main(argv: list[str] | None = None) -> None:
     if args.sem_registro and args.registro_completo:
         parser.error("--sem-registro e --registro-completo são excludentes")
     registro = "completo" if args.registro_completo else ("sem_conteudo" if args.sem_registro else None)
+
+    if args.cmd in {"captura", "config"}:
+        from freoa_verifica.assistida.automatizada import config_ler, config_gravar
+        from freoa_verifica.assistida.ambiente import RecusaSessao
+        from freoa_verifica.connectors.base import Unavailable
+        from freoa_verifica.transport import capturar_navegador
+        try:
+            if args.cmd == "config":
+                if args.planalto_navegador is not None:
+                    config_gravar(args.home, args.planalto_navegador == "ligado")
+                data = {"planalto_navegador": config_ler(args.home)}
+            else:
+                resp = capturar_navegador(args.navegador, home=Path(args.home) if args.home else None)
+                data = {"status": "capturado", "recibo": resp.navegador_automatizado}
+            _print_result(data, as_json=True)
+            return
+        except (Unavailable, RecusaSessao, OSError) as exc:
+            motivo = exc.reason if isinstance(exc, Unavailable) else str(exc) if isinstance(exc, RecusaSessao) else type(exc).__name__
+            _print_result({"status": "unavailable", "motivo": motivo}, as_json=True)
+            raise SystemExit(2) from None
 
     if args.cmd == "sessao":
         from freoa_verifica.assistida.sessao import executar

@@ -203,8 +203,8 @@ def _proveniencia(cap: dict | None, derivado: dict | None = None) -> dict | None
     se o texto vem de captura lida sem Content-Type: prova degradada, declarada em toda resposta pública que o entrega."""
     origem = (cap or {}).get("origem_da_codificacao") or (derivado or {}).get("interpretacao_origem")
     out = {"interpretacao": origem} if origem in (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERIDO) else {}
-    if (cap or {}).get("modalidade_acesso") == "sessao_assistida":
-        out.update(modalidade_acesso="sessao_assistida", procedencia=cap.get("procedencia"))
+    if (cap or {}).get("modalidade_acesso") in {"sessao_assistida", "navegador_automatizado"}:
+        out.update(modalidade_acesso=cap["modalidade_acesso"], procedencia=cap.get("procedencia"))
     return out or None
 
 
@@ -762,7 +762,7 @@ class Verifica:
             if connector_id == "stj":
                 self._connectors[connector_id].db_path = self.home / "stj_fts.sqlite"
                 self._connectors[connector_id].resource_dir = self.home / "stj-resources"
-            if connector_id in {"camara_legin", "normas_leg"}:
+            if connector_id in {"camara_legin", "normas_leg", "planalto"}:
                 self._connectors[connector_id].home = self.home
         return self._connectors[connector_id]
 
@@ -4066,7 +4066,7 @@ class Verifica:
         if cap is None:
             return {"status": "inexistente", "capture_id": capture_id}
         recibo_assistido = None
-        if cap.get("modalidade_acesso") == "sessao_assistida" or cap.get("assistida_json") is not None or (
+        if cap.get("modalidade_acesso") in {"sessao_assistida", "navegador_automatizado"} or cap.get("assistida_json") is not None or (
             cap.get("procedencia") == "sessao_assistida"
             and (cap.get("modalidade_acesso") is not None or cap.get("assistida_json") is not None)
         ):
@@ -4076,7 +4076,12 @@ class Verifica:
 
             try:
                 recibo_assistido = json.loads(cap["assistida_json"])
-                v = conferir_recibo_assistido(recibo_assistido, cap["source_id"], cap["final_url"])
+                if cap.get("modalidade_acesso") == "navegador_automatizado":
+                    from freoa_verifica.assistida.automatizada import conferir_recibo
+                    conferir_recibo(recibo_assistido, cap["final_url"])
+                    v = None
+                else:
+                    v = conferir_recibo_assistido(recibo_assistido, cap["source_id"], cap["final_url"])
                 if v is not None:
                     if not identificador_presente(v.get("metadados_capture_id")):
                         raise ValueError

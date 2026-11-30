@@ -568,9 +568,11 @@ class ObservadorWindows:
         self.kernel.CloseHandle(self.overlapped.hEvent)
 
 
-def argumentos(navegador, perfil, inicio, *, extras=()):
+def argumentos(navegador, perfil, inicio, *, extras=(), automatizado=False):
     if extras:
         raise RecusaSessao("ARGUMENTOS_ASSISTIDOS_RECUSADOS")
+    if automatizado and inicio != "about:blank":
+        raise RecusaSessao("INICIO_NAVEGADOR_RECUSADO")
     return [
         str(navegador),
         f"--user-data-dir={perfil}",
@@ -580,6 +582,7 @@ def argumentos(navegador, perfil, inicio, *, extras=()):
         "--no-proxy-server",
         "--disable-breakpad",
         "--remote-debugging-pipe",
+        *(["--headless=new", "--accept-lang=pt-BR"] if automatizado else []),
         str(inicio),
     ]
 
@@ -594,9 +597,9 @@ def ambiente_navegador(perfil):
     }
 
 
-def lancar_pipe(navegador, perfil, inicio, *, extras=()):
+def lancar_pipe(navegador, perfil, inicio, *, extras=(), automatizado=False):
     """Só dois handles herdados; stdout/stderr não são registros de navegação."""
-    args = argumentos(navegador, perfil, inicio, extras=extras)
+    args = argumentos(navegador, perfil, inicio, extras=extras, automatizado=automatizado)
     _dlls()
     import msvcrt
 

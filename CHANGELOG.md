@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## Não publicado
+
+- **0098 — captura por Brave headless identificado.** Nova porta `transport.capturar_navegador`, com streaming e
+  validações da 0089, perfil efêmero, UA nativo mais identificação do projeto, idioma fixo, robots na própria sessão,
+  intervalo mínimo de 2 s por host e nenhuma repetição automática. Proveniência `navegador_automatizado` conservada
+  no banco, na evidência e no snapshot; sem migração adicional à 018.
+- `fv captura --navegador URL` entrega recibo JSON. `fv config --planalto-navegador ligado|desligado` escolhe a rota
+  do Planalto no home, antes da obtenção. Padrão desligado; NPL somente em captura avulsa. Não altera `verified`.
+- Aceite real pendente: neste sandbox a proteção ACL do perfil é recusada antes do lançamento do navegador.
+
 ## 1.4.0a10 - (decisão 0096)
 
 - **Leitura idêntica no Windows e no Linux.** A lxml traz libxml2 2.11 no Windows e 2.14 no Linux, e as duas liam de

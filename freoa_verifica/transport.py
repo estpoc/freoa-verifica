@@ -164,6 +164,7 @@ class Response:
     content_type: str = ""  # Content-Type cru recebido, com charset; `headers` só retém o que cabe no recibo
     # Só em captura legada relida pelo padrão da fonte, sob conferência (0065, emenda); nunca é Content-Type.
     interpretacao_legada: object = None
+    navegador_automatizado: dict | None = None  # recibo 0098, nunca identidade do cliente HTTP
 
 
 @dataclass(frozen=True)
@@ -417,6 +418,9 @@ class SessaoPortaAssistida:
             for candidata in tuple(self._pendentes):
                 candidata.descartar()
 
+    def status_admitido(self, url: str, status: int) -> bool:
+        return status == 200
+
 
 def _numero_assistido(valor) -> bool:
     return type(valor) in (int, float) and math.isfinite(valor) and valor >= 0
@@ -519,6 +523,23 @@ def _headers_assistidos(
         return resposta, tamanho
     except (KeyError, TypeError, ValueError, AttributeError, RespostaInvalida):
         raise RespostaInvalida("CABECALHOS_ASSISTIDOS_INVALIDOS") from None
+
+
+def capturar_navegador(url: str, *, home: Path | None = None) -> Response:
+    """0098: porta única do modo navegador; recusa sem repetição ou troca de identidade."""
+    from freoa_verifica.assistida.automatizada import executar, validar_url
+    from freoa_verifica.assistida.ambiente import RecusaSessao
+    from freoa_verifica.connectors.base import Unavailable
+
+    try:
+        validar_url(url, robots=True)
+        return executar(url, home=home)
+    except (RecusaSessao, TransportError, OSError, ValueError) as exc:
+        motivo = str(exc) if isinstance(exc, RecusaSessao) else type(exc).__name__
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,96}", motivo):
+            motivo = "RESPOSTA_NAVEGADOR_INESPERADA"
+        categoria = "ambiental_desafio" if motivo == "DESAFIO_NAVEGADOR" else "resposta_inesperada"
+        raise Unavailable(motivo, categoria, {"modo": "navegador_automatizado"}) from None
 
 
 def capturar_assistida(
@@ -987,7 +1008,7 @@ class _CapturaAssistidaEmCurso:
             )
         ):
             raise RespostaInvalida("CONTENT_LENGTH_ASSISTIDO_DIVERGENTE")
-        if not self._bytes:
+        if not self._bytes and not (headers.status == 404 and self._sessao.status_admitido(self._url, 404)):
             raise EmptyBody("CORPO_ASSISTIDO_VAZIO")
         sessao = self._sessao
         # Join + interpretação completa + amostra/normalizações do detector.
@@ -1012,7 +1033,7 @@ class _CapturaAssistidaEmCurso:
                 decisao = interpretar(corpo, content_type)
             except RespostaInvalida:
                 raise RespostaInvalida("INTERPRETACAO_ASSISTIDA_INVALIDA") from None
-            if headers.status != 200:
+            if not sessao.status_admitido(self._url, headers.status):
                 raise HTTPStatusError(headers.status)
             try:
                 http_meta = observe_http_response(headers)
@@ -1024,7 +1045,7 @@ class _CapturaAssistidaEmCurso:
             resposta = Response(
                 url=self._url,
                 final_url=self._url,
-                status=200,
+                status=headers.status,
                 headers=dict(http_meta.headers),
                 body=corpo,
                 sha256=hashlib.sha256(corpo).hexdigest(),
