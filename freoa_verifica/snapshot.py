@@ -639,9 +639,13 @@ def _conferir_vinculos_assistidos(conn, schema):
         return
     # Modalidade conserva a origem assistida depois de procedencia virar snapshot.
     # Legado/automático sem esses rótulos não depende da ausência de vinculo.
-    for row in conn.execute(f"SELECT * FROM {schema}.capture WHERE modalidade_acesso='sessao_assistida' OR assistida_json IS NOT NULL OR (procedencia='sessao_assistida' AND modalidade_acesso IS NOT NULL)"):  # noqa: S608 -- schema fechado acima
+    for row in conn.execute(f"SELECT * FROM {schema}.capture WHERE modalidade_acesso IN ('sessao_assistida','navegador_automatizado') OR assistida_json IS NOT NULL OR (procedencia='sessao_assistida' AND modalidade_acesso IS NOT NULL)"):  # noqa: S608 -- schema fechado acima
         try:
             recibo = json.loads(row["assistida_json"])
+            if row["modalidade_acesso"] == "navegador_automatizado":
+                from freoa_verifica.assistida.automatizada import conferir_recibo
+                conferir_recibo(recibo, row["final_url"])
+                continue
             v = conferir_recibo_assistido(recibo, row["source_id"], row["final_url"])
             if v is None:
                 continue

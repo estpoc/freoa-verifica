@@ -107,7 +107,7 @@ Mapa de adaptadores:
 
 **`atribuicao`** (aditivo, decisão 0080 §7): `{fonte, autoria, forma_de_citacao, termo_url, termo_sha256}`, só nas evidências de **origem Câmara** (Legislação Informatizada); ausente em qualquer outra origem, e sempre por evidência, de modo que uma resposta composta preserva a origem de cada item. `fonte` é `"Câmara dos Deputados"`; `autoria` é a string que o próprio documento declara (`Autor:`/`Autoria:`) ou `null`, nunca fabricada; `forma_de_citacao` é a instrução de apresentação ao consumidor (`"trecho entre aspas, com fonte e autoria quando houver"`): o Verifica não insere aspas nem altera `texto` ou os bytes do confronto; `termo_url` é a página dos termos de uso consultada na ativação e `termo_sha256` o hash da captura dela vinculada **a esta captura** (identificada por conteúdo, URL e instante `fetched_at`: o registro de obtenção liga a captura ao termo da ativação válida na emissão, e o termo tem de estar preservado e conferir), `null` quando não há vínculo conferido ou ele é ambíguo; nunca se substitui pelo termo corrente do home, e um snapshot instalado traz o termo, a revisão, a política e os registros de obtenção de cada captura sob o inventário de hashes do manifesto. Aparece em cada item de `evidence[]` de `verificar_citacao` (e na `verificacao` de `verificar_texto`), em `evidencia` de `obter_dispositivo` (inclusive nos itens de `historico_dispositivo` e nos recortes embutidos), em cada item de `buscar_legislacao` que entrega texto de origem Câmara (`trecho`, do acervo local, do staging ou de candidato ao vivo), ligada à obra e à ocorrência que sustentam o item (quando capturas Câmara distintas, com termos diferentes, sustentam o mesmo item, não se escolhe uma: o item traz `atribuicoes`, lista aditiva dessas atribuições, e não traz `atribuicao`) e no nível superior de `obter_evidencia` (com a `autoria` extraída do documento da captura), por Python, MCP e REST. Obra que não se identifica sem ambiguidade (mais de uma obra com o mesmo rótulo, caminho e texto, depois do filtro de `fonte`) não recebe atribuição de nenhuma delas: o item de `buscar_legislacao` **não é devolvido** em `itens`/`resultados` (nenhum campo de item muda de tipo ou nulidade) e a parcialidade é declarada pelo mecanismo de falha parcial: `status` `parcial` (ou `indisponivel`, com `motivo: "OBRA_AMBIGUA"`, se nenhum outro item restou), `fontes_indisponiveis: {"acervo_local": "OBRA_AMBIGUA"}` e `fontes.acervo_local` com `status: "unavailable"`, `motivo: "OBRA_AMBIGUA"`, `parcial: true` e `omitidos` (quantidade de itens retidos); nenhuma obra é identificada como escolhida. Consumidor deve ignorar o campo se não o usa; os campos já consumidos pelo FREOA não mudam.
 
-**`proveniencia`** (**experimental**, decisão 0065 e emenda): `{interpretacao: "legado_sem_cabecalho" | "legado_padrao_da_fonte_conferido"}`, só presente quando o texto entregue vem de captura gravada sem Content-Type (1.2.0 e anteriores), prova degradada. `legado_sem_cabecalho`: a codificação foi decidida só pelos bytes. `legado_padrao_da_fonte_conferido`: os bytes não declaram codificação e não são UTF-8 válido; foi usada a codificação padrão da fonte (tabela versionada; hoje só Planalto, windows-1252), aceita porque o modelo relido é idêntico ao que a versão que capturou havia produzido. Aparece em cada item de `evidence[]` de `verificar_citacao` (e na `verificacao` de `verificar_texto`), no nível superior de `obter_dispositivo` e de `obter_evidencia`.
+**`proveniencia`** (**experimental**, decisões 0065 e emenda, 0099): `{interpretacao: "legado_sem_cabecalho" | "legado_padrao_da_fonte_conferido" | "padrao_da_fonte_whatwg"}`. As duas origens `legado_*` declaram prova degradada de captura gravada sem Content-Type (1.2.0 e anteriores). `legado_sem_cabecalho`: a codificação foi decidida só pelos bytes. `legado_padrao_da_fonte_conferido`: os bytes não declaram codificação e não são UTF-8 válido; foi usada a codificação padrão da fonte (tabela versionada; hoje só Planalto, windows-1252), aceita porque o modelo relido é idêntico ao que a versão que capturou havia produzido. `padrao_da_fonte_whatwg` identifica captura nova do Planalto, HTTP ou navegador, com `Content-Type: text/html` sem charset, BOM, meta efetivo no prescan ou declaração XML, e corpo inválido em UTF-8: a fonte explícita autoriza windows-1252 conforme a tabela `CODIFICACAO_PADRAO_POR_FONTE` (alias legado preservado). A origem consta do recibo e do derivado; declaração sempre prevalece e UTF-8 válido continua UTF-8. A releitura legada mantém a conferência da 0065. Aparece em cada item de `evidence[]` de `verificar_citacao` (e na `verificacao` de `verificar_texto`), no nível superior de `obter_dispositivo` e de `obter_evidencia`, preservando os campos de modalidade e recibo do navegador quando presentes.
 
 `obter_dispositivo.evidencia` e `historico_dispositivo` usam `capture_id`, `fetched_at`, `sha256`, `url`. Nos itens de decisão, `evidencia` traz `capture_id`, `sha256`, `url` (ver inconsistência 3 sobre o que o `sha256` mede).
 
@@ -265,6 +265,64 @@ Campos de estado fechado: o conjunto de literais abaixo é parte do contrato. O 
 **`parte_entregue`**: `ementa`, `inteiro_teor`, `voto`, `certidao`, ou `null`.
 **`politica`**: `completo`, `sem_conteudo` (em `obter_registro`).
 **`motivo`** (aberto; códigos observados): `offline`, `COBERTURA`, `PARTE_NAO_CAPTURADA`, `CNJ_DIGITO_VERIFICADOR_INVALIDO`, `EVIDENCIA_AUSENTE`, `IDENTIFICADOR_EM_MAIS_DE_UM_REGISTRO`, `DISPOSITIVO_INEXISTENTE`, `orcamento`, `fonte_nao_suportada`. Motivo novo é aditivo.
+
+## Captura por navegador automatizado (0098; experimental)
+
+`fv --home DIRETORIO captura --navegador URL` chama exclusivamente `transport.capturar_navegador` e devolve
+`{"status":"capturado","recibo":{...}}`; falha devolve `{"status":"unavailable","motivo":"CODIGO"}` e código de
+saída 2. A captura avulsa não indexa a obra nem atribui estado jurídico. A saída contém o recibo, não o corpo.
+
+O recibo identifica `procedencia` e `modalidade_acesso` como `navegador_automatizado`, com versão do motor reportada
+por `Browser.getVersion`, UA efetivamente confrontado com o pedido, cabeçalho `Accept-Language: pt-BR,pt;q=0.9`,
+URL, status, SHA-256 e número de documentos (um). O documento inclui também o recibo do `robots.txt` da origem.
+Somente esse recurso administrativo admite 404 e URL fora de `/ccivil_03/`; 404 de documento é indisponibilidade.
+Na etapa robots, 404 significa ausência do arquivo: dispensa Content-Type e interpretação do corpo,
+que é descartado após os confrontos de framing e contadores. O resultado administrativo tem corpo vazio,
+MIME/Content-Type vazios e `corpo_descartado=true` no recibo; seu SHA-256 é o do vazio, não o dos bytes do 404.
+Não publica o corpo como captura. Robots 200 e a etapa documento mantêm a exigência de Content-Type válido.
+
+O UA é o nativo headless mais um espaço e `USER_AGENT_IDENTIFICADO`. O cliente HTTP continua usando somente sua
+identificação própria. Cache, service worker, prefetch, pré-renderização, 304 e 206 não são admitidos. Segunda
+navegação de documento, redirecionamento, desafio ou página intermediária recusam a captura; não há alternativa
+automática de identificação. A sessão humana da 0089 mantém sua lista passiva de comandos CDP.
+
+Só o adaptador ativo habilita `Fetch`, antes de navegar, com padrão literal da URL declarada, tipo `Document`
+e estágio `Response`. A pausa precisa corresponder ao pedido Network, à sessão CDP e ao quadro principal.
+`Fetch.getResponseBody` é aceito apenas com `base64Encoded=true`: os bytes são posteriores a Content-Encoding
+e anteriores à conversão de charset. Não se usa `Network.getResponseBody` nem se recodifica texto.
+`Fetch.continueResponse` recebe somente `requestId`, sem alterar status, cabeçalhos ou corpo. A admissão exige
+seu ACK e `loadingFinished` real, contador codificado válido, status e cabeçalhos concordantes entre Fetch e
+Network/ExtraInfo, e tamanho do corpo igual à soma dos `dataLength` observados. A porta da 0089 recebe o corpo
+integral como buffer, conservando seus limites, prazos, validações de origem, TLS, conteúdo e interpretação.
+O modo passivo conserva o streaming original e continua recusando a resposta cujo comando termina tarde.
+No confronto Fetch × ExtraInfo, somente `set-cookie` e `set-cookie2` ficam fora do hash geral,
+pois podem ser omitidos pelo Chromium no Fetch. Se presentes no Fetch, seus hashes individuais devem
+concordar integralmente com ExtraInfo. Todos os demais campos e os status continuam confrontados.
+`contagens_cookies_extra_info` registra as contagens dos dois nomes no ExtraInfo, sem seus valores.
+Ver `0098-nota-execucao-robots-cookies.md` para a evidência e os limites desta lista fechada.
+
+Antes da entrega, o ativo termina o Job e exige `ActiveProcesses=0` com seu handle ainda aberto,
+mais término do principal. Falta dessa prova recusa a captura. Só depois dessa confirmação,
+falha de remoção do perfil preserva a sobra isolada para recuperação e acrescenta
+`avisos=["LIMPEZA_ASSISTIDA_PENDENTE"]` ao recibo. A recuperação continua bloqueando nova sessão
+se não conseguir limpar a sobra. O caminho de encerramento da sessão visível permanece intacto.
+`FV_0098_DIAGNOSTICO_CDP=1` grava JSONL por sessão no home declarado: eventos do documento principal,
+etapa robots/documento, IDs pseudonimizados e contagens de cabeçalhos, sem URLs, valores ou corpos.
+O ensaio real usa home dentro do basetemp. Ver `0098-nota-execucao-encerramento-diagnostico.md`.
+
+`fv --home DIRETORIO config` consulta a opção local. `config --planalto-navegador ligado|desligado` a grava em
+`navegador-0098.json`. A ausência do arquivo equivale a desligado. Ligado exige Brave disponível e ambiente aprovado
+pela verificação de política, ACL, inventário e vigilância da 0089; ausência ou recusa do motor não acionam HTTP.
+O NPL não entra no conector `planalto` por essa opção.
+
+Na persistência, a modalidade nova ocupa os campos TEXT da migração 018, e `assistida_json` conserva o recibo do
+modo indicado por `modalidade_acesso`. Em snapshot, `procedencia` passa a `snapshot`, conservando modalidade e
+recibo. A cobertura publica `acesso.navegador_automatizado.capturas` separadamente de HTTP e sessão humana.
+Esses campos não dispensam identidade, âncora ou confronto exigidos para `verified`.
+
+O ensaio real de aceitação tem marcador `navegador_automatizado` e `live`, excluído da CI. A execução no sandbox
+de desenvolvimento foi recusada na proteção ACL, antes de iniciar Brave; captura real e auditoria independente
+permanecem pendentes.
 
 ## Inconsistências conhecidas
 

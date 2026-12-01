@@ -18,7 +18,7 @@ class IdentityConflict(Exception):
     """Identidade já existe com atributos incompatíveis."""
 
 
-def interpretacao_do_recibo(resp: Response) -> tuple[str | None, str | None, str | None]:
+def interpretacao_do_recibo(resp: Response, *, fonte: str | None = None) -> tuple[str | None, str | None, str | None]:
     """(content_type cru, codec, origem) da interpretação única do corpo, para o recibo (FIX18/F-22, decisão 0064).
 
     Sem Content-Type conhecido, a decisão vem só dos bytes, como prova degradada (`legado_sem_cabecalho`, decisão
@@ -36,7 +36,7 @@ def interpretacao_do_recibo(resp: Response) -> tuple[str | None, str | None, str
             return None, None, None
         return None, legado.codificacao, legado.origem
     try:
-        decisao = interpretar(resp.body, content_type)
+        decisao = interpretar(resp.body, content_type, fonte=fonte)
     except RespostaInvalida:
         return content_type, None, None
     return content_type, decisao.codificacao, decisao.origem
@@ -59,7 +59,7 @@ def interpretacao_indisponivel(capture_sha256: str | None = None, url: str | Non
     return Unavailable("interpretacao_indisponivel", "resposta_inesperada", evidencia)
 
 
-PROCEDENCIAS_DE_GRAVACAO = frozenset({"captura_direta", "sessao_assistida"})
+PROCEDENCIAS_DE_GRAVACAO = frozenset({"captura_direta", "sessao_assistida", "navegador_automatizado"})
 
 
 def save_capture(
@@ -79,9 +79,17 @@ def save_capture(
     `procedencia` (0075, §3.2) é gravada por captura: `captura_direta` (conector neste home) ou
     `sessao_assistida`. `snapshot` só entra pela instalação de snapshot.
     """
+    if resp.navegador_automatizado is not None:
+        from freoa_verifica.assistida.automatizada import conferir_recibo
+        if procedencia != "captura_direta" or assistida is not None or source_id != "planalto":
+            raise ValueError("RECIBO_NAVEGADOR_CONFLITANTE")
+        conferir_recibo(resp.navegador_automatizado, resp.final_url)
+        procedencia, assistida = "navegador_automatizado", resp.navegador_automatizado
+    elif procedencia == "navegador_automatizado":
+        raise ValueError("RECIBO_NAVEGADOR_AUSENTE")
     if procedencia not in PROCEDENCIAS_DE_GRAVACAO:
         raise ValueError(f"procedencia inválida: {procedencia!r}")
-    if assistida is not None and procedencia != "sessao_assistida":
+    if assistida is not None and procedencia not in {"sessao_assistida", "navegador_automatizado"}:
         raise ValueError("recibo assistido exclusivo da sessão")
     legado_assistido = False
     if procedencia == "sessao_assistida":
@@ -103,7 +111,7 @@ def save_capture(
     if digest != resp.sha256:
         raise ValueError("sha256 da resposta diverge do corpo")
     size = len(resp.body)
-    content_type, codificacao, origem = interpretacao_do_recibo(resp)
+    content_type, codificacao, origem = interpretacao_do_recibo(resp, fonte="planalto" if source_id == "planalto" else None)
     blobs.put_blob(resp.body, home=home or data_home())
     capture_id = new_ulid()
     conn.execute(
@@ -131,7 +139,7 @@ def save_capture(
             codificacao,
             origem,
             procedencia,
-            None if legado_assistido else "sessao_assistida" if procedencia == "sessao_assistida" else "automatico",
+            None if legado_assistido else procedencia if procedencia in {"sessao_assistida", "navegador_automatizado"} else "automatico",
             json.dumps(assistida, ensure_ascii=False, sort_keys=True) if assistida is not None else None,
         ),
     )
@@ -619,6 +627,8 @@ def persist_parsed_document(
         if (cap is not None and cap[0] in FONTES_COMPILADAS and not decisao_registrada(cap[3], cap[4])
                 and not decisao_registrada(cap[5], cap[6])):
             raise interpretacao_indisponivel(cap[1], cap[2])
+        if cap is not None and cap[4] == "padrao_da_fonte_whatwg":
+            interpretacao = (cap[3], cap[4], None)  # 0099: a origem acompanha também o derivado.
     text_sha = hashlib.sha256((document.text or "").encode("utf-8")).hexdigest()
     extract_id = new_ulid()
     conn.execute(

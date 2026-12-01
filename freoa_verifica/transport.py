@@ -164,6 +164,7 @@ class Response:
     content_type: str = ""  # Content-Type cru recebido, com charset; `headers` só retém o que cabe no recibo
     # Só em captura legada relida pelo padrão da fonte, sob conferência (0065, emenda); nunca é Content-Type.
     interpretacao_legada: object = None
+    navegador_automatizado: dict | None = None  # recibo 0098, nunca identidade do cliente HTTP
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,7 @@ class PerfilPortaAssistida:
     fundamento_publico: str
     max_bytes: int = MAX_BYTES
     max_capturas: int = 50
+    fonte_interpretacao: str | None = None  # explícita no perfil do conector (0099), nunca no conteúdo
 
     def __post_init__(self):
         try:
@@ -350,7 +352,7 @@ def texto_comparavel_assistido(
         corpo = corpo[:fim]
     elif fonte != "normas_leg":
         return None
-    return extrair(interpretar(corpo, resposta.content_type).texto)
+    return extrair(interpretar(corpo, resposta.content_type, fonte="planalto" if fonte == "planalto" else None).texto)
 
 
 def comparar_capturas_assistidas(
@@ -416,6 +418,9 @@ class SessaoPortaAssistida:
             self._encerrada = True
             for candidata in tuple(self._pendentes):
                 candidata.descartar()
+
+    def status_admitido(self, url: str, status: int) -> bool:
+        return status == 200
 
 
 def _numero_assistido(valor) -> bool:
@@ -519,6 +524,23 @@ def _headers_assistidos(
         return resposta, tamanho
     except (KeyError, TypeError, ValueError, AttributeError, RespostaInvalida):
         raise RespostaInvalida("CABECALHOS_ASSISTIDOS_INVALIDOS") from None
+
+
+def capturar_navegador(url: str, *, home: Path | None = None) -> Response:
+    """0098: porta única do modo navegador; recusa sem repetição ou troca de identidade."""
+    from freoa_verifica.assistida.automatizada import executar, validar_url
+    from freoa_verifica.assistida.ambiente import RecusaSessao
+    from freoa_verifica.connectors.base import Unavailable
+
+    try:
+        validar_url(url, robots=True)
+        return executar(url, home=home)
+    except (RecusaSessao, TransportError, OSError, ValueError) as exc:
+        motivo = str(exc) if isinstance(exc, RecusaSessao) else type(exc).__name__
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,96}", motivo):
+            motivo = "RESPOSTA_NAVEGADOR_INESPERADA"
+        categoria = "ambiental_desafio" if motivo == "DESAFIO_NAVEGADOR" else "resposta_inesperada"
+        raise Unavailable(motivo, categoria, {"modo": "navegador_automatizado"}) from None
 
 
 def capturar_assistida(
@@ -860,6 +882,12 @@ class _CapturaAssistidaEmCurso:
         if self._bytes > self._perfil.max_bytes:
             raise TooLarge("TAMANHO_ASSISTIDO_EXCEDIDO")
 
+    def _robots_ausente(self, status):
+        # 0098: só a sessão que já admite 404 administrativo pode dispensar
+        # interpretação. O observador passivo e documentos continuam estritos.
+        return (status == 404 and urlsplit(self._url).path == "/robots.txt"
+                and self._sessao.status_admitido(self._url, status))
+
     def _conferir_headers(self):
         import codecs
 
@@ -879,38 +907,40 @@ class _CapturaAssistidaEmCurso:
             not in {"identity", "gzip", "deflate", "br", "zstd"}
         ):
             raise RespostaInvalida("CONTENT_ENCODING_ASSISTIDO_INVALIDO")
-        tipos = headers.campos.get("content-type", [])
-        if len(tipos) != 1:
-            raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO")
-        try:
-            parametros = parametros_media_type(tipos[0])
-            if len(parametros) > 1 or any(nome != "charset" for nome, _ in parametros):
-                raise ValueError
-            mime = tipos[0].split(";", 1)[0].strip().lower()
-            content_type = mime
-            if parametros:
-                # Nenhum quoted-pair, espaço interno ou aspas não HTTP. O BOM
-                # não dispensa esta validação daquilo que será persistido.
-                literal = tipos[0].split("=", 1)[1].strip(" \t")
-                if not re.fullmatch(r'[A-Za-z0-9_:.+-]+|"[A-Za-z0-9_:.+-]+"', literal):
+        content_type = mime = ""
+        if not self._robots_ausente(headers.status):
+            tipos = headers.campos.get("content-type", [])
+            if len(tipos) != 1:
+                raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO")
+            try:
+                parametros = parametros_media_type(tipos[0])
+                if len(parametros) > 1 or any(nome != "charset" for nome, _ in parametros):
                     raise ValueError
-                achado = _encoding(parametros[0][1])
-                if achado is None or achado[1] == "-":
-                    raise ValueError
-                # Conjunto fechado da interpretação única, resolvido pelo codec
-                # canônico. Publica o nome WHATWG da mesma interpretação (latin1
-                # e ascii, por exemplo, continuam windows-1252).
-                canonicos = {
-                    codecs.lookup(codec).name: nome
-                    for nome, codec, _ in _TABELA
-                    if codec != "-"
-                }
-                charset = canonicos[codecs.lookup(achado[1]).name]
-                content_type += "; charset=" + charset
-        except (LookupError, ValueError, RespostaInvalida):
-            raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO") from None
-        if not _mime_allowed(mime, self._recurso.mimes):
-            raise RespostaInvalida("MIME_ASSISTIDO_RECUSADO")
+                mime = tipos[0].split(";", 1)[0].strip().lower()
+                content_type = mime
+                if parametros:
+                    # Nenhum quoted-pair, espaço interno ou aspas não HTTP. O BOM
+                    # não dispensa esta validação daquilo que será persistido.
+                    literal = tipos[0].split("=", 1)[1].strip(" \t")
+                    if not re.fullmatch(r'[A-Za-z0-9_:.+-]+|"[A-Za-z0-9_:.+-]+"', literal):
+                        raise ValueError
+                    achado = _encoding(parametros[0][1])
+                    if achado is None or achado[1] == "-":
+                        raise ValueError
+                    # Conjunto fechado da interpretação única, resolvido pelo codec
+                    # canônico. Publica o nome WHATWG da mesma interpretação (latin1
+                    # e ascii, por exemplo, continuam windows-1252).
+                    canonicos = {
+                        codecs.lookup(codec).name: nome
+                        for nome, codec, _ in _TABELA
+                        if codec != "-"
+                    }
+                    charset = canonicos[codecs.lookup(achado[1]).name]
+                    content_type += "; charset=" + charset
+            except (LookupError, ValueError, RespostaInvalida):
+                raise RespostaInvalida("CONTENT_TYPE_ASSISTIDO_INVALIDO") from None
+            if not _mime_allowed(mime, self._recurso.mimes):
+                raise RespostaInvalida("MIME_ASSISTIDO_RECUSADO")
         for valor in headers.campos.get("cache-control", []):
             if any(
                 item.strip().split("=", 1)[0].lower() == "private"
@@ -925,7 +955,8 @@ class _CapturaAssistidaEmCurso:
                 raise RespostaInvalida("PERSONALIZACAO_ASSISTIDA_RECUSADA")
         # Mesmo o recibo HTTP só recebe a representação canônica; nenhum
         # consumidor posterior precisa voltar ao valor bruto do Content-Type.
-        headers.campos["content-type"] = [content_type]
+        if not self._robots_ausente(headers.status):
+            headers.campos["content-type"] = [content_type]
         return (
             headers,
             tamanho,
@@ -987,32 +1018,38 @@ class _CapturaAssistidaEmCurso:
             )
         ):
             raise RespostaInvalida("CONTENT_LENGTH_ASSISTIDO_DIVERGENTE")
-        if not self._bytes:
+        if not self._bytes and not (headers.status == 404 and self._sessao.status_admitido(self._url, 404)):
             raise EmptyBody("CORPO_ASSISTIDO_VAZIO")
         sessao = self._sessao
         # Join + interpretação completa + amostra/normalizações do detector.
         reserva = self._bytes * 5 + _AMOSTRA_DESAFIO * 32
         sessao.reservar(reserva)
         try:
-            corpo = b"".join(self._blocos)
+            sem_robots = self._robots_ausente(headers.status)
+            # Os contadores e framing já foram confrontados. O 404 não é um
+            # documento: não copia, interpreta nem publica o corpo observado.
+            corpo = b"" if sem_robots else b"".join(self._blocos)
             amostra = corpo[:_AMOSTRA_DESAFIO]
             from freoa_verifica.connectors.challenge import detect_challenge
             from freoa_verifica.texto_resposta import interpretar
 
-            try:
-                desafio = detect_challenge(
-                    status=headers.status,
-                    headers=dict(headers.getheaders()),
-                    body=amostra,
-                    parcial=len(corpo) > len(amostra),
-                    content_type=content_type,
-                )
-                if desafio is not None:
-                    raise HTTPStatusError(headers.status, desafio=str(desafio.args[0]))
-                decisao = interpretar(corpo, content_type)
-            except RespostaInvalida:
-                raise RespostaInvalida("INTERPRETACAO_ASSISTIDA_INVALIDA") from None
-            if headers.status != 200:
+            decisao = None
+            if not sem_robots:
+                try:
+                    desafio = detect_challenge(
+                        status=headers.status,
+                        headers=dict(headers.getheaders()),
+                        body=amostra,
+                        parcial=len(corpo) > len(amostra),
+                        content_type=content_type,
+                        fonte=self._perfil.fonte_interpretacao,
+                    )
+                    if desafio is not None:
+                        raise HTTPStatusError(headers.status, desafio=str(desafio.args[0]))
+                    decisao = interpretar(corpo, content_type, fonte=self._perfil.fonte_interpretacao)
+                except RespostaInvalida:
+                    raise RespostaInvalida("INTERPRETACAO_ASSISTIDA_INVALIDA") from None
+            if not sessao.status_admitido(self._url, headers.status):
                 raise HTTPStatusError(headers.status)
             try:
                 http_meta = observe_http_response(headers)
@@ -1024,7 +1061,7 @@ class _CapturaAssistidaEmCurso:
             resposta = Response(
                 url=self._url,
                 final_url=self._url,
-                status=200,
+                status=headers.status,
                 headers=dict(http_meta.headers),
                 body=corpo,
                 sha256=hashlib.sha256(corpo).hexdigest(),
@@ -1047,12 +1084,13 @@ class _CapturaAssistidaEmCurso:
                 encoded_data_length=self._codificados
                 if self._recurso.tipo in {"XHR", "Fetch"} or self._codificados
                 else None,
-                codificacao=decisao.codificacao,
-                origem_da_codificacao=decisao.origem,
+                codificacao=decisao.codificacao if decisao else None,
+                origem_da_codificacao=decisao.origem if decisao else "corpo_descartado",
             )
             # O orçamento antes dos blocos passa ao exemplar devolvido.
-            self._sessao.liberar(self._retido - (len(corpo) + 64))
-            self._retido = len(corpo) + 64
+            retido = len(corpo) + 64 if corpo else 0
+            self._sessao.liberar(self._retido - retido)
+            self._retido = retido
             self._blocos.clear()
             return resultado
         finally:
@@ -1280,7 +1318,7 @@ def _validar_framing(response, cru: bytes) -> int | None:
 _AMOSTRA_DESAFIO = 65536
 
 
-def _desafio_na_resposta(response) -> str | None:
+def _desafio_na_resposta(response, *, fonte: str | None = None) -> str | None:
     """Tipo de desafio visto em resposta de erro (cabeçalho de borda ou amostra do corpo).
 
     Lê em laço até 64 KiB ou o fim do corpo, qualquer que seja a fragmentação, e procura o marcador
@@ -1311,6 +1349,7 @@ def _desafio_na_resposta(response) -> str | None:
             status=response.status, headers=headers, body=bytes(amostra), parcial=len(amostra) >= _AMOSTRA_DESAFIO,
             # Todas as linhas de Content-Type (getheader as junta): duplicado é ambíguo, não "vale a última" (FIX17).
             content_type=response.getheader("Content-Type") or None,
+            fonte=fonte,
         )
     except RespostaInvalida as exc:
         raise RespostaInvalida(str(exc), http=_failure_http(response)) from exc
@@ -1948,6 +1987,7 @@ def _percorrer(
     session: Session | None = None,
     sink: BinaryIO | None = None,
     antes_do_salto: Callable[[str], None] | None = None,
+    fonte: str | None = None,
 ) -> Response:
     """Percurso bruto dos saltos: levanta a exceção original; `_fetch_once` a classifica."""
     original = url
@@ -2035,7 +2075,7 @@ def _percorrer(
                 )
             if response.status in (301, 302, 303, 307, 308):
                 # Desafio no salto (cabeçalho de borda ou corpo): não segue Location (FIX16/F-21).
-                desafio = _desafio_na_resposta(response)
+                desafio = _desafio_na_resposta(response, fonte=fonte)
                 if desafio:
                     saltos[-1]["desafio"] = desafio  # a guarda bloqueia este host, apesar do status de redirecionamento
                     raise HTTPStatusError(response.status, http=_failure_http(response), desafio=desafio)
@@ -2082,7 +2122,7 @@ def _percorrer(
                 raise HTTPStatusError(
                     response.status,
                     http=_failure_http(response),
-                    desafio=_desafio_na_resposta(response),
+                    desafio=_desafio_na_resposta(response, fonte=fonte),
                 )
             raw_type = response.getheader("Content-Type", "") or ""
             if "," in raw_type:
@@ -2210,6 +2250,7 @@ def fetch(
     repeticao: int = REPETICOES_PADRAO,
     idempotente: bool = False,
     antes_do_salto: Callable[[str], None] | None = None,
+    fonte: str | None = None,
 ) -> Response:
     """Baixa URL HTTPS com IP fixado, validando cada redirecionamento.
 
@@ -2292,6 +2333,7 @@ def fetch(
                                 session=session,
                                 estado=estado,
                                 antes_do_salto=antes_do_salto,
+                                **({"fonte": fonte} if fonte is not None else {}),
                                 **({"sink": output} if output is not None else {}),
                             )
                             break

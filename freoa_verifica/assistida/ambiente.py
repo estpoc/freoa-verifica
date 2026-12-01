@@ -568,8 +568,19 @@ class ObservadorWindows:
         self.kernel.CloseHandle(self.overlapped.hEvent)
 
 
-def argumentos(navegador, perfil, inicio, *, extras=()):
+def argumentos(navegador, perfil, inicio, *, extras=(), automatizado=False, url_declarada=None):
     if extras:
+        raise RecusaSessao("ARGUMENTOS_ASSISTIDOS_RECUSADOS")
+    if automatizado and inicio != "about:blank":
+        raise RecusaSessao("INICIO_NAVEGADOR_RECUSADO")
+    rede = []
+    if automatizado:
+        from urllib.parse import urlsplit
+
+        from .automatizada import validar_url
+        validar_url(url_declarada, robots=True)
+        rede = [f"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {urlsplit(url_declarada).hostname}"]
+    elif url_declarada is not None:
         raise RecusaSessao("ARGUMENTOS_ASSISTIDOS_RECUSADOS")
     return [
         str(navegador),
@@ -580,6 +591,9 @@ def argumentos(navegador, perfil, inicio, *, extras=()):
         "--no-proxy-server",
         "--disable-breakpad",
         "--remote-debugging-pipe",
+        *(["--headless=new", "--accept-lang=pt-BR", "--disable-component-update",
+           "--disable-background-networking", "--no-pings", "--disable-domain-reliability"] if automatizado else []),
+        *rede,
         str(inicio),
     ]
 
@@ -594,9 +608,10 @@ def ambiente_navegador(perfil):
     }
 
 
-def lancar_pipe(navegador, perfil, inicio, *, extras=()):
+def lancar_pipe(navegador, perfil, inicio, *, extras=(), automatizado=False, url_declarada=None):
     """Só dois handles herdados; stdout/stderr não são registros de navegação."""
-    args = argumentos(navegador, perfil, inicio, extras=extras)
+    args = argumentos(navegador, perfil, inicio, extras=extras, automatizado=automatizado,
+                      url_declarada=url_declarada)
     _dlls()
     import msvcrt
 

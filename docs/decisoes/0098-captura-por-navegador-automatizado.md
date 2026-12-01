@@ -1,8 +1,7 @@
 # 0098 - Captura por navegador automatizado honesto (lista fechada: Planalto e NPL)
 
-Status: proposta do supervisor em 29/11/2026, sobre a sonda T6-bis aprovada pelo titular ("Aceito a proposta.
-Execute."). A implementação (item 4) depende do merge do PR #53 (0089). As janelas J2 e J3 do T6-bis completam a
-prova antes da ativação.
+Status: aprovada pelo titular em 30/11/2026 ("2 - ligar"), com a 0099; rota ligada no home do titular
+depois da release que a contém. Proposta de 29/11 sobre a sonda T6-bis, concluída em 30/11 (três janelas).
 
 ## Problema
 
@@ -57,6 +56,7 @@ duas execuções da mesma amostra, sem desafio (mais 100 de 100 com o UA nativo 
 
 ## Pendências
 
-T6-bis J2 e J3; especificação de implementação para o Codex depois do merge do #53; matriz de testes da rota
-(regressão da identificação, recusa de URL fora da lista, desafio humano vira `unavailable`, cabeçalhos
-determinísticos, prova de origem); pendência 28 passa a "T6 aprovado por rota de navegador, condicionado a J2 e J3".
+T6-bis concluído em 30/11/2026: J1b, J2 e J3 com 300/300 no NPL e 300/300 no clássico, sem desafio (sonda em
+`docs/auditoria/0098/`); pendência 28 passa a "T6 aprovado por rota de navegador". Restam: estabilidade do
+encerramento do navegador no modo ativo e parecer independente sem bloqueador (PR #66); T1 a T5 do NPL antes de
+qualquer uso do NPL como D2 ou D3.

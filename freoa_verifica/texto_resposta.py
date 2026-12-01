@@ -409,7 +409,9 @@ def _declarado(corpo: bytes, content_type: str | None, mime: str) -> tuple[str, 
 
 ORIGEM_LEGADO = "legado_sem_cabecalho"
 ORIGEM_LEGADO_CONFERIDO = "legado_padrao_da_fonte_conferido"
-ORIGENS = ("bom", "header", "meta", "declaracao_xml", "padrao", "binario", ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERIDO)
+ORIGEM_PADRAO_FONTE = "padrao_da_fonte_whatwg"
+ORIGENS = ("bom", "header", "meta", "declaracao_xml", "padrao", "binario", ORIGEM_LEGADO,
+           ORIGEM_LEGADO_CONFERIDO, ORIGEM_PADRAO_FONTE)
 _MAGICOS_BINARIOS = (b"%PDF-", b"PK\x03\x04")
 
 
@@ -431,13 +433,15 @@ def _parece_html(corpo: bytes, content_type: str | None) -> bool:
     return any(b"<html" in v or b"<!doctype" in v for v in vistas)
 
 
-def interpretar(corpo: bytes, content_type: str | None = None, *, parcial: bool = False) -> Interpretacao:
-    """Interpretação única do corpo (decisões 0061 a 0064); `RespostaInvalida` se não for interpretável.
+def interpretar(corpo: bytes, content_type: str | None = None, *, parcial: bool = False,
+                fonte: str | None = None) -> Interpretacao:
+    """Interpretação única do corpo (0061 a 0065 e 0099); `RespostaInvalida` se não for interpretável.
 
     O Content-Type é validado PRIMEIRO, para todo corpo: BOM, MIME binário ou status nunca dispensam a validação
     (FIX18/F-19). `parcial`: o corpo é só o começo de uma resposta maior; multibyte cortado no fim é aceito.
     Mime não textual (PDF, DOCX…) não tem charset: vista latin-1, só para marcadores ASCII; mas corpo com BOM ou
     marcador HTML sob mime binário é lido como texto (um desafio HTML servido como PDF continua desafio).
+    `fonte`: admite o padrão da tabela somente para text/html sem declaração e inválido em UTF-8 (0099).
     """
     mime = _mime(content_type)
     bom = next((n for b, n in _BOMS if corpo.startswith(b)), None)
@@ -457,6 +461,16 @@ def interpretar(corpo: bytes, content_type: str | None = None, *, parcial: bool 
         texto = decodificador.decode(corpo, final=not parcial)
     except LookupError as exc:
         raise _invalida(f"Charset não suportado: {nome}") from exc
+    except UnicodeDecodeError as exc:
+        # Somente HTML sem qualquer declaração e efetivamente inválido em UTF-8.
+        # O decoder incremental preserva a regra da amostra multibyte cortada (0061).
+        padrao = CODIFICACAO_PADRAO_POR_FONTE.get(fonte or "")
+        if (mime != "text/html" or origem != "padrao" or padrao is None
+                or _DECL_XML.match(corpo[:_META_BYTES]) is not None):
+            raise _invalida(f"Corpo inválido para o charset {nome}") from exc
+        nome = _encoding(padrao)[1]
+        texto = corpo.decode(nome, "fv_whatwg_c1" if padrao == "windows-1252" else "strict")
+        origem = ORIGEM_PADRAO_FONTE
     except (UnicodeError, TypeError, ValueError) as exc:
         raise _invalida(f"Corpo inválido para o charset {nome}") from exc
     if not isinstance(texto, str):
@@ -477,9 +491,10 @@ def interpretar_legado(corpo: bytes) -> Interpretacao:
     return Interpretacao(decisao.texto, decisao.codificacao, ORIGEM_LEGADO)
 
 
-# Codificação alternativa única por fonte, para captura legada sem declaração nos bytes e inválida em UTF-8 (0065,
-# emenda). Só vale com conferência: o modelo relido tem de ser idêntico ao já persistido para a captura.
-CODIFICACAO_LEGADA_POR_FONTE = {"planalto": "windows-1252"}
+# 0099: padrão em HTML não declarado e inválido em UTF-8, somente com fonte explícita.
+# No legado continua exigindo conferência do modelo anterior (0065, emenda).
+CODIFICACAO_PADRAO_POR_FONTE = {"planalto": "windows-1252"}
+CODIFICACAO_LEGADA_POR_FONTE = CODIFICACAO_PADRAO_POR_FONTE
 
 
 def interpretar_legado_padrao(corpo: bytes, fonte: str | None) -> Interpretacao | None:
@@ -506,13 +521,14 @@ def interpretar_legado_padrao(corpo: bytes, fonte: str | None) -> Interpretacao 
     return Interpretacao(texto, nome, ORIGEM_LEGADO_CONFERIDO)
 
 
-def texto_da_resposta(corpo: bytes | str | None, content_type: str | None = None, *, parcial: bool = False) -> str:
+def texto_da_resposta(corpo: bytes | str | None, content_type: str | None = None, *, parcial: bool = False,
+                      fonte: str | None = None) -> str:
     """Texto de `interpretar`; `str` já é texto, `None` é vazio."""
     if corpo is None:
         return ""
     if isinstance(corpo, str):
         return corpo
-    return interpretar(corpo, content_type, parcial=parcial).texto
+    return interpretar(corpo, content_type, parcial=parcial, fonte=fonte).texto
 
 
 def vista_bytes(corpo: bytes | str | None) -> str:
@@ -520,13 +536,13 @@ def vista_bytes(corpo: bytes | str | None) -> str:
     return corpo.decode("latin-1") if isinstance(corpo, (bytes, bytearray)) else ""
 
 
-def texto_para_exibicao(corpo: bytes, content_type: str | None) -> str:
+def texto_para_exibicao(corpo: bytes, content_type: str | None, *, fonte: str | None = None) -> str:
     """Exibição de captura guardada, que nunca falha: a interpretação única ou, se inválida, UTF-8/latin-1 declarados
     pelo chamador como exibição (nunca alimentam parser nem verificação)."""
     from freoa_verifica.transport import RespostaInvalida  # import tardio: transport usa este módulo
 
     try:
-        return interpretar(corpo, content_type).texto
+        return interpretar(corpo, content_type, fonte=fonte).texto
     except (RespostaInvalida, ValueError):
         pass
     try:
@@ -546,11 +562,11 @@ def content_type_do_response(resp) -> str | None:
     return getattr(resp, "content_type", "") or (getattr(resp, "headers", None) or {}).get("content-type") or None
 
 
-def texto_do_response(resp, *, parcial: bool = False) -> str:
+def texto_do_response(resp, *, parcial: bool = False, fonte: str | None = None) -> str:
     """Texto do corpo de um `Response`, com o Content-Type cru que o transporte guardou."""
     if getattr(resp, "interpretacao_legada", None) is not None:  # releitura legada sob conferência (0065, emenda)
         return resp.interpretacao_legada.texto
-    return texto_da_resposta(resp.body, content_type_do_response(resp), parcial=parcial)
+    return texto_da_resposta(resp.body, content_type_do_response(resp), parcial=parcial, fonte=fonte)
 
 
 def corpo_binario(resp) -> bytes:

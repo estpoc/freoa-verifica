@@ -26,6 +26,7 @@ def eh_user_agent_identificado(valor: object) -> bool:
     return isinstance(valor, str) and _UA_IDENTIFICADO_DE_QUALQUER_VERSAO.fullmatch(valor) is not None
 
 MODO_IDENTIFICADO = "identified"
+MODO_NAVEGADOR = "navegador_identificado"
 
 _USER_AGENT_POR_MODO = {
     MODO_IDENTIFICADO: USER_AGENT_IDENTIFICADO,
@@ -48,8 +49,12 @@ UA_POR_CONECTOR = {
 }
 
 
-def user_agent_do_modo(modo: str) -> str:
+def user_agent_do_modo(modo: str, *, ua_nativo: str | None = None) -> str:
     """UA do modo; modo desconhecido é erro, nunca troca silenciosa de identidade."""
+    if modo == MODO_NAVEGADOR:
+        if not isinstance(ua_nativo, str) or not re.fullmatch(r"[\x20-\x7e]{1,512}", ua_nativo) or "HeadlessChrome/" not in ua_nativo:
+            raise ValueError("UA_NATIVO_HEADLESS_AUSENTE")
+        return ua_nativo + " " + USER_AGENT_IDENTIFICADO
     try:
         return _USER_AGENT_POR_MODO[modo]
     except KeyError:

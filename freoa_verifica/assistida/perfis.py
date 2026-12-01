@@ -74,6 +74,7 @@ PERFIS = {
                 r"^f5_cspm$",
             ),
             "Compilação oficial publicada sem autenticação.",
+            fonte_interpretacao="planalto",
         ),
         "documento",
         "planalto_cauda_0089.bin",

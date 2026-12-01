@@ -196,7 +196,7 @@ def test_obter_evidencia_extrai_a_autoria_do_documento_correspondente(acervo, mo
     sem = acervo.obter_evidencia(acervo.capturas[0].capture_id)
     assert sem["atribuicao"] == esperada()  # o documento não declara autoria: nunca fabricada
     monkeypatch.setattr("freoa_verifica.texto_resposta.texto_para_exibicao",
-                        lambda corpo, ctype: "Autoria: Comissão de Estudos\nArt. 1º A companhia ou sociedade anônima")
+                        lambda corpo, ctype, fonte=None: "Autoria: Comissão de Estudos\nArt. 1º A companhia ou sociedade anônima")
     com = acervo.obter_evidencia(acervo.capturas[0].capture_id)
     assert com["atribuicao"] == esperada(autoria="Comissão de Estudos") and "Autoria" in com["texto"]
 

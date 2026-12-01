@@ -23,6 +23,15 @@ snapshot 1.1.0 reprocessado com o código 1.2.0 e da semente TJDFT. Instalado em
 
 ### Acesso assistido (0089; implementação ainda sem aceite integral)
 
+**Rota adicional da 0098, desligada por padrão:** o Planalto pode declarar obtenção por Brave headless identificado
+no home (`fv config --planalto-navegador ligado`). Não é fallback de erro HTTP. A lista fechada admite documentos
+sob `/ccivil_03/` em `www.planalto.gov.br`, `portaldalegislacao-classico.presidencia.gov.br` e
+`portaldalegislacao.presidencia.gov.br`. O último host (NPL) só admite captura avulsa, sem entrar no conector ou
+ganhar qualificação de fonte. `robots.txt` da própria origem é obtido antes do documento pela mesma sessão;
+ausência 404 não veda, enquanto desafio, veto ou prova incompleta encerram a obtenção. As capturas dessa rota
+recebem modalidade e proveniência próprias (`navegador_automatizado`). Ensaio real bloqueado por ACL no sandbox;
+ativação pelo titular, janelas J2/J3 e auditoria permanecem pendentes.
+
 | Fonte | Público humano | Automático | Assistido |
 |---|---|---|---|
 | Planalto | Compilação pública sem autenticação, por declaração do perfil | Mantém a recusa identificada da 0048 | Perfil implementado; prova real e sessão manual pendentes |

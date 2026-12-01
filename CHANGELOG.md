@@ -1,5 +1,31 @@
 # Histórico de versões
 
+## Não publicado
+
+- **0099 — padrão de codificação do Planalto em captura nova.** HTML com `Content-Type: text/html`, sem
+  charset, BOM, meta efetivo ou declaração XML e inválido em UTF-8 admite windows-1252 somente com a fonte
+  explicitada pelo conector. Recibo, derivado e `proveniencia.interpretacao` registram `padrao_da_fonte_whatwg`.
+  UTF-8 válido e declarações mantêm precedência; releitura legada conserva a conferência da 0065.
+- **0098 — captura por Brave headless identificado.** Nova porta `transport.capturar_navegador`, com bytes brutos e
+  validações da 0089, perfil efêmero, UA nativo mais identificação do projeto, idioma fixo, robots na própria sessão,
+  intervalo mínimo de 2 s por host e nenhuma repetição automática. Proveniência `navegador_automatizado` conservada
+  no banco, na evidência e no snapshot; sem migração adicional à 018.
+- No modo ativo, `Fetch.enable` pausa somente o documento da URL declarada no estágio de resposta;
+  `Fetch.getResponseBody` fornece base64 após Content-Encoding e antes de charset, inclusive em respostas curtas.
+  `Fetch.continueResponse` envia somente o ID. Bytes, status, cabeçalhos e contadores continuam confrontados com
+  os eventos Network; o observador passivo e sua recusa de streaming tardio permanecem intactos.
+- No modo ativo, a saída exige `ActiveProcesses=0` do Job ainda aberto e término do principal;
+  nenhum resultado depende de enumeração CIM. Falha de remoção do perfil após essa prova preserva
+  a sobra isolada e entrega aviso `LIMPEZA_ASSISTIDA_PENDENTE` no recibo. Sem prova de saída, recusa.
+- `FV_0098_DIAGNOSTICO_CDP=1` grava sequência CDP e multiplicidades de cabeçalhos, sem valores,
+  em `sessao-0089-*-cdp.jsonl` no home usado pelo ensaio; nomes desconhecidos são agregados e IDs pseudonimizados.
+- No modo ativo, robots 404 dispensa Content-Type e descarta o corpo sem interpretação; robots 200 e documentos
+  mantêm a matriz. O confronto Fetch × ExtraInfo tolera somente a omissão de `set-cookie`/`set-cookie2` pelo Fetch;
+  quando presentes, seus hashes devem concordar. O recibo conserva apenas as contagens vistas no ExtraInfo.
+- `fv captura --navegador URL` entrega recibo JSON. `fv config --planalto-navegador ligado|desligado` escolhe a rota
+  do Planalto no home, antes da obtenção. Padrão desligado; NPL somente em captura avulsa. Não altera `verified`.
+- Aceite real pendente: neste sandbox a proteção ACL do perfil é recusada antes do lançamento do navegador.
+
 ## 1.4.0a10 - (decisão 0096)
 
 - **Leitura idêntica no Windows e no Linux.** A lxml traz libxml2 2.11 no Windows e 2.14 no Linux, e as duas liam de

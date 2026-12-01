@@ -124,6 +124,7 @@ def cobertura(conn, fonte):
         return {
             "publico_humano": {"declarado": fonte in PERFIS},
             "automatico": {"capturas": None},
+            "navegador_automatizado": {"capturas": None},
             "assistido": {"habilitado": fonte in PERFIS, "capturas": None},
         }
     n = conn.execute(
@@ -138,9 +139,14 @@ def cobertura(conn, fonte):
         "SELECT COUNT(*) FROM capture WHERE source_id=? AND modalidade_acesso IS NULL",
         (fonte,),
     ).fetchone()[0]
+    navegador = conn.execute(
+        "SELECT COUNT(*) FROM capture WHERE source_id=? AND modalidade_acesso='navegador_automatizado'",
+        (fonte,),
+    ).fetchone()[0]
     return {
         "publico_humano": {"declarado": fonte in PERFIS},
         "automatico": {"capturas": automaticas},
+        "navegador_automatizado": {"capturas": navegador},
         "assistido": {"habilitado": fonte in PERFIS, "capturas": n},
         "modalidade_desconhecida": {"capturas": desconhecidas},
         "contagem_parcial": desconhecidas > 0,
