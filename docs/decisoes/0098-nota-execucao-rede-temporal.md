@@ -1,4 +1,60 @@
-# 0098 — Nota de execução: resolução de nomes e prova temporal (rodadas 8 e 10)
+# 0098 — Nota de execução: resolução de nomes e prova temporal (rodadas 8, 10 e 11)
+
+## Rodada 11 — correção do parecer5 (30/11–01/12/2026)
+
+Instrução expressa do supervisor, no papel Desenvolvedor, sobre o HEAD
+`a2663deeb2f895c60a1b92c189e6a7c8e78ed7a3`. Substitui qualquer exceção de
+admissão sem prova de pausa/contenção nas rodadas abaixo. O escopo permanece
+no adaptador ativo; o observador passivo continua idêntico a `origin/main`
+e o encerramento da rodada 9 permanece intacto.
+
+Toda anexação, inclusive componente inventariado e página inicial, exige
+`waitingForDebugger:true` literal. Campo falso ou ausente registra recusa
+permanente `ALVO_SEM_PAUSA` e levanta a recusa antes de configurar o alvo.
+Inventário, Fetch, Network ou retomada posteriores não convalidam o intervalo
+anterior. Não há exceção para componentes que eventualmente se comportem
+assim por natureza no Brave.
+
+Todo alvo criado abre pendência por targetId, qualquer que seja seu tipo,
+URL ou campo `attached`. Isso inclui filhos `chrome-extension://` da mesma
+identidade admitida e a página inicial. O histórico sobrevive à navegação,
+desanexação e destruição. `resultado()` examina também todos os IDs de
+`targetCreated`, sem depender da existência de sessionId. Sem prova de
+anexação pausada e Fetch confirmado, vivo ou destruído, o resultado recusa
+com `ALVO_NAVEGADOR_SEM_CONTENCAO`.
+
+O componente só fecha sua pendência com Fetch confirmado enquanto a sessão
+está viva, e continua exigindo Network confirmado antes da retomada. Fetch
+confirmado após o encerramento não apaga a pendência. Na página inicial,
+Fetch de todos os pedidos é confirmado antes de iniciar a sequência herdada
+que habilita Network/Page e retoma o alvo; as configurações específicas de
+robots e documento continuam posteriores. Nos secundários comuns, Fetch
+confirmado e fechamento confirmado continuam necessários, sem retomada.
+
+`tests/test_navegador_0098_r11.py` gera eventos sintéticos para as duas
+contraprovas do parecer5, componentes e não componentes sem pausa, filho
+vivo/destruído, configuração pendente e confirmação tardia após destruição.
+Controles positivos admitem componente criado e anexado pausado com Fetch
+confirmado, e a página inicial contida antes de retomar. O simulador antigo
+do ciclo completo declara agora a pausa e exige o Fetch inicial adicional;
+os testes da rodada 9 permanecem inalterados.
+
+Comandos, logs, prova causal e resultados finais:
+`C:\dev\tmp\codex-0098\relatorio11.md`.
+`C:\dev\tmp\codex-0098\repetir11.cmd` prepara seis execuções reais sequenciais,
+com diagnóstico e logs `r11rep1..6.log`. **Brave real r11: NOT RUN** nesta
+entrega. A hipótese de componente anexar sem pausa por natureza e provocar
+recusa sistemática permanece fato a ensaiar, sem afrouxar a regra. Replays
+não provam emissão, contenção de DoH/WebRTC/PAC nem isolamento integral do
+motor. A correção é entregue para nova auditoria e não aprova o marco.
+
+Validação da rodada 11: 482 testes focados aprovados, incluindo as 51
+regressões novas; recorte offline completo com 2426 aprovados, 15 skips e
+57 desmarcações; repositório/garantias com 7 aprovados; Ruff direto e pela
+catraca, comparação de escopo e `git diff --check`, exit 0. As seis
+contraprovas exatas retornam 200 no HEAD anterior e recusam na correção,
+em replay sintético. O arquivo final das regressões contra o adaptador
+anterior carregado em memória tem 43 falhas e 8 controles aprovados.
 
 ## Rodada 10 — correção do parecer4 (30/11/2026)
 

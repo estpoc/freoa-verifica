@@ -320,7 +320,8 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         if metodo == "Target.setAutoAttach":
             info = {"targetId": "aba", "type": "page", "url": "about:blank"}
             ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": info}})
-            ad.processar({"method": "Target.attachedToTarget", "params": {"targetInfo": info, "sessionId": "cdp"}})
+            ad.processar({"method": "Target.attachedToTarget", "params": {
+                "targetInfo": info, "sessionId": "cdp", "waitingForDebugger": True}})
         if metodo == "Page.navigate":
             url = cmd["params"]["url"]
             rid = "robots" if url.endswith("robots.txt") else "pedido"
@@ -348,6 +349,8 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         assert all(c["params"] == {"userAgent": NATIVO + " " + USER_AGENT_IDENTIFICADO} for c in enviados)
         fetches = [c for c in ad.canal.comandos if c["method"] == "Fetch.enable"]
         assert [c["params"] for c in fetches] == [
+            {"patterns": [{"urlPattern": "*", "requestStage": "Request"}], "handleAuthRequests": False},
+        ] + [
             {"patterns": [{"urlPattern": "*", "requestStage": "Request"},
                           {"urlPattern": u, "resourceType": "Document", "requestStage": "Response"}],
              "handleAuthRequests": False}

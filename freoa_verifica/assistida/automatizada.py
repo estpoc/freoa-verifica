@@ -547,6 +547,7 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.alvos_sem_contencao = set()
         self.alvos_contidos = set()
         self.alvos_rede_sem_contencao = set()
+        self.alvos_destruidos = set()
         self.alvo_page_inicial = None
         self.alvos_extensoes = {}
         self.sessoes_componentes = {}
@@ -568,6 +569,12 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.scripts_desabilitados = False
 
     def _contar_alvo(self, info):
+        # Identidade, tipo e attached não provam contenção. A pendência é por
+        # alvo, inclusive componente/filho e page inicial, até Fetch confirmado
+        # após anexação pausada. Destruição nunca apaga essa obrigação.
+        if info["targetId"] not in self.alvos_contidos and info["targetId"] not in self.alvos_sem_contencao:
+            self._reter(128)
+            self.alvos_sem_contencao.add(info["targetId"])
         principal = self.alvos.get(self.sid_principal or self.sid_navegacao)
         if principal is not None and principal.id == info["targetId"]:
             return
@@ -623,8 +630,11 @@ class AdaptadorNavegador(AdaptadorCDP):
                     self.componentes_retomados.add(sid)
                     self._comando_contencao("Runtime.runIfWaitingForDebugger", {}, sid=sid)
             def contido(_, sid=sid, rede=rede):
-                self.componentes_contidos.add(sid)
                 if sid not in self.componentes_encerrados:
+                    self.componentes_contidos.add(sid)
+                    alvo = self.sessoes_componentes[sid]
+                    self.alvos_contidos.add(alvo)
+                    self.alvos_sem_contencao.discard(alvo)
                     # A rede também é observada: resposta após veto invalida
                     # a sessão, mesmo que o componente já tenha encerrado.
                     self._comando_contencao("Network.enable", {}, sid=sid, retorno=rede)
@@ -636,8 +646,11 @@ class AdaptadorNavegador(AdaptadorCDP):
         sid, info = p["sessionId"], p["targetInfo"]
         if sid in self.alvos or sid in self.sessoes_componentes:
             raise a.RecusaSessao("SESSAO_CDP_REPETIDA")
+        self._contar_alvo(info)
+        if p.get("waitingForDebugger") is not True:
+            self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_SEM_PAUSA")
+            raise a.RecusaSessao("ALVO_SEM_PAUSA")
         if info.get("url", "").startswith("chrome-extension://"):
-            self._contar_alvo(info)
             self._reter(1024)
             self.sessoes_componentes[sid] = info["targetId"]
             # O inventário só está disponível após o assentamento. Até lá,
@@ -648,16 +661,26 @@ class AdaptadorNavegador(AdaptadorCDP):
         if (principal is None and info["type"] == "page"
                 and self.alvo_page_inicial in (None, info["targetId"])):
             self.sid_principal = sid
-            return super()._anexar(p)
+            anexar = super()._anexar
+            def principal_contido(_):
+                if info["targetId"] in self.alvos_destruidos:
+                    return
+                self.alvos_contidos.add(info["targetId"])
+                self.alvos_sem_contencao.discard(info["targetId"])
+                anexar(p)
+            # A sequência herdada retoma a page inicial. No ativo, Fetch deve
+            # estar confirmado antes dessa sequência, desde o about:blank.
+            return self._comando_contencao("Fetch.enable", {
+                "patterns": [{"urlPattern": "*", "requestStage": "Request"}], "handleAuthRequests": False,
+            }, sid=sid, retorno=principal_contido)
         # Nenhuma sessão secundária é retomada. Mesmo Fetch disponível não
         # justifica executar esse alvo: o único produto são bytes do documento.
-        self._contar_alvo(info)
         self._reter(2048)
         self.alvos[sid] = Alvo(info["targetId"], info["type"], info.get("subtype"))
         self.alvos_secundarios[sid] = info["targetId"]
-        if p.get("waitingForDebugger") is not True:
-            self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_NAVEGADOR_SEM_PAUSA")
         def contido(_):
+            if info["targetId"] in self.alvos_destruidos:
+                return
             self.alvos_contidos.add(info["targetId"])
             self._fechar_secundario(sid, "ALVO_SECUNDARIO_FECHADO")
         self._comando_contencao("Fetch.enable", {
@@ -1013,6 +1036,8 @@ class AdaptadorNavegador(AdaptadorCDP):
         elif metodo == "Target.targetInfoChanged" and p["targetInfo"]["url"].startswith("chrome-extension://"):
             self._contar_alvo(p["targetInfo"])
         elif metodo == "Target.targetDestroyed":
+            self._reter(128)
+            self.alvos_destruidos.add(p["targetId"])
             self.componentes_encerrados.update(
                 s for s, alvo in self.sessoes_componentes.items() if alvo == p["targetId"])
         elif metodo == "Target.detachedFromTarget" and p["sessionId"] in self.sessoes_componentes:
@@ -1075,7 +1100,8 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("DOCUMENTO_NAVEGADOR_AUSENTE")
         if self.motivos_recusas:
             raise a.RecusaSessao(self.motivos_recusas[-1][1])
-        if (self.alvos_sem_contencao or self.sessoes_componentes.keys()
+        if (self.alvos_sem_contencao or self.criados.keys() - self.alvos_contidos
+                or self.sessoes_componentes.keys()
                 - self.componentes_encerrados - self.componentes_retomados):
             raise a.RecusaSessao("ALVO_NAVEGADOR_SEM_CONTENCAO")
         if (
