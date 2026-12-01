@@ -1346,13 +1346,13 @@ def test_diagnostico_preserva_extra_anterior_ao_pedido_sem_subrecursos(tmp_path)
         pausa_pedido(ad)
         pausa_pedido(ad, rid="fetch-sub", networkId="subrecurso", resourceType="Fetch")
         for rid in ("pedido", "subrecurso"):
-            ad.processar({"sessionId": "cdp", "method": "Network.responseReceivedExtraInfo", "params": {
+            ad.processar({"sessionId": "cdp", "method": "Network.requestWillBeSentExtraInfo", "params": {
                 "requestId": rid, "headers": {"Content-Type": "text/html", "X-SEGREDO": "SEGREDO"},
-                "statusCode": 200, "blockedCookies": []}})
+                "associatedCookies": []}})
         request(ad)
         texto = trace.read_text(encoding="utf-8")
         linhas = [json.loads(l) for l in texto.splitlines()]
-        assert [l["evento"] for l in linhas] == ["Fetch.requestPaused", "Network.responseReceivedExtraInfo",
+        assert [l["evento"] for l in linhas] == ["Fetch.requestPaused", "Network.requestWillBeSentExtraInfo",
                                                 "Network.requestWillBeSent"]
         assert [l["sequencia"] for l in linhas] == [1, 3, 5]
         assert "SEGREDO" not in texto

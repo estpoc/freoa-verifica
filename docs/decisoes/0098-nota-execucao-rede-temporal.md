@@ -1,4 +1,76 @@
-# 0098 — Nota de execução: resolução de nomes e prova temporal (rodada 8)
+# 0098 — Nota de execução: resolução de nomes e prova temporal (rodadas 8 e 10)
+
+## Rodada 10 — correção do parecer4 (30/11/2026)
+
+Instrução expressa do supervisor, no papel Desenvolvedor, sobre o HEAD
+`9a2d98afd991c62e8dc56dc12d39cc3ec2b895ad`. Este trecho substitui as
+exceções de componentes e os critérios temporais da rodada 8 abaixo.
+O escopo é exclusivamente o adaptador ativo; `assistida/cdp.py` permanece
+idêntico a `origin/main`. O encerramento da rodada 9 permanece intacto:
+Browser.close, alternativa de término forçado, prazo de 45 s e prova conjunta
+de principal terminado e Job vazio, antes da entrega.
+
+O inventário continua necessário para admitir um componente. Depois dele,
+o componente permanece pausado até confirmar `Fetch.enable`, com
+`urlPattern="*"` e estágio `Request`, e `Network.enable`; somente então
+recebe `Runtime.runIfWaitingForDebugger`. Não se emite `Target.closeTarget`
+para componentes. Falha da configuração registra recusa permanente com
+`CONTROLE_COMPONENTE_INDISPONIVEL`, sem fechamento nem retomada. Configuração
+pendente impede a entrega. Componente destruído/desanexado conserva o
+histórico e não recebe comandos posteriores de retomada.
+
+Nenhum pedido do componente é necessário à captura: toda pausa Request
+recebe `Fetch.failRequest`, `BlockedByClient`, inclusive para caminho no host
+liberado. O controle Fetch complementa a regra de resolução; o inventário
+sozinho não prova restrição de rede. Evento Network de componente sem Fetch
+confirmado recusa como alvo sem contenção, assim como nos demais secundários.
+
+O histórico cumulativo usa a chave `(sessionId, networkId)` e conserva o
+comando decidido, `Fetch.continueRequest` ou `Fetch.failRequest`. Não é
+apagado pela troca entre robots e documento, fechamento ou destruição do
+alvo. A correlação por ordem quando falta networkId não sobrescreve decisão
+anterior. Qualquer `Network.responseReceived*` (inclusive ExtraInfo e Early
+Hints), `dataReceived`, `loadingFinished` ou pausa Fetch Response de pedido
+vetado registra e levanta `RESPOSTA_DE_PEDIDO_VETADO`. O exame precede os
+filtros de alvo vivo e de captura elegível herdados do observador passivo.
+
+Esses eventos sem decisão anterior continuam recusando com
+`RESPOSTA_ANTES_DA_DECISAO`, agora também para Early Hints no documento,
+subrecursos e componentes. Decisão posterior não convalida resposta anterior.
+Resposta autorizada sem curso de captura elegível registra
+`EVENTO_NAVEGADOR_SEM_CAPTURA_ELEGIVEL`; curso já recusado conserva seu motivo
+específico (TLS, origem, cabeçalhos etc.). Eventos requestWillBeSent,
+requestWillBeSentExtraInfo e loadingFailed são contabilizados também sem
+captura elegível, em qualquer alvo: pedido observado sem decisão impede a
+entrega com `PEDIDO_NAVEGADOR_SEM_DECISAO`. LoadingFailed de pedido vetado é
+compatível com o veto e não equivale a uma resposta recebida.
+
+Regressões sintéticas reproduzem as três contraprovas do parecer4, cada
+evento de resposta isoladamente, alvo principal e workers/componentes,
+eventos após destruição, configuração pendente/malsucedida, dois componentes
+simultâneos e preservação de veto na correlação sem networkId. Controles
+positivos admitem documento normal e componente admitido configurado sem
+pedidos. O teste antigo de diagnóstico passa a usar ExtraInfo de pedido:
+ExtraInfo de resposta de subrecurso vetado agora deve recusar, e possui
+regressão própria. As expectativas da r8 foram atualizadas para exigir Fetch
+antes de retomar componentes, preservando o veto a extensões externas.
+
+Comandos, logs e resultados finais constam de
+`C:\dev\tmp\codex-0098\relatorio10.md`. O script
+`C:\dev\tmp\codex-0098\repetir10.cmd` prepara seis execuções reais sequenciais,
+com diagnóstico, logs `r10rep1..6.log` e agregado `r10rep-fim.txt`.
+Replays sintéticos não provam emissão nem contenção integral no Brave real.
+Esta correção não constitui aprovação do marco e depende de nova auditoria.
+
+Validação após o último patch: 431 testes focados aprovados (incluem as 84
+regressões r10); recorte offline completo com 2375 aprovados, 15 skips e 57
+desmarcações; repositório/garantias com 7 aprovados; Ruff direto e pela
+catraca, comparação de escopo por AST e `git diff --check`, exit 0.
+Brave real r10: **NOT RUN**; as seis repetições foram apenas preparadas.
+O replay em memória do adaptador anterior falha em 83 dos 84 casos novos,
+mantendo o controle de documento normal aprovado. Não houve escrita no Git.
+
+## Histórico da rodada 8
 
 Implementação da instrução expressa do supervisor de 30/11/2026, após
 `parecer3.md`. Esta nota substitui os critérios de fechamento e de ordem

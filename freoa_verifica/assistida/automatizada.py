@@ -553,11 +553,14 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.componentes_admitidos = set()
         self.componentes_retomados = set()
         self.componentes_encerrados = set()
+        self.componentes_configurando = set()
+        self.componentes_contidos = set()
         self.argumentos_lancamento = []
         self._contencao = None
         self.pedidos_observados = set()
-        self.pedidos_decididos = set()
-        self.pedidos_secundarios_decididos = set()
+        # Histórico cumulativo por sessão e pedido, inclusive alvos destruídos
+        # e a navegação anterior (robots). Veto nunca equivale a autorização.
+        self.pedidos_decididos = {}
         self.network_id_principal = None
         self.pedido_confirmado = False
         self.rid_documento = None
@@ -612,9 +615,22 @@ class AdaptadorNavegador(AdaptadorCDP):
         if any(ident not in self.componentes_admitidos for ident in self.alvos_extensoes.values()):
             self._recusar(self.url_navegacao or "", "RespostaInvalida", "EXTENSAO_NAVEGADOR_NAO_ADMITIDA")
             raise a.RecusaSessao("EXTENSAO_NAVEGADOR_NAO_ADMITIDA")
-        for sid in self.sessoes_componentes.keys() - self.componentes_retomados - self.componentes_encerrados:
-            self.componentes_retomados.add(sid)
-            self._comando_contencao("Runtime.runIfWaitingForDebugger", {}, sid=sid)
+        for sid in (self.sessoes_componentes.keys() - self.componentes_configurando
+                    - self.componentes_retomados - self.componentes_encerrados):
+            self.componentes_configurando.add(sid)
+            def rede(_, sid=sid):
+                if sid not in self.componentes_encerrados:
+                    self.componentes_retomados.add(sid)
+                    self._comando_contencao("Runtime.runIfWaitingForDebugger", {}, sid=sid)
+            def contido(_, sid=sid, rede=rede):
+                self.componentes_contidos.add(sid)
+                if sid not in self.componentes_encerrados:
+                    # A rede também é observada: resposta após veto invalida
+                    # a sessão, mesmo que o componente já tenha encerrado.
+                    self._comando_contencao("Network.enable", {}, sid=sid, retorno=rede)
+            self._comando_contencao("Fetch.enable", {
+                "patterns": [{"urlPattern": "*", "requestStage": "Request"}], "handleAuthRequests": False,
+            }, sid=sid, retorno=contido)
 
     def _anexar(self, p):
         sid, info = p["sessionId"], p["targetInfo"]
@@ -625,7 +641,8 @@ class AdaptadorNavegador(AdaptadorCDP):
             self._reter(1024)
             self.sessoes_componentes[sid] = info["targetId"]
             # O inventário só está disponível após o assentamento. Até lá,
-            # mantém a pausa, sem fechar nem interceptar componentes potenciais.
+            # mantém a pausa, sem fechar componentes potenciais. Só retoma
+            # após inventário e confirmação dos controles de pedidos/rede.
             return
         principal = self.sid_principal or self.sid_navegacao
         if (principal is None and info["type"] == "page"
@@ -752,8 +769,6 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.codificados_fetch = 0
         self.pedido_principal_emitido = False
         self.decisao_pedido = None
-        self.pedidos_observados = set()
-        self.pedidos_decididos = set()
         self.network_id_principal = None
         self.pedido_confirmado = False
         self.rid_documento = None
@@ -761,13 +776,13 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.scripts_desabilitados = False
 
     def _pausar_pedido(self, sid, p):
-        if sid in self.alvos_secundarios:
+        if sid in self.alvos_secundarios or sid in self.sessoes_componentes:
             rid = p.get("networkId")
             if rid is not None:
-                if not self.id_valido(rid) or (sid, rid) in self.pedidos_secundarios_decididos:
+                if not self.id_valido(rid) or (sid, rid) in self.pedidos_decididos:
                     raise a.RecusaSessao("CORRELACAO_PEDIDO_NAVEGADOR_INVALIDA")
                 self._reter(512)
-                self.pedidos_secundarios_decididos.add((sid, rid))
+                self.pedidos_decididos[sid, rid] = "Fetch.failRequest"
             return self._comando_contencao("Fetch.failRequest", {
                 "requestId": p["requestId"], "errorReason": "BlockedByClient"}, sid=sid)
         if sid != self.sid_navegacao or sid not in self.alvos or not self.url_navegacao:
@@ -786,10 +801,9 @@ class AdaptadorNavegador(AdaptadorCDP):
         params = {"requestId": p["requestId"]}
         network_id = p.get("networkId")
         if network_id is not None:
-            if not self.id_valido(network_id) or network_id in self.pedidos_decididos:
+            if not self.id_valido(network_id) or (sid, network_id) in self.pedidos_decididos:
                 raise a.RecusaSessao("CORRELACAO_PEDIDO_NAVEGADOR_INVALIDA")
             self._reter(512)
-            self.pedidos_decididos.add(network_id)
         if principal:
             self.pedido_principal_emitido = True
             self.network_id_principal = network_id
@@ -797,6 +811,8 @@ class AdaptadorNavegador(AdaptadorCDP):
         else:
             metodo = "Fetch.failRequest"
             params["errorReason"] = "BlockedByClient"
+        if network_id is not None:
+            self.pedidos_decididos[sid, network_id] = metodo
         self.decisao_pedido = (metodo, params)
         try:
             self.comando(metodo, params, sid=sid,
@@ -817,10 +833,7 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("RESPOSTA_FETCH_NAVEGADOR_DIVERGENTE")
 
     def _pausar_resposta(self, sid, p):
-        if p.get("networkId") not in self.pedidos_decididos:
-            self.resposta_sem_decisao = True
-            self._recusar(self.url_navegacao or "", "RespostaInvalida", "RESPOSTA_ANTES_DA_DECISAO")
-            raise a.RecusaSessao("RESPOSTA_ANTES_DA_DECISAO")
+        self._conferir_decisao_resposta(sid, p.get("networkId"))
         rid = p.get("networkId")
         curso = self.pedidos.get((sid, rid))
         if (
@@ -882,12 +895,40 @@ class AdaptadorNavegador(AdaptadorCDP):
         f.reserva = 0
         super()._observar(curso, "loadingFinished", f.fim)
 
+    def _conferir_decisao_resposta(self, sid, rid):
+        decisao = self.pedidos_decididos.get((sid, rid))
+        if decisao == "Fetch.continueRequest":
+            curso = self.pedidos.get((sid, rid))
+            if curso is None:
+                motivo = "EVENTO_NAVEGADOR_SEM_CAPTURA_ELEGIVEL"
+                self._recusar(self.url_navegacao or "", "RespostaInvalida", motivo)
+                raise a.RecusaSessao(motivo)
+            # Um curso já recusado conserva seu motivo específico na sessão;
+            # não substitui erro de TLS/headers por erro de elegibilidade.
+            return
+        motivo = "RESPOSTA_DE_PEDIDO_VETADO" if decisao == "Fetch.failRequest" else "RESPOSTA_ANTES_DA_DECISAO"
+        self.resposta_sem_decisao = True
+        self._recusar(self.url_navegacao or "", "RespostaInvalida", motivo)
+        raise a.RecusaSessao(motivo)
+
     def _processar(self, obj):
         metodo, p = obj.get("method"), obj.get("params", {})
         sid = obj.get("sessionId")
+        # Antes de consultar alvos vivos ou a elegibilidade herdada: nem
+        # destruição nem ausência de candidata apagam uma resposta proibida.
+        if (isinstance(metodo, str) and metodo.startswith("Network.responseReceived")
+                or metodo in {"Network.dataReceived", "Network.loadingFinished"}
+                or metodo == "Fetch.requestPaused" and ("responseStatusCode" in p or "responseErrorReason" in p)):
+            rid = p.get("networkId") if metodo == "Fetch.requestPaused" else p.get("requestId")
+            # Sessões sem contenção conservam o motivo específico abaixo,
+            # salvo quando já há prova explícita do veto desse pedido.
+            if ((sid, rid) in self.pedidos_decididos or sid in {self.sid_principal, self.sid_navegacao}
+                    or sid in self.componentes_contidos
+                    or self.alvos_secundarios.get(sid) in self.alvos_contidos):
+                self._conferir_decisao_resposta(sid, rid)
         if (isinstance(metodo, str) and metodo.startswith("Network.") and sid is not None
                 and sid not in {self.sid_principal, self.sid_navegacao}
-                and sid not in self.sessoes_componentes
+                and sid not in self.componentes_contidos
                 and self.alvos_secundarios.get(sid) not in self.alvos_contidos):
             alvo = self.alvos_secundarios.get(sid)
             if alvo is not None and alvo not in self.alvos_rede_sem_contencao:
@@ -895,18 +936,19 @@ class AdaptadorNavegador(AdaptadorCDP):
                 self.alvos_rede_sem_contencao.add(alvo)
             self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_SECUNDARIO_SEM_CONTENCAO")
             raise a.RecusaSessao("ALVO_SECUNDARIO_SEM_CONTENCAO")
-        if (metodo in {
-                "Network.responseReceivedExtraInfo", "Network.responseReceived", "Network.dataReceived",
-                "Network.loadingFinished"} and (
-                    sid == self.sid_navegacao and self.url_navegacao
-                    and p.get("requestId") not in self.pedidos_decididos
-                    or sid in self.alvos_secundarios
-                    and (sid, p.get("requestId")) not in self.pedidos_secundarios_decididos)):
-            self.resposta_sem_decisao = True
-            self._recusar(self.url_navegacao, "RespostaInvalida", "RESPOSTA_ANTES_DA_DECISAO")
-            raise a.RecusaSessao("RESPOSTA_ANTES_DA_DECISAO")
+        if metodo in {"Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo", "Network.loadingFailed"}:
+            rid = p.get("requestId")
+            if not self.id_valido(sid) or not self.id_valido(rid):
+                raise ValueError
+            if (sid, rid) not in self.pedidos_observados:
+                self._reter(512)
+                self.pedidos_observados.add((sid, rid))
         if "error" in obj and "id" in obj:
             pendente = self.pendentes.get(obj["id"])
+            if (pendente and pendente[0] in {"Fetch.enable", "Network.enable"}
+                    and pendente[1] in self.sessoes_componentes):
+                self._recusar(self.url_navegacao or "", "RespostaInvalida", "CONTROLE_COMPONENTE_INDISPONIVEL")
+                raise a.RecusaSessao("CONTROLE_COMPONENTE_INDISPONIVEL")
             if pendente and pendente[0] == "Fetch.enable" and pendente[1] in self.alvos_secundarios:
                 sid = pendente[1]
                 # Fetch indisponível nunca leva a runIfWaitingForDebugger.
@@ -933,7 +975,7 @@ class AdaptadorNavegador(AdaptadorCDP):
                                            principal=principal)
         if obj.get("method") == "Fetch.requestPaused":
             super()._processar(obj)  # Ambiente, prazo, canal e gramática dos IDs.
-            if obj.get("sessionId") in self.alvos_secundarios:
+            if sid in self.alvos_secundarios or sid in self.sessoes_componentes:
                 if "responseStatusCode" in p or "responseErrorReason" in p:
                     self._recusar(self.url_navegacao or "", "RespostaInvalida", "RESPOSTA_ANTES_DA_DECISAO")
                     raise a.RecusaSessao("RESPOSTA_ANTES_DA_DECISAO")
@@ -941,7 +983,7 @@ class AdaptadorNavegador(AdaptadorCDP):
             if "responseStatusCode" not in p and "responseErrorReason" not in p:
                 return self._pausar_pedido(obj.get("sessionId"), p)
             return self._pausar_resposta(obj.get("sessionId"), obj.get("params", {}))
-        if self.url_navegacao and obj.get("method") == "Network.requestWillBeSent" and obj.get("params", {}).get("type") == "Document" and obj.get("sessionId") != self.sid_navegacao:
+        if self.url_navegacao and metodo == "Network.requestWillBeSent" and p.get("type") == "Document" and sid != self.sid_navegacao and sid not in self.sessoes_componentes:
             raise a.RecusaSessao("MULTIPLOS_DOCUMENTOS_NAVEGADOR")
         if obj.get("sessionId") == self.sid_navegacao and self.url_navegacao:
             metodo, p = obj.get("method"), obj.get("params", {})
@@ -949,12 +991,6 @@ class AdaptadorNavegador(AdaptadorCDP):
                 raise a.RecusaSessao("PAGINA_INTERMEDIARIA_NAVEGADOR")
             if metodo == "Page.loadEventFired":
                 self.carregada = True
-            if metodo == "Network.requestWillBeSent":
-                rid = p["requestId"]
-                if not self.id_valido(rid):
-                    raise ValueError
-                self._reter(512)
-                self.pedidos_observados.add(rid)
             if metodo == "Network.requestWillBeSent" and p.get("type") == "Document":
                 self.documentos += 1
                 if self.documentos > 1:
@@ -965,7 +1001,7 @@ class AdaptadorNavegador(AdaptadorCDP):
                 if self.pedido_principal_emitido and self.network_id_principal is None:
                     # Sem networkId só a ordem observada prova a decisão.
                     self.network_id_principal = self.rid_documento
-                    self.pedidos_decididos.add(self.rid_documento)
+                    self.pedidos_decididos.setdefault((sid, self.rid_documento), "Fetch.continueRequest")
             if metodo == "Network.responseReceived" and p.get("requestId") == self.rid_documento:
                 if not self.pedido_principal_emitido:
                     self.resposta_sem_decisao = True
@@ -1039,12 +1075,13 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("DOCUMENTO_NAVEGADOR_AUSENTE")
         if self.motivos_recusas:
             raise a.RecusaSessao(self.motivos_recusas[-1][1])
-        if self.alvos_sem_contencao:
+        if (self.alvos_sem_contencao or self.sessoes_componentes.keys()
+                - self.componentes_encerrados - self.componentes_retomados):
             raise a.RecusaSessao("ALVO_NAVEGADOR_SEM_CONTENCAO")
         if (
             not self.pedido_principal_emitido or not self.pedido_confirmado
             or self.network_id_principal != self.rid_documento or self.resposta_sem_decisao
-            or self.pedidos_observados - self.pedidos_decididos
+            or self.pedidos_observados - self.pedidos_decididos.keys()
         ):
             raise a.RecusaSessao("PEDIDO_NAVEGADOR_SEM_DECISAO")
         if len(cursos) != 1 or cursos[0].admitida is None or cursos[0].chave not in self.cabecalhos_conferidos:

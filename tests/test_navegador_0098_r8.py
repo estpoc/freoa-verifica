@@ -120,7 +120,7 @@ def test_r8_componente_so_admitido_pelo_inventario(tmp_path, interno, location, 
 
 @pytest.mark.parametrize("admitido", [False, True])
 @pytest.mark.parametrize("tipo", ["service_worker", "page"])
-def test_r8_extensao_admitida_sem_fetch_ou_fechamento(admitido, tipo):
+def test_r8_extensao_exige_inventario_e_fetch_sem_fechamento(admitido, tipo):
     ad = adapter()
     try:
         ident = "a" * 32
@@ -133,9 +133,16 @@ def test_r8_extensao_admitida_sem_fetch_ou_fechamento(admitido, tipo):
         request(ad)
         entregar(ad)
         if admitido:
+            ad._conferir_componentes()
+            for metodo in ("Fetch.enable", "Network.enable", "Runtime.runIfWaitingForDebugger"):
+                cmd = ad.canal.comandos[-1]
+                assert cmd["method"] == metodo
+                ad.processar({"id": cmd["id"], "result": {}})
             ad.processar({"sessionId": "ext-sid", "method": "Network.requestWillBeSent", "params": {
                 "requestId": "comp", "request": {"url": "https://example.org/", "method": "GET"}}})
-            assert ad.resultado().body
+            with pytest.raises(a.RecusaSessao, match="PEDIDO_NAVEGADOR_SEM_DECISAO"):
+                ad.resultado()
+            assert not any(c["method"] == "Target.closeTarget" for c in ad.canal.comandos)
         else:
             with pytest.raises(a.RecusaSessao, match="EXTENSAO_NAVEGADOR_NAO_ADMITIDA"):
                 ad.resultado()
@@ -161,9 +168,11 @@ def test_r8_componente_antes_da_primeira_page_nao_toma_seu_lugar(tmp_path):
         assert ad.sid_principal == "cdp"
         ad.componentes_admitidos = n.componentes_admitidos(perfil, exe)
         ad._conferir_componentes()
-        assert ad.canal.comandos[-1]["method"] == "Runtime.runIfWaitingForDebugger"
-        assert ad.canal.comandos[-1]["sessionId"] == "ext-sid"
-        assert not any(c["method"] in {"Fetch.enable", "Target.closeTarget"} for c in ad.canal.comandos)
+        for metodo in ("Fetch.enable", "Network.enable", "Runtime.runIfWaitingForDebugger"):
+            cmd = ad.canal.comandos[-1]
+            assert cmd["method"] == metodo and cmd["sessionId"] == "ext-sid"
+            ad.processar({"id": cmd["id"], "result": {}})
+        assert not any(c["method"] == "Target.closeTarget" for c in ad.canal.comandos)
     finally:
         ad.descartar()
 
