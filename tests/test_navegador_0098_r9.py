@@ -160,7 +160,8 @@ def test_pipe_de_fechamento_nao_bloqueia_kill(job, monkeypatch):
     def nao_bloquear(fd, blocking):
         assert fd == 456 and blocking is False
         job.acoes.append(("pipe_nao_bloqueante", job.agora[0]))
-    monkeypatch.setattr(n.os, "set_blocking", nao_bloquear)
+    monkeypatch.setattr(n.os, "set_blocking", nao_bloquear, raising=False)
+
     def comando(metodo):
         assert metodo == "Browser.close" and job.acoes[-1][0] == "pipe_nao_bloqueante"
         raise BlockingIOError("SEGREDO")
@@ -178,3 +179,28 @@ def test_flags_de_rede_so_no_ativo(tmp_path):
     passivo = a.argumentos(tmp_path / "brave.exe", tmp_path, "about:blank")
     assert extras <= set(ativo) and not extras.intersection(passivo)
     assert len(ativo) == len(set(ativo))
+
+
+@pytest.mark.skipif(n.os.name != "nt", reason="pipe anônimo do Windows")
+def test_pipe_nao_bloqueante_sem_os_set_blocking(monkeypatch):
+    """R14: no Windows com Python 3.11 não há os.set_blocking; o caminho
+    alternativo põe o pipe real em PIPE_NOWAIT e a escrita cheia não trava."""
+    import ctypes
+    import msvcrt
+    import os
+    from ctypes import wintypes
+
+    monkeypatch.delattr(n.os, "set_blocking", raising=False)
+    leitura, escrita = os.pipe()
+    try:
+        n._nao_bloquear(escrita)
+        estado = wintypes.DWORD(0)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetNamedPipeHandleStateW.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+                                                    *([wintypes.LPVOID] * 5))
+        assert kernel.GetNamedPipeHandleStateW(msvcrt.get_osfhandle(escrita), ctypes.byref(estado),
+                                               None, None, None, None, 0)
+        assert estado.value & 1  # PIPE_NOWAIT
+    finally:
+        os.close(leitura)
+        os.close(escrita)

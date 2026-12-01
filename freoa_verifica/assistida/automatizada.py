@@ -167,6 +167,24 @@ def _tipos_processos_job(kernel, job):
     return tipos
 
 
+def _nao_bloquear(fd):
+    """Pipe de escrita sem bloqueio. No Windows, os.set_blocking só existe a
+    partir do Python 3.12; no 3.11 usa a mesma chamada do sistema (PIPE_NOWAIT)."""
+    if hasattr(os, "set_blocking"):
+        os.set_blocking(fd, False)
+        return
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.SetNamedPipeHandleState.argtypes = (
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID, wintypes.LPVOID)
+    kernel.SetNamedPipeHandleState.restype = wintypes.BOOL
+    modo = wintypes.DWORD(1)  # PIPE_NOWAIT
+    if not kernel.SetNamedPipeHandleState(msvcrt.get_osfhandle(fd), ctypes.byref(modo), None, None):
+        raise OSError(ctypes.get_last_error(), "SetNamedPipeHandleState")
+
+
 class EncerramentoAtivo:
     """Prova de saída do Job mantido aberto; só o headless usa este caminho."""
 
@@ -184,7 +202,7 @@ class EncerramentoAtivo:
     def pedir_fechamento(self, adaptador, escrita):
         # O leitor CDP pode estar perdido ou o pipe cheio. Só nesta última
         # escrita, sem novas navegações, a tentativa não pode bloquear o kill.
-        os.set_blocking(escrita.fileno(), False)
+        _nao_bloquear(escrita.fileno())
         adaptador.comando("Browser.close")
 
     def fechar(self):

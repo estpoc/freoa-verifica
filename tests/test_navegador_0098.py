@@ -1506,7 +1506,7 @@ def test_ciclo_ativo_so_devolve_bytes_depois_de_saida_comprovada(tmp_path, monke
     proc = SimpleNamespace(_fv_job=123, poll=lambda: 0)
     escrita = io.BytesIO()
     escrita.fileno = lambda: 456
-    monkeypatch.setattr(n.os, "set_blocking", lambda fd, blocking: None)
+    monkeypatch.setattr(n.os, "set_blocking", lambda fd, blocking: None, raising=False)
     monkeypatch.setattr(a, "lancar_pipe", lambda *_, **__: (proc, io.BytesIO(), escrita))
     monkeypatch.setattr(n, "CanalPipe", lambda *_: SimpleNamespace(iniciar=lambda: None, fechar=lambda: acoes.append("canal")))
     def navegar(_):
