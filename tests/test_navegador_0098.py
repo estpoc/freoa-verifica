@@ -302,6 +302,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente, pr
         return {"a" * 32}
     monkeypatch.setattr(n, "componentes_admitidos", componentes)
     cursor = [0]
+    tardia = []
     def passo():
         instante[0] += 0.1
         if cursor[0] >= len(ad.canal.comandos):
@@ -316,7 +317,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente, pr
             resultado = {"targetInfos": [{"targetId": "componente", "type": "service_worker",
                                          "url": "chrome-extension://" + "a" * 32 + "/background.js"}]
                          if preexistente else []}
-            if principal_sem_pausa:
+            if principal_sem_pausa or tardia:
                 resultado["targetInfos"].append({"targetId": "aba", "type": "page", "url": "about:blank"})
         if metodo == "Browser.getVersion":
             resultado = {"product": "HeadlessChrome/158.0.0.0", "userAgent": NATIVO}
@@ -328,6 +329,13 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente, pr
             ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": {
                 "targetId": "aba", "type": "page", "url": "about:blank"}}})
         ad.processar({"id": cmd["id"], "result": resultado})
+        if metodo == "Target.getTargets" and ad.autoattach_aguardando_pagina is not None:
+            # R14: aba inicial criada depois do primeiro snapshot. O adaptador
+            # não envia o autoattach; refaz o snapshot após targetCreated.
+            assert not ad.autoattach_enviado
+            tardia.append(True)
+            ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": {
+                "targetId": "aba", "type": "page", "url": "about:blank"}}})
         if metodo == "Target.setAutoAttach":
             if preexistente:
                 ad.processar({"method": "Target.attachedToTarget", "params": {
@@ -337,7 +345,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente, pr
             info = {"targetId": "aba", "type": "page", "url": "about:blank"}
             ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": info}})
             ad.processar({"method": "Target.attachedToTarget", "params": {
-                "targetInfo": info, "sessionId": "cdp", "waitingForDebugger": not principal_sem_pausa}})
+                "targetInfo": info, "sessionId": "cdp", "waitingForDebugger": False}})
         if metodo == "Page.navigate":
             assert not ad.alvos_sem_contencao
             if preexistente:

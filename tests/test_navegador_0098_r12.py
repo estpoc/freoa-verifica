@@ -161,10 +161,18 @@ def test_snapshot_antes_autoattach_e_diagnostico_sanitizado(tmp_path):
         assert cmd["method"] == "Target.getTargets" and not ad.autoattach_enviado
         info = info_alvo("service_worker")
         info["url"] += "?segredo=NAO_PUBLICAR#NAO_PUBLICAR"
+        # R14: o autoattach só segue com a aba inicial presente no snapshot.
         ad.processar({"id": cmd["id"], "result": {"targetInfos": [info]}})
+        assert not ad.autoattach_enviado and ad.canal.comandos[-1]["method"] == "Target.getTargets"
+        aba = {"targetId": "abainicial", "type": "page", "url": "about:blank", "attached": False}
+        ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": aba}})
+        cmd = ad.canal.comandos[-1]
+        assert cmd["method"] == "Target.getTargets" and not ad.autoattach_enviado
+        ad.processar({"id": cmd["id"], "result": {"targetInfos": [info, aba]}})
         assert ad.autoattach_enviado and ad.canal.comandos[-1]["method"] == "Target.setAutoAttach"
         anexacao(ad, info)
         linhas = [json.loads(l) for l in ad.diagnostico.path.read_text().splitlines()]
+        linhas = [l for l in linhas if l["tipo"] == "service_worker"][-2:]
         assert [l["evento"] for l in linhas] == ["Target.getTargets", "Target.attachedToTarget"]
         for linha in linhas:
             assert linha["tipo"] == "service_worker" and linha["esquema"] == "chrome-extension"

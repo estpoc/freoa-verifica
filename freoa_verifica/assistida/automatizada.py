@@ -600,6 +600,7 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.alvos_observados = set()
         self.alvos_antes_autoattach = set()
         self.autoattach_enviado = False
+        self.autoattach_aguardando_pagina = None
         self.navegacao_enviada_em = None
         self.sessoes_sem_pausa = {}
         self.pagina_inicial_snapshot = None
@@ -635,6 +636,13 @@ class AdaptadorNavegador(AdaptadorCDP):
                 self._observar_alvo(info, "Target.getTargets")
             if not self.autoattach_enviado and self.navegacao_enviada_em is None:
                 paginas = [info for info in infos if info["type"] == "page"]
+                if not paginas:
+                    # R14: sem a aba inicial no snapshot, enviar o autoattach
+                    # abriria corrida com a criação dela (anexação sem pausa e
+                    # sem prova de preexistência). Aguarda Target.targetCreated
+                    # da página e refaz o snapshot; o prazo de navegar limita.
+                    self.autoattach_aguardando_pagina = retorno
+                    return
                 if len(paginas) > 1:
                     self._recusar(self.url_navegacao or "", "RespostaInvalida", "MULTIPLOS_ALVOS_NAVEGADOR")
                     raise a.RecusaSessao("MULTIPLOS_ALVOS_NAVEGADOR")
@@ -1082,7 +1090,10 @@ class AdaptadorNavegador(AdaptadorCDP):
         metodo, p = obj.get("method"), obj.get("params", {})
         sid = obj.get("sessionId")
         if self.principal_sem_pausa is not None and not self.principal_inicial_contido:
+            # Network.policyUpdated sem parâmetros é a notificação que o próprio
+            # Network.enable provoca: não identifica pedido nem resposta de rede.
             if (isinstance(metodo, str) and metodo.startswith(("Network.", "Fetch."))
+                    and not (metodo == "Network.policyUpdated" and p == {})
                     and sid == self.principal_sem_pausa and not self._principal_sem_pausa_contido()):
                 self.alvos_rede_sem_contencao.add(self.pagina_inicial_snapshot)
                 self._recusar_sem_pausa()
@@ -1197,6 +1208,9 @@ class AdaptadorNavegador(AdaptadorCDP):
         if metodo == "Target.targetCreated":
             self._observar_alvo(p["targetInfo"], metodo)
             self._contar_alvo(p["targetInfo"])
+            if self.autoattach_aguardando_pagina is not None and p["targetInfo"]["type"] == "page":
+                retorno, self.autoattach_aguardando_pagina = self.autoattach_aguardando_pagina, None
+                self._listar_alvos(retorno)
         elif metodo == "Target.targetInfoChanged":
             info = p["targetInfo"]
             if info["targetId"] in self.sessoes_sem_pausa.values() and not self._candidato_sem_pausa(info):

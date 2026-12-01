@@ -229,3 +229,40 @@ def test_falha_de_comando_da_principal_sem_pausa_nao_convalida(metodo):
         assert not any(c["method"] == "Page.navigate" for c in ad.canal.comandos)
     finally:
         ad.descartar()
+
+
+def _ate_network_enable(ad):
+    snapshot(ad)
+    anexar(ad)
+    cmd = ad.canal.comandos[-1]
+    assert cmd["method"] == "Fetch.enable"
+    ad.processar({"id": cmd["id"], "result": {}})  # dispara a sequência herdada (Network.enable)
+    assert any(c["method"] == "Network.enable" and c.get("sessionId") == "cdp" for c in ad.canal.comandos)
+
+
+def test_policy_updated_do_network_enable_nao_e_trafego():
+    """R14: o Brave real emite Network.policyUpdated, sem parâmetros, em resposta
+    ao próprio Network.enable. É notificação de protocolo, não pedido de rede."""
+    ad = novo()
+    try:
+        _ate_network_enable(ad)
+        ad.processar({"method": "Network.policyUpdated", "sessionId": "cdp", "params": {}})
+        configurar(ad)
+        confirmar(ad, "cdp")
+        enviar(ad)
+        request(ad)
+        entregar(ad)
+        assert ad.resultado().body == BODY
+    finally:
+        ad.descartar()
+
+
+def test_policy_updated_com_carga_continua_recusado():
+    ad = novo()
+    try:
+        _ate_network_enable(ad)
+        with pytest.raises(a.RecusaSessao, match="ALVO_SEM_PAUSA"):
+            ad.processar({"method": "Network.policyUpdated", "sessionId": "cdp",
+                          "params": {"requestId": "x"}})
+    finally:
+        ad.descartar()
