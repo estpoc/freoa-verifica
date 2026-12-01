@@ -288,7 +288,8 @@ def test_persistencia_migracao018(tmp_path):
 
 
 @pytest.mark.parametrize("preexistente", [False, True])
-def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente):
+@pytest.mark.parametrize("principal_sem_pausa", [False, True])
+def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente, principal_sem_pausa):
     """Respostas de comandos simuladas, com toda a admissão de bytes real."""
     instante = [time.monotonic() - 10]
     p = n.perfil_para("https://www.planalto.gov.br/robots.txt")
@@ -315,12 +316,17 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente):
             resultado = {"targetInfos": [{"targetId": "componente", "type": "service_worker",
                                          "url": "chrome-extension://" + "a" * 32 + "/background.js"}]
                          if preexistente else []}
+            if principal_sem_pausa:
+                resultado["targetInfos"].append({"targetId": "aba", "type": "page", "url": "about:blank"})
         if metodo == "Browser.getVersion":
             resultado = {"product": "HeadlessChrome/158.0.0.0", "userAgent": NATIVO}
         if metodo == "Page.getFrameTree":
             resultado = {"frameTree": {"frame": {"id": "raiz", "url": "about:blank"}}}
         if metodo == "Page.navigate":
             resultado = {"frameId": "raiz"}
+        if metodo == "Target.setDiscoverTargets" and principal_sem_pausa:
+            ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": {
+                "targetId": "aba", "type": "page", "url": "about:blank"}}})
         ad.processar({"id": cmd["id"], "result": resultado})
         if metodo == "Target.setAutoAttach":
             if preexistente:
@@ -331,7 +337,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente):
             info = {"targetId": "aba", "type": "page", "url": "about:blank"}
             ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": info}})
             ad.processar({"method": "Target.attachedToTarget", "params": {
-                "targetInfo": info, "sessionId": "cdp", "waitingForDebugger": True}})
+                "targetInfo": info, "sessionId": "cdp", "waitingForDebugger": not principal_sem_pausa}})
         if metodo == "Page.navigate":
             assert not ad.alvos_sem_contencao
             if preexistente:

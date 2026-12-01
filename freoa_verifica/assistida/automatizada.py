@@ -602,6 +602,10 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.autoattach_enviado = False
         self.navegacao_enviada_em = None
         self.sessoes_sem_pausa = {}
+        self.pagina_inicial_snapshot = None
+        self.principal_sem_pausa = None
+        self.controles_principal_confirmados = set()
+        self.principal_inicial_contido = False
 
     def _observar_alvo(self, info, evento, *, pausa=None):
         tid = info["targetId"]
@@ -629,6 +633,15 @@ class AdaptadorNavegador(AdaptadorCDP):
                 raise ValueError
             for info in infos:
                 self._observar_alvo(info, "Target.getTargets")
+            if not self.autoattach_enviado and self.navegacao_enviada_em is None:
+                paginas = [info for info in infos if info["type"] == "page"]
+                if len(paginas) > 1:
+                    self._recusar(self.url_navegacao or "", "RespostaInvalida", "MULTIPLOS_ALVOS_NAVEGADOR")
+                    raise a.RecusaSessao("MULTIPLOS_ALVOS_NAVEGADOR")
+                if len(paginas) == 1 and paginas[0]["url"] == "about:blank":
+                    self.pagina_inicial_snapshot = paginas[0]["targetId"]
+                    self.alvo_page_inicial = self.pagina_inicial_snapshot
+            for info in infos:
                 self._contar_alvo(info)
             retorno()
         self._comando_contencao("Target.getTargets", {}, retorno=listados)
@@ -645,9 +658,20 @@ class AdaptadorNavegador(AdaptadorCDP):
         self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_SEM_PAUSA")
         raise a.RecusaSessao("ALVO_SEM_PAUSA")
 
+    def _principal_sem_pausa_contido(self):
+        if self.principal_sem_pausa is None or self.principal_inicial_contido:
+            return True
+        # A principal já corria em about:blank. Fetch inicial não basta:
+        # a sequência herdada e a configuração ativa inteira exigem ACK.
+        obrigatorios = {"Fetch.enable", "Network.enable", "Page.enable", "Page.getFrameTree",
+                        "Runtime.runIfWaitingForDebugger", "Network.setUserAgentOverride",
+                        "Network.setExtraHTTPHeaders", "Emulation.setScriptExecutionDisabled"}
+        return (not self.motivos_recusas and obrigatorios <= self.controles_principal_confirmados
+                and not any(sid == self.principal_sem_pausa for _, sid, _ in self.pendentes.values()))
+
     def _barreira_alvos(self):
         self._conferir_componentes()
-        return not (self.alvos_sem_contencao or self.alvos_observados - self.alvos_contidos
+        return self._principal_sem_pausa_contido() and not (self.alvos_sem_contencao or self.alvos_observados - self.alvos_contidos
                     or self.sessoes_componentes.keys()
                     - self.componentes_retomados - self.componentes_encerrados)
 
@@ -740,14 +764,22 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("SESSAO_CDP_REPETIDA")
         self._contar_alvo(info)
         self._observar_alvo(info, "Target.attachedToTarget", pausa=p.get("waitingForDebugger"))
+        principal = self.sid_principal or self.sid_navegacao
+        inicial = (principal is None and info["type"] == "page"
+                   and self.alvo_page_inicial in (None, info["targetId"]))
         if p.get("waitingForDebugger") is not True:
             # A própria anexação anterior ao envio prova preexistência; URL
             # preparada por abrir_navegacao não é prova de envio de Page.navigate.
             if (self.navegacao_enviada_em is not None or self.pedido_principal_emitido
-                    or not self._candidato_sem_pausa(info)):
+                    or not (inicial and info["url"] == "about:blank"
+                            and info["targetId"] == self.pagina_inicial_snapshot
+                            or self._candidato_sem_pausa(info))):
                 self._recusar_sem_pausa()
-            self._reter(256)
-            self.sessoes_sem_pausa[sid] = info["targetId"]
+            if inicial and info["targetId"] == self.pagina_inicial_snapshot:
+                self.principal_sem_pausa = sid
+            else:
+                self._reter(256)
+                self.sessoes_sem_pausa[sid] = info["targetId"]
         if (info.get("url", "").startswith("chrome-extension://")
                 or sid in self.sessoes_sem_pausa and info["type"] in {"browser", "other"} and info["url"] == ""):
             self._reter(1024)
@@ -756,9 +788,7 @@ class AdaptadorNavegador(AdaptadorCDP):
             # mantém a pausa, sem fechar componentes potenciais. Só retoma
             # após inventário e confirmação dos controles de pedidos/rede.
             return
-        principal = self.sid_principal or self.sid_navegacao
-        if (principal is None and info["type"] == "page"
-                and self.alvo_page_inicial in (None, info["targetId"])):
+        if inicial:
             self.sid_principal = sid
             anexar = super()._anexar
             def principal_contido(_):
@@ -889,6 +919,8 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.pendentes[self.numero] = (metodo, sid, retorno)
         if metodo == "Page.navigate":
             # Marco conservador imediatamente antes da escrita, não no ACK.
+            if self.principal_sem_pausa == sid:
+                self.principal_inicial_contido = True
             self.navegacao_enviada_em = self.relogio()
         self.canal.enviar({"id": self.numero, "method": metodo, "params": params, "sessionId": sid})
 
@@ -1049,6 +1081,16 @@ class AdaptadorNavegador(AdaptadorCDP):
     def _processar(self, obj):
         metodo, p = obj.get("method"), obj.get("params", {})
         sid = obj.get("sessionId")
+        if self.principal_sem_pausa is not None and not self.principal_inicial_contido:
+            if (isinstance(metodo, str) and metodo.startswith(("Network.", "Fetch."))
+                    and sid == self.principal_sem_pausa and not self._principal_sem_pausa_contido()):
+                self.alvos_rede_sem_contencao.add(self.pagina_inicial_snapshot)
+                self._recusar_sem_pausa()
+            pendente = self.pendentes.get(obj.get("id"))
+            if pendente and pendente[1] == self.principal_sem_pausa:
+                if "error" in obj or self.motivos_recusas:
+                    self._recusar_sem_pausa()
+                self.controles_principal_confirmados.add(pendente[0])
         if (isinstance(metodo, str) and metodo.startswith("Network.")
                 and sid in self.sessoes_sem_pausa and sid not in self.componentes_contidos):
             alvo = self.sessoes_sem_pausa[sid]
@@ -1226,6 +1268,8 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("DOCUMENTO_NAVEGADOR_AUSENTE")
         if self.motivos_recusas:
             raise a.RecusaSessao(self.motivos_recusas[-1][1])
+        if not self._principal_sem_pausa_contido():
+            self._recusar_sem_pausa()
         if self.sessoes_sem_pausa.keys() - self.componentes_contidos:
             self._recusar_sem_pausa()
         if (self.alvos_sem_contencao or self.criados.keys() - self.alvos_contidos
@@ -1277,6 +1321,8 @@ class AdaptadorNavegador(AdaptadorCDP):
     def aguardar(self, condicao, prazo):
         while not condicao():
             if self.relogio() >= prazo:
+                if not self._principal_sem_pausa_contido():
+                    self._recusar_sem_pausa()
                 if self.sessoes_sem_pausa.keys() - self.componentes_contidos:
                     self._recusar_sem_pausa()
                 raise a.RecusaSessao("PRAZO_NAVEGADOR_INCOMPLETO")
