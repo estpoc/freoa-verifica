@@ -287,7 +287,8 @@ def test_persistencia_migracao018(tmp_path):
         ad.descartar()
 
 
-def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
+@pytest.mark.parametrize("preexistente", [False, True])
+def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch, preexistente):
     """Respostas de comandos simuladas, com toda a admissão de bytes real."""
     instante = [time.monotonic() - 10]
     p = n.perfil_para("https://www.planalto.gov.br/robots.txt")
@@ -310,6 +311,10 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
             return
         metodo = cmd["method"]
         resultado = {}
+        if metodo == "Target.getTargets":
+            resultado = {"targetInfos": [{"targetId": "componente", "type": "service_worker",
+                                         "url": "chrome-extension://" + "a" * 32 + "/background.js"}]
+                         if preexistente else []}
         if metodo == "Browser.getVersion":
             resultado = {"product": "HeadlessChrome/158.0.0.0", "userAgent": NATIVO}
         if metodo == "Page.getFrameTree":
@@ -318,11 +323,21 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
             resultado = {"frameId": "raiz"}
         ad.processar({"id": cmd["id"], "result": resultado})
         if metodo == "Target.setAutoAttach":
+            if preexistente:
+                ad.processar({"method": "Target.attachedToTarget", "params": {
+                    "targetInfo": {"targetId": "componente", "type": "service_worker",
+                                   "url": "chrome-extension://" + "a" * 32 + "/background.js"},
+                    "sessionId": "componente", "waitingForDebugger": False}})
             info = {"targetId": "aba", "type": "page", "url": "about:blank"}
             ad.processar({"method": "Target.targetCreated", "params": {"targetInfo": info}})
             ad.processar({"method": "Target.attachedToTarget", "params": {
                 "targetInfo": info, "sessionId": "cdp", "waitingForDebugger": True}})
         if metodo == "Page.navigate":
+            assert not ad.alvos_sem_contencao
+            if preexistente:
+                assert "componente" in ad.componentes_contidos
+                assert not any(c["method"] == "Runtime.runIfWaitingForDebugger"
+                               and c.get("sessionId") == "componente" for c in ad.canal.comandos)
             url = cmd["params"]["url"]
             rid = "robots" if url.endswith("robots.txt") else "pedido"
             assert pausa_pedido(ad, networkId=rid)["method"] == "Fetch.continueRequest"
@@ -347,7 +362,7 @@ def test_ciclo_cdp_prontidao_robots404_e_documento(monkeypatch):
         assert documento.navegador_automatizado["navegador"] == "HeadlessChrome/158.0.0.0"
         enviados = [c for c in ad.canal.comandos if c["method"] == "Network.setUserAgentOverride"]
         assert all(c["params"] == {"userAgent": NATIVO + " " + USER_AGENT_IDENTIFICADO} for c in enviados)
-        fetches = [c for c in ad.canal.comandos if c["method"] == "Fetch.enable"]
+        fetches = [c for c in ad.canal.comandos if c["method"] == "Fetch.enable" and c.get("sessionId") == "cdp"]
         assert [c["params"] for c in fetches] == [
             {"patterns": [{"urlPattern": "*", "requestStage": "Request"}], "handleAuthRequests": False},
         ] + [

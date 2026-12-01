@@ -272,7 +272,7 @@ class EncerramentoAtivo:
 
 
 class DiagnosticoCDP:
-    """JSONL opt-in: sem URLs, valores, corpos, cookies ou IDs livres."""
+    """JSONL opt-in: origens projetadas, sem caminhos, segredos ou IDs CDP livres."""
 
     NOMES = frozenset({
         "accept", "accept-language", "accept-ranges", "authorization", "cache-control", "connection",
@@ -309,6 +309,36 @@ class DiagnosticoCDP:
             if self.sessao:
                 self.sessao.liberar(reserva)
         self.pendentes.clear()
+
+    def alvo(self, evento, info, *, pausa=None, relativo_s=None, inicio_s=None, antes_navegacao=True,
+             antes_autoattach=None):
+        if self.total >= 10000:
+            return
+        self.total += 1
+        try:
+            url = urlsplit(info.get("url", ""))
+            esquema = url.scheme if url.scheme in {
+                "https", "http", "chrome-extension", "about", "chrome", "devtools", "file", "data", "blob",
+            } else "outro" if url.scheme else "vazio"
+            extensao = url.netloc if (esquema == "chrome-extension"
+                                     and re.fullmatch(r"[a-p]{32}", url.netloc)) else None
+        except ValueError:
+            esquema, extensao = "invalido", None
+        tipo = info.get("type")
+        linha = {
+            "evento": evento, "sequencia": self.total,
+            "targetId": self.identificador(info.get("targetId")),
+            "tipo": tipo if tipo in {"page", "worker", "shared_worker", "service_worker", "iframe",
+                                     "browser", "other", "webview", "background_page"} else "outro",
+            "esquema": esquema, "extensao_id": extensao,
+            "origem": "chrome-extension://" + extensao if extensao else esquema + ":[omitido]",
+            "pausado": pausa if type(pausa) is bool else None,
+            "antes_navegacao": antes_navegacao, "relativo_navegacao_s": relativo_s,
+            "relativo_inicio_s": inicio_s,
+            "existia_antes_autoattach": antes_autoattach,
+        }
+        with self.path.open("a", encoding="utf-8") as arquivo:
+            arquivo.write(json.dumps(linha, sort_keys=True) + "\n")
 
     @staticmethod
     def identificador(valor):
@@ -567,11 +597,65 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.rid_documento = None
         self.resposta_sem_decisao = False
         self.scripts_desabilitados = False
+        self.alvos_observados = set()
+        self.alvos_antes_autoattach = set()
+        self.autoattach_enviado = False
+        self.navegacao_enviada_em = None
+        self.sessoes_sem_pausa = {}
+
+    def _observar_alvo(self, info, evento, *, pausa=None):
+        tid = info["targetId"]
+        if not self.id_valido(tid) or not isinstance(info["type"], str) or not isinstance(info["url"], str):
+            raise ValueError
+        if tid not in self.alvos_observados:
+            self._reter(256)
+            self.alvos_observados.add(tid)
+            if not self.autoattach_enviado:
+                self.alvos_antes_autoattach.add(tid)
+        if self.diagnostico:
+            self.diagnostico.alvo(
+                evento, info, pausa=pausa,
+                relativo_s=(self.relogio() - self.navegacao_enviada_em
+                            if self.navegacao_enviada_em is not None else None),
+                inicio_s=self.relogio() - self.inicio,
+                antes_navegacao=self.navegacao_enviada_em is None,
+                antes_autoattach=True if tid in self.alvos_antes_autoattach else None,
+            )
+
+    def _listar_alvos(self, retorno):
+        def listados(r):
+            infos = r["targetInfos"]
+            if not isinstance(infos, list):
+                raise ValueError
+            for info in infos:
+                self._observar_alvo(info, "Target.getTargets")
+                self._contar_alvo(info)
+            retorno()
+        self._comando_contencao("Target.getTargets", {}, retorno=listados)
+
+    @staticmethod
+    def _candidato_sem_pausa(info):
+        url = urlsplit(info["url"])
+        # Serviço sem URL de página: lista fechada de tipos do navegador.
+        # Worker vazio, página about:blank e tipo desconhecido não bastam.
+        return ((url.scheme == "chrome-extension" and re.fullmatch(r"[a-p]{32}", url.netloc))
+                or (info["type"] in {"browser", "other"} and info["url"] == ""))
+
+    def _recusar_sem_pausa(self):
+        self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_SEM_PAUSA")
+        raise a.RecusaSessao("ALVO_SEM_PAUSA")
+
+    def _barreira_alvos(self):
+        self._conferir_componentes()
+        return not (self.alvos_sem_contencao or self.alvos_observados - self.alvos_contidos
+                    or self.sessoes_componentes.keys()
+                    - self.componentes_retomados - self.componentes_encerrados)
 
     def _contar_alvo(self, info):
         # Identidade, tipo e attached não provam contenção. A pendência é por
         # alvo, inclusive componente/filho e page inicial, até Fetch confirmado
-        # após anexação pausada. Destruição nunca apaga essa obrigação.
+        # após anexação pausada ou a exceção preexistente da r12.
+        # Destruição nunca apaga essa obrigação.
         if info["targetId"] not in self.alvos_contidos and info["targetId"] not in self.alvos_sem_contencao:
             self._reter(128)
             self.alvos_sem_contencao.add(info["targetId"])
@@ -620,6 +704,9 @@ class AdaptadorNavegador(AdaptadorCDP):
 
     def _conferir_componentes(self):
         if any(ident not in self.componentes_admitidos for ident in self.alvos_extensoes.values()):
+            if any(self.alvos_extensoes.get(tid) not in self.componentes_admitidos
+                   for tid in self.sessoes_sem_pausa.values() if tid in self.alvos_extensoes):
+                self._recusar_sem_pausa()
             self._recusar(self.url_navegacao or "", "RespostaInvalida", "EXTENSAO_NAVEGADOR_NAO_ADMITIDA")
             raise a.RecusaSessao("EXTENSAO_NAVEGADOR_NAO_ADMITIDA")
         for sid in (self.sessoes_componentes.keys() - self.componentes_configurando
@@ -628,8 +715,13 @@ class AdaptadorNavegador(AdaptadorCDP):
             def rede(_, sid=sid):
                 if sid not in self.componentes_encerrados:
                     self.componentes_retomados.add(sid)
-                    self._comando_contencao("Runtime.runIfWaitingForDebugger", {}, sid=sid)
+                    if sid not in self.sessoes_sem_pausa:
+                        self._comando_contencao("Runtime.runIfWaitingForDebugger", {}, sid=sid)
             def contido(_, sid=sid, rede=rede):
+                if (sid in self.sessoes_sem_pausa and
+                        (self.navegacao_enviada_em is not None
+                         or self.sessoes_sem_pausa[sid] in self.alvos_rede_sem_contencao)):
+                    self._recusar_sem_pausa()
                 if sid not in self.componentes_encerrados:
                     self.componentes_contidos.add(sid)
                     alvo = self.sessoes_componentes[sid]
@@ -647,10 +739,17 @@ class AdaptadorNavegador(AdaptadorCDP):
         if sid in self.alvos or sid in self.sessoes_componentes:
             raise a.RecusaSessao("SESSAO_CDP_REPETIDA")
         self._contar_alvo(info)
+        self._observar_alvo(info, "Target.attachedToTarget", pausa=p.get("waitingForDebugger"))
         if p.get("waitingForDebugger") is not True:
-            self._recusar(self.url_navegacao or "", "RespostaInvalida", "ALVO_SEM_PAUSA")
-            raise a.RecusaSessao("ALVO_SEM_PAUSA")
-        if info.get("url", "").startswith("chrome-extension://"):
+            # A própria anexação anterior ao envio prova preexistência; URL
+            # preparada por abrir_navegacao não é prova de envio de Page.navigate.
+            if (self.navegacao_enviada_em is not None or self.pedido_principal_emitido
+                    or not self._candidato_sem_pausa(info)):
+                self._recusar_sem_pausa()
+            self._reter(256)
+            self.sessoes_sem_pausa[sid] = info["targetId"]
+        if (info.get("url", "").startswith("chrome-extension://")
+                or sid in self.sessoes_sem_pausa and info["type"] in {"browser", "other"} and info["url"] == ""):
             self._reter(1024)
             self.sessoes_componentes[sid] = info["targetId"]
             # O inventário só está disponível após o assentamento. Até lá,
@@ -709,6 +808,14 @@ class AdaptadorNavegador(AdaptadorCDP):
                 obj["sessionId"] = sid
             self.canal.enviar(obj)
             return
+        if metodo == "Target.setAutoAttach":
+            if params != {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True} or sid is not None:
+                raise a.RecusaSessao("PARAMETROS_CDP_RECUSADOS")
+            def enviar():
+                self.autoattach_enviado = True
+                super(AdaptadorNavegador, self).comando(metodo, params, sid, retorno)
+            # Snapshot anterior ao envio: não inferir preexistência do ACK.
+            return self._listar_alvos(enviar)
         if metodo == "Runtime.runIfWaitingForDebugger" and sid in self.alvos_secundarios:
             raise a.RecusaSessao("ALVO_NAVEGADOR_RECUSADO")
         if metodo == "Network.streamResourceContent":
@@ -740,6 +847,8 @@ class AdaptadorNavegador(AdaptadorCDP):
             validar_url(params["url"], robots=True)
             if sid != self.sid_navegacao or not self.scripts_desabilitados:
                 raise a.RecusaSessao("SCRIPTS_NAVEGADOR_SEM_PROVA")
+            if not self._barreira_alvos():
+                raise a.RecusaSessao("ALVO_NAVEGADOR_SEM_CONTENCAO")
         elif metodo == "Emulation.setScriptExecutionDisabled":
             if sid != self.sid_navegacao or params != {"value": True}:
                 raise a.RecusaSessao("SCRIPTS_NAVEGADOR_RECUSADOS")
@@ -778,6 +887,9 @@ class AdaptadorNavegador(AdaptadorCDP):
         self._reter(4096)
         self.numero += 1
         self.pendentes[self.numero] = (metodo, sid, retorno)
+        if metodo == "Page.navigate":
+            # Marco conservador imediatamente antes da escrita, não no ACK.
+            self.navegacao_enviada_em = self.relogio()
         self.canal.enviar({"id": self.numero, "method": metodo, "params": params, "sessionId": sid})
 
     def abrir_navegacao(self, url, sid):
@@ -937,6 +1049,13 @@ class AdaptadorNavegador(AdaptadorCDP):
     def _processar(self, obj):
         metodo, p = obj.get("method"), obj.get("params", {})
         sid = obj.get("sessionId")
+        if (isinstance(metodo, str) and metodo.startswith("Network.")
+                and sid in self.sessoes_sem_pausa and sid not in self.componentes_contidos):
+            alvo = self.sessoes_sem_pausa[sid]
+            if alvo not in self.alvos_rede_sem_contencao:
+                self._reter(128)
+                self.alvos_rede_sem_contencao.add(alvo)
+            self._recusar_sem_pausa()
         # Antes de consultar alvos vivos ou a elegibilidade herdada: nem
         # destruição nem ausência de candidata apagam uma resposta proibida.
         if (isinstance(metodo, str) and metodo.startswith("Network.responseReceived")
@@ -970,6 +1089,8 @@ class AdaptadorNavegador(AdaptadorCDP):
             pendente = self.pendentes.get(obj["id"])
             if (pendente and pendente[0] in {"Fetch.enable", "Network.enable"}
                     and pendente[1] in self.sessoes_componentes):
+                if pendente[1] in self.sessoes_sem_pausa:
+                    self._recusar_sem_pausa()
                 self._recusar(self.url_navegacao or "", "RespostaInvalida", "CONTROLE_COMPONENTE_INDISPONIVEL")
                 raise a.RecusaSessao("CONTROLE_COMPONENTE_INDISPONIVEL")
             if pendente and pendente[0] == "Fetch.enable" and pendente[1] in self.alvos_secundarios:
@@ -1032,9 +1153,14 @@ class AdaptadorNavegador(AdaptadorCDP):
                 raise a.RecusaSessao(_falha_rede(p.get("errorText")))
         resultado = super()._processar(obj)
         if metodo == "Target.targetCreated":
+            self._observar_alvo(p["targetInfo"], metodo)
             self._contar_alvo(p["targetInfo"])
-        elif metodo == "Target.targetInfoChanged" and p["targetInfo"]["url"].startswith("chrome-extension://"):
-            self._contar_alvo(p["targetInfo"])
+        elif metodo == "Target.targetInfoChanged":
+            info = p["targetInfo"]
+            if info["targetId"] in self.sessoes_sem_pausa.values() and not self._candidato_sem_pausa(info):
+                self._recusar_sem_pausa()
+            if info["url"].startswith("chrome-extension://"):
+                self._contar_alvo(info)
         elif metodo == "Target.targetDestroyed":
             self._reter(128)
             self.alvos_destruidos.add(p["targetId"])
@@ -1100,7 +1226,10 @@ class AdaptadorNavegador(AdaptadorCDP):
             raise a.RecusaSessao("DOCUMENTO_NAVEGADOR_AUSENTE")
         if self.motivos_recusas:
             raise a.RecusaSessao(self.motivos_recusas[-1][1])
+        if self.sessoes_sem_pausa.keys() - self.componentes_contidos:
+            self._recusar_sem_pausa()
         if (self.alvos_sem_contencao or self.criados.keys() - self.alvos_contidos
+                or self.alvos_observados - self.alvos_contidos
                 or self.sessoes_componentes.keys()
                 - self.componentes_encerrados - self.componentes_retomados):
             raise a.RecusaSessao("ALVO_NAVEGADOR_SEM_CONTENCAO")
@@ -1148,6 +1277,8 @@ class AdaptadorNavegador(AdaptadorCDP):
     def aguardar(self, condicao, prazo):
         while not condicao():
             if self.relogio() >= prazo:
+                if self.sessoes_sem_pausa.keys() - self.componentes_contidos:
+                    self._recusar_sem_pausa()
                 raise a.RecusaSessao("PRAZO_NAVEGADOR_INCOMPLETO")
             self.passo()
 
@@ -1170,8 +1301,9 @@ class AdaptadorNavegador(AdaptadorCDP):
         self.comando("Fetch.enable", self._padrao_fetch(), sid=sid, retorno=lambda _: pronto.append("fetch"))
         self.comando("Emulation.setScriptExecutionDisabled", {"value": True}, sid=sid,
                      retorno=lambda _: pronto.append("scripts"))
-        self.aguardar(lambda: len(pronto) == 4, prazo)
         TAXA.aguardar(url)
+        self._listar_alvos(lambda: pronto.append("alvos"))
+        self.aguardar(lambda: len(pronto) == 5 and self._barreira_alvos(), prazo)
         def navegada(r):
             if r.get("errorText"):
                 raise a.RecusaSessao(_falha_rede(r["errorText"]))
