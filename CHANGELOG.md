@@ -3,7 +3,7 @@
 ## 1.4.0a12 - 02/12/2026
 
 - Windows: a sentinela da vigilância fica na raiz do perfil efêmero. O observador continua recusando alterações em Extensions, e a própria barreira de sincronização deixa de alterar esse diretório.
-- A a12 inclui a coleta automatizada e a interpretação de HTML da a11 (decisões 0098 e 0099). A a11 ficou em rascunho: o instalador recusou o snapshot da a10 com $qSNAPSHOT_OUTRA_VERSAO`. A a12 distribui snapshot próprio, exportado do mesmo acervo (DERIVED_VERSION 8).
+- A a12 inclui a coleta automatizada e a interpretação de HTML da a11 (decisões 0098 e 0099). A a11 ficou em rascunho: o instalador recusou o snapshot da a10 com `SNAPSHOT_OUTRA_VERSAO`. A a12 distribui snapshot próprio, exportado do mesmo acervo (DERIVED_VERSION 8).
 
 ## 1.4.0a11 - 01/12/2026 (decisões 0098 e 0099)
 
