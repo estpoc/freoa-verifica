@@ -1,6 +1,9 @@
 # Histórico de versões
 
-## Não publicado
+## 1.4.0a11 - 01/12/2026 (decisões 0098 e 0099)
+
+- **Coleta automatizada do Planalto.** A rota de navegador (0098) deixa de recusar com `ALVO_SEM_PAUSA`: o `Network.policyUpdated` vazio emitido em resposta ao `Network.enable` não é tráfego, e a aba inicial criada depois do snapshot de alvos é aguardada e provada antes da navegação. No Windows com Python 3.11, o pipe de fechamento passa a ser não bloqueante sem `os.set_blocking`.
+- `DERIVED_VERSION` 8, inalterada: o snapshot da 1.4.0a10 continua o snapshot oficial desta versão.
 
 - **0099 — padrão de codificação do Planalto em captura nova.** HTML com `Content-Type: text/html`, sem
   charset, BOM, meta efetivo ou declaração XML e inválido em UTF-8 admite windows-1252 somente com a fonte

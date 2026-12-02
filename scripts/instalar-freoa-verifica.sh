@@ -5,7 +5,7 @@
 # --sem-agendamento dispensa.
 set -euo pipefail
 
-VERSAO="1.4.0a10"
+VERSAO="1.4.0a11"
 SEM_ATTESTATION=0
 SEM_AGENDAMENTO=0
 while [ $# -gt 0 ]; do
