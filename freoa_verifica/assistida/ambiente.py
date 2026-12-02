@@ -433,11 +433,11 @@ class Vigilancia:
             self.conferir()
             if self.linha_base is None:
                 raise RecusaSessao("AMBIENTE_NAO_ASSENTADO")
-            nome = "default\\extensions\\.sentinela-" + uuid4().hex
+            # O mesmo observador recursivo recebe a sentinela na raiz do perfil.
+            # Dentro de Extensions, sua criacao tambem modifica o diretorio vigiado.
+            nome = ".sentinela-" + uuid4().hex
             self.sentinelas[nome] = False
-            (self.perfil / "Default" / "Extensions" / nome.split("\\")[-1]).write_bytes(
-                b""
-            )
+            (self.perfil / nome).write_bytes(b"")
             limite = time.monotonic() + 5
             while not self.sentinelas[nome] and not self.erro:
                 restante = limite - time.monotonic()

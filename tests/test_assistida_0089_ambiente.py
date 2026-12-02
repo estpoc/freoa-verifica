@@ -329,6 +329,8 @@ def test_barreira_sentinela_e_atraso(tmp_path, monkeypatch):
     thread.start()
     vigia.barreira()
     thread.join()
+    assert len(list(tmp_path.glob(".sentinela-*"))) == 1
+    assert list((tmp_path / "Default" / "Extensions").iterdir()) == []
 
     def timeout(_):
         vigia.falhar("BARREIRA_ASSISTIDA_EXPIRADA")

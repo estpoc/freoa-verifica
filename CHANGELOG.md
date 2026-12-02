@@ -1,9 +1,14 @@
 # Histórico de versões
 
+## 1.4.0a12 - 02/12/2026
+
+- Windows: a sentinela da vigilância fica na raiz do perfil efêmero. O observador continua recusando alterações em Extensions, e a própria barreira de sincronização deixa de alterar esse diretório.
+- A a12 inclui a coleta automatizada e a interpretação de HTML da a11 (decisões 0098 e 0099). A a11 ficou em rascunho: o instalador recusou o snapshot da a10 com $qSNAPSHOT_OUTRA_VERSAO`. A a12 distribui snapshot próprio, exportado do mesmo acervo (DERIVED_VERSION 8).
+
 ## 1.4.0a11 - 01/12/2026 (decisões 0098 e 0099)
 
 - **Coleta automatizada do Planalto.** A rota de navegador (0098) deixa de recusar com `ALVO_SEM_PAUSA`: o `Network.policyUpdated` vazio emitido em resposta ao `Network.enable` não é tráfego, e a aba inicial criada depois do snapshot de alvos é aguardada e provada antes da navegação. No Windows com Python 3.11, o pipe de fechamento passa a ser não bloqueante sem `os.set_blocking`.
-- `DERIVED_VERSION` 8, inalterada: o snapshot da 1.4.0a10 continua o snapshot oficial desta versão.
+- `DERIVED_VERSION` 8, inalterada: a tentativa de reutilizar o snapshot da 1.4.0a10 foi recusada pelo instalador (`SNAPSHOT_OUTRA_VERSAO`). A a11 ficou em rascunho.
 
 - **0099 — padrão de codificação do Planalto em captura nova.** HTML com `Content-Type: text/html`, sem
   charset, BOM, meta efetivo ou declaração XML e inválido em UTF-8 admite windows-1252 somente com a fonte
