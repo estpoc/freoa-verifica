@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 1.4.0a13 - 03/12/2026 (issue #73; nota de execução da 0099)
+
+- **Padrão da fonte só na obtenção.** O windows-1252 da 0099 deixa de ser deduzido da fonte em toda leitura: vem de um marcador do `Response`, que nasce na obtenção nova do Planalto (HTTP, navegador da 0098, sessão assistida) ou na releitura de captura cujo recibo já registra `padrao_da_fonte_whatwg`. Bytes antigos sem esse recibo voltam à leitura estrita da 1.4.0a10.
+- **Charset declarado e desconhecido.** `<meta>` com `charset` declarado e rótulo não reconhecido impede o padrão: a página é recusada (`charset_declarado_desconhecido`), nunca lida em windows-1252.
+- **Recibo do navegador preservado.** A indexação pela fachada grava a captura a partir do próprio `Response` (`indexar_obra(..., resposta=)`), com procedencia, modalidade e recibo da 0098; o `sha256` do recibo é conferido contra o corpo; reindexar a mesma obtenção é idempotente.
+- Mescla de snapshot compara também a decisão de interpretação; tentativa assistida só se registra depois de chamada real ao transporte; `listar_fontes` informa `sessao_assistida: requer_terminal` sem terminal interativo.
+- `DERIVED_VERSION` 8, inalterada; snapshot próprio exportado do mesmo acervo.
+
 ## 1.4.0a12 - 02/12/2026
 
 - Windows: a sentinela da vigilância fica na raiz do perfil efêmero. O observador continua recusando alterações em Extensions, e a própria barreira de sincronização deixa de alterar esse diretório.
