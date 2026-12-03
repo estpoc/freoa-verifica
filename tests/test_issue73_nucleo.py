@@ -191,6 +191,12 @@ def test_item2_recibo_0099_divergente_nao_exibe(tmp_path, navegador, codec):
         svc.conn.execute("UPDATE capture SET codificacao=? WHERE id=?", (codec, rw.capture_id))
         ev = svc.obter_evidencia(rw.capture_id)
         assert (ev["status"], ev["motivo"]) == ("indisponivel", "interpretacao_divergente")
+        cap = repo.get_capture(svc.conn, rw.capture_id)
+        assert ev["metadados"] == {
+            "url": cap["url"], "final_url": cap["final_url"], "fetched_at": cap["fetched_at"],
+            "sha256": cap["sha256"], "mime": cap["mime"], "status_http": cap["status"],
+            "source_id": cap["source_id"], "size": cap["size"],
+        }
 
 
 def test_item1_tag_cortada_no_limite():
@@ -281,3 +287,36 @@ def test_item3_outra_decisao_ou_modalidade_conflita(tmp_path, navegador, alterar
         with pytest.raises(repo.IdentityConflict):
             repo.save_capture(svc.conn, replace(navegador, **alterar), "planalto", home=tmp_path)
         assert repo.get_capture(svc.conn, cid)["origem_da_codificacao"] == "padrao_da_fonte_whatwg"
+
+
+@pytest.mark.parametrize("procedencia", ["navegador_automatizado", "snapshot"])
+def test_auditoria_hash_recibo_na_releitura(tmp_path, navegador, procedencia):
+    from freoa_verifica.service import _InterpretacaoIndisponivel
+
+    with Verifica(tmp_path) as svc:
+        rw = indexar(svc, navegador)
+        for (nome,) in svc.conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='capture'").fetchall():
+            svc.conn.execute(f'DROP TRIGGER "{nome}"')
+        svc.conn.execute("UPDATE capture SET procedencia=? WHERE id=?", (procedencia, rw.capture_id))
+        row = svc.conn.execute("SELECT * FROM capture WHERE id=?", (rw.capture_id,)).fetchone()
+        assert svc._resposta_da_captura(row)[0].sha256 == navegador.sha256
+        assert svc.reprocessar_capturas()["reprocessados"] == 1
+        svc._authenticate_capture(rw.capture_id)
+        assert svc.verificar_citacao("art. 254-A da Lei 6.404/1976")["identity"]["status"] == "verified"
+        antes = tuple(svc.conn.execute("SELECT * FROM parsed_document").fetchone())
+        # Apenas o hash do recibo muda; bytes, hash da captura e demais campos permanecem.
+        recibo = {**navegador.navegador_automatizado, "sha256": "0" * 64}
+        svc.conn.execute("UPDATE capture SET assistida_json=? WHERE id=?", (json.dumps(recibo), rw.capture_id))
+        row = svc.conn.execute("SELECT * FROM capture WHERE id=?", (rw.capture_id,)).fetchone()
+        with pytest.raises(_InterpretacaoIndisponivel, match="recibo_assistido_invalido"):
+            svc._resposta_da_captura(row)
+        from freoa_verifica.verify import SourceUnavailable
+        with pytest.raises(SourceUnavailable, match="EVIDENCIA_CORROMPIDA"):
+            svc._authenticate_capture(rw.capture_id)
+        verificacao = svc.verificar_citacao("art. 254-A da Lei 6.404/1976")
+        assert verificacao["identity"]["status"] == "unavailable"
+        assert verificacao["identity"]["reason_code"] == "EVIDENCIA_CORROMPIDA"
+        out = svc.reprocessar_capturas()
+        assert out["reprocessados"] == 0
+        assert out["falhas"] == [{"capture_id": rw.capture_id, "motivo": "recibo_assistido_invalido"}]
+        assert tuple(svc.conn.execute("SELECT * FROM parsed_document").fetchone()) == antes

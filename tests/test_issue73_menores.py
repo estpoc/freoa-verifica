@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
-import tempfile
 import time
-from pathlib import Path
 
 import pytest
 
@@ -29,28 +28,40 @@ def _c1252() -> bytes:
     return _html().encode("cp1252")
 
 
-def test_merge_attach_recusa_codificacao_divergente_na_mesma_tripla(tmp_path):
-    """4a: destino com decisão nula × pacote com interpretação 0099 → conflito_recibo_captura."""
+@pytest.mark.parametrize("lado_nulo", ["d", "o"])
+def test_merge_attach_recusa_codificacao_divergente_na_mesma_tripla(tmp_path, lado_nulo):
+    """4a: decisao nula em qualquer lado conflita sem alterar o destino."""
     from freoa_verifica import snapshot
 
-    root = Path(tempfile.mkdtemp(dir=tmp_path))
+    from freoa_verifica.transport import Response
+
+    root = tmp_path
+
+    corpo = _c1252()
+    resposta = Response(URL, URL, 200, {"content-type": "text/html"}, corpo,
+                        hashlib.sha256(corpo).hexdigest(), Q, [], "text/html",
+                        content_type="text/html", padrao_da_fonte="planalto")
     with Verifica(root / "h") as svc:
-        svc.indexar_obra(
+        rw = svc.indexar_obra(
             source_id="planalto",
             work_key=K,
             document=parse_planalto(_html(), base_url=URL),
-            body=_c1252(),
+            body=corpo,
+            resposta=resposta,
             url=URL,
             fetched_at=Q,
             label="x",
             content_type="text/html",
         )
+        cap = svc.conn.execute("SELECT * FROM capture WHERE id=?", (rw.capture_id,)).fetchone()
+        assert cap["origem_da_codificacao"] == "padrao_da_fonte_whatwg"
+        assert cap["codificacao"] is not None
         svc.conn.commit()
         for nome in ("d", "o"):
             c = sqlite3.connect(str(root / (nome + ".db")))
             svc.conn.backup(c)
             c.close()
-    dest = sqlite3.connect(str(root / "d.db"))
+    dest = sqlite3.connect(str(root / (lado_nulo + ".db")))
     for (g,) in dest.execute(
         "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='capture'"
     ).fetchall():
@@ -61,72 +72,77 @@ def test_merge_attach_recusa_codificacao_divergente_na_mesma_tripla(tmp_path):
     dest.commit()
     dest.close()
 
+    with sqlite3.connect(root / "d.db") as conn:
+        antes = list(conn.iterdump())
     with pytest.raises(ValueError, match="conflito_recibo_captura"):
         snapshot._merge_attach(root / "d.db", root / "o.db")
+    with sqlite3.connect(root / "d.db") as conn:
+        assert list(conn.iterdump()) == antes
 
 
-def test_connector_fetch_sem_transporte_nao_observa_tentativa(tmp_path):
-    """4b: Unavailable(orcamento) antes do transporte não registra nem apaga prova 0048."""
+@pytest.mark.parametrize("cenario", ["orcamento", "circuito", "parametro", "dns", "emitida"])
+def test_connector_fetch_observa_somente_requisicao_emitida(tmp_path, monkeypatch, cenario):
+    from datetime import datetime, timezone
+    from freoa_verifica import limites, transport
     from freoa_verifica.assistida import indicacao
     from freoa_verifica.assistida.perfis import PERFIS
     from freoa_verifica.connectors import httputil
     from freoa_verifica.connectors.base import Unavailable
-    from freoa_verifica import limites
 
     op = sorted(PERFIS["planalto"].operacoes)[0]
-    chamadas: list[int] = []
-    orig = httputil.transport_fetch
-    httputil.transport_fetch = lambda *a, **k: chamadas.append(1) or orig(*a, **k)
-    try:
-        with Verifica(tmp_path / "h") as svc:
-            agora = __import__("datetime").datetime.now(
-                __import__("datetime").timezone.utc
-            ).isoformat()
-            indicacao.atualizar(
-                svc.conn,
-                op,
-                {
-                    "planalto": {
-                        "em": agora,
-                        "prova": "0048",
-                        "alvo": "https://www.planalto.gov.br/ccivil_03/leis/l6404.htm",
-                    }
-                },
-            )
-            antes = dict(
-                svc.conn.execute(
-                    "SELECT em,prova,alvo FROM tentativa_assistida WHERE fonte='planalto' AND operacao=?",
-                    (op,),
-                ).fetchone()
-            )
-            registro: dict = {}
-            tok = indicacao.TENTATIVAS.set(registro)
-            tp = limites.PRAZO.set(time.monotonic() - 1)
-            try:
-                with pytest.raises(Unavailable, match="orcamento"):
-                    httputil.connector_fetch(
-                        "https://www.planalto.gov.br/ccivil_03/leis/l6404.htm",
-                        hosts=frozenset({"www.planalto.gov.br"}),
-                        path_prefixes=None,
-                        mimes=frozenset({"text/html"}),
-                    )
-            finally:
-                indicacao.TENTATIVAS.reset(tok)
-                limites.PRAZO.reset(tp)
-            assert chamadas == []
+    pedidos = []
+    class Conexao:
+        def __init__(self, *a, **kw):
+            pass
+        def request(self, *a, **kw):
+            pedidos.append(1)
+            raise transport.TransportError("falha simulada depois da emissao")
+        def close(self):
+            pass
+    breaker = transport.CircuitBreaker()
+    if cenario == "circuito":
+        breaker.opened_at = time.monotonic()
+    monkeypatch.setattr(transport, "_circuit_breaker", lambda host: breaker)
+    monkeypatch.setattr(transport, "_rate_limiter", lambda host: transport.TokenBucket(rate=100, capacity=100))
+    def validar(*a, **kw):
+        if cenario == "dns":
+            raise transport.BlockedHost("recusa local antes da emissao")
+        return "www.planalto.gov.br", "/x", "93.184.216.34"
+    monkeypatch.setattr(transport, "validate_url", validar)
+    monkeypatch.setattr(transport, "PinnedHTTPSConnection", Conexao)
+    with Verifica(tmp_path / "h") as svc:
+        indicacao.atualizar(svc.conn, op, {"planalto": {
+            "em": datetime.now(timezone.utc).isoformat(), "prova": "0048", "alvo": URL,
+        }})
+        antes = tuple(svc.conn.execute("SELECT * FROM tentativa_assistida").fetchone())
+        registro = {}
+        tok = indicacao.TENTATIVAS.set(registro)
+        tp = limites.PRAZO.set(time.monotonic() - 1 if cenario == "orcamento" else None)
+        # Contexto externo deve sobreviver tanto a recusas quanto a emissao efetiva.
+        marca_var = transport.TENTATIVA_EMITIDA
+        externa = {"emitida": False}
+        tm = marca_var.set(externa)
+        try:
+            with pytest.raises(Unavailable):
+                httputil.connector_fetch(URL, hosts=frozenset({"www.planalto.gov.br"}),
+                    path_prefixes=None, mimes=frozenset({"text/html"}), repeticao=0,
+                    **({"max_bytes": 0} if cenario == "parametro" else {}))
+            assert marca_var.get() is externa
+            assert externa == {"emitida": False}
+        finally:
+            marca_var.reset(tm)
+            indicacao.TENTATIVAS.reset(tok)
+            limites.PRAZO.reset(tp)
+        if cenario == "emitida":
+            assert pedidos == [1]
+            assert registro["planalto"]["prova"] is None
+        else:
+            assert pedidos == []
             assert registro == {}
-            indicacao.atualizar(svc.conn, op, registro)
-            depois = dict(
-                svc.conn.execute(
-                    "SELECT em,prova,alvo FROM tentativa_assistida WHERE fonte='planalto' AND operacao=?",
-                    (op,),
-                ).fetchone()
-            )
-            assert depois["prova"] == "0048"
-            assert indicacao.indicacao("planalto", op, depois) is not None
-            assert antes["prova"] == "0048"
-    finally:
-        httputil.transport_fetch = orig
+        indicacao.atualizar(svc.conn, op, registro)
+        depois = tuple(svc.conn.execute("SELECT * FROM tentativa_assistida").fetchone())
+        if cenario != "emitida":
+            assert depois == antes
 
 
 def test_listar_fontes_sem_terminal_interativo_marca_requer_terminal(

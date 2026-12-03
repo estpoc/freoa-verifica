@@ -21,7 +21,7 @@ from freoa_verifica import acervo, derivados
 from freoa_verifica.ids import new_ulid
 from freoa_verifica.trava import HomeEmUso
 from freoa_verifica.connectors.base import Unavailable
-from freoa_verifica.store import blobs
+from freoa_verifica.store import blobs, repo
 from freoa_verifica.store.db import connect, data_home
 
 # Autenticidade do snapshot: confiança no canal autenticado (release GitHub do
@@ -643,10 +643,7 @@ def _conferir_vinculos_assistidos(conn, schema):
         try:
             recibo = json.loads(row["assistida_json"])
             if row["modalidade_acesso"] == "navegador_automatizado":
-                from freoa_verifica.assistida.automatizada import conferir_recibo
-                conferir_recibo(recibo, row["final_url"])
-                if recibo.get("sha256") != row["sha256"]:
-                    raise ValueError
+                repo.conferir_recibo_navegador(row)
                 continue
             v = conferir_recibo_assistido(recibo, row["source_id"], row["final_url"])
             if v is None:

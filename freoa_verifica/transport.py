@@ -5,6 +5,8 @@ Portado e adaptado de freoa-verifica (core.py, http_receipts.py).
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 import hashlib
 import base64
 import binascii
@@ -69,6 +71,9 @@ _HOP_CREDENTIAL_HEADERS = frozenset(
 _DNS_SLOTS = threading.BoundedSemaphore(4)
 _MAX_CONCURRENCY = max(1, int(os.environ.get("FV_MAX_CONCURRENCY", "4")))
 _CAPTURE_SLOTS = threading.BoundedSemaphore(_MAX_CONCURRENCY)
+# Compartilha apenas a marca mutavel da chamada com o worker; o chamador restaura o ContextVar.
+TENTATIVA_EMITIDA: ContextVar[dict[str, bool] | None] = ContextVar("transport_tentativa_emitida", default=None)
+
 _ASSISTED_CAPTURE_SLOTS = threading.BoundedSemaphore(4)  # 0089; separado do fluxo automático
 
 
@@ -2050,6 +2055,9 @@ def _percorrer(
                 cookie = session.cookie_header(url)
                 if cookie:
                     req_headers["Cookie"] = cookie
+            marca = TENTATIVA_EMITIDA.get()
+            if marca is not None:
+                marca["emitida"] = True
             connection.request(
                 current_method, target, body=current_body, headers=req_headers
             )
@@ -2294,7 +2302,10 @@ def fetch(
     estado = _EstadoChamada(prazo=deadline)  # uma vez por chamada lógica; todo salto e o controlador o veem
     temporary: list[Path] = []
 
+    marca_tentativa = TENTATIVA_EMITIDA.get()
+
     def worker() -> None:
+        token = TENTATIVA_EMITIDA.set(marca_tentativa)
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -2367,6 +2378,7 @@ def fetch(
         except Exception as exc:
             outcome.put((None, exc))
         finally:
+            TENTATIVA_EMITIDA.reset(token)
             worker_done.set()
             if cancelled.is_set() and temporary:
                 temporary[0].unlink(missing_ok=True)

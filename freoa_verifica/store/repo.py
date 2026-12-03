@@ -209,6 +209,17 @@ def save_capture(
     return row["id"]
 
 
+def conferir_recibo_navegador(row) -> dict[str, Any]:
+    """Confere a proveniencia de navegador contra o hash da captura persistida."""
+    from freoa_verifica.assistida.automatizada import conferir_recibo
+
+    recibo = json.loads(row["assistida_json"])
+    conferir_recibo(recibo, row["final_url"])
+    if recibo.get("sha256") != row["sha256"]:
+        raise ValueError("RECIBO_NAVEGADOR_CONFLITANTE")
+    return recibo
+
+
 def get_capture(conn: sqlite3.Connection, capture_id: str) -> dict[str, Any] | None:
     row = conn.execute("SELECT * FROM capture WHERE id=?", (capture_id,)).fetchone()
     return dict(row) if row else None

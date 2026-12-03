@@ -1214,6 +1214,11 @@ class Verifica:
         """
         from freoa_verifica.transport import Response
 
+        if row['modalidade_acesso'] == 'navegador_automatizado':
+            try:
+                repo.conferir_recibo_navegador(row)
+            except (ValueError, TypeError, KeyError):
+                raise _InterpretacaoIndisponivel('recibo_assistido_invalido') from None
         headers = json.loads(row['headers_json'] or '{}')
         recibo = (row['content_type'], row['codificacao'], row['origem_da_codificacao'])
         ctype = recibo[0] or headers.get('content-type')
@@ -2816,10 +2821,12 @@ class Verifica:
         if not cap or not cap["sha256"]:
             raise SourceUnavailable("EVIDENCIA_AUSENTE")
         try:
+            if cap["modalidade_acesso"] == "navegador_automatizado":
+                repo.conferir_recibo_navegador(cap)
             blobs.authenticate_blob(cap["sha256"], home=self.home)
         except FileNotFoundError:
             raise SourceUnavailable("EVIDENCIA_AUSENTE")
-        except (blobs.BlobCorruption, ValueError, OSError):
+        except (blobs.BlobCorruption, ValueError, TypeError, KeyError, OSError):
             raise SourceUnavailable("EVIDENCIA_CORROMPIDA")
 
     def _rebaixar_busca(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -2840,6 +2847,9 @@ class Verifica:
             for item in value:
                 self._authenticate_output(item)
         elif isinstance(value, dict):
+            if (value.get("status") == "indisponivel" and value.get("motivo") == "recibo_assistido_invalido"
+                    and set(value) == {"status", "capture_id", "motivo"}):
+                return  # recusa ja conferida por obter_evidencia; preservar contrato sem emitir texto
             if value.get("nao_indexado"):  # candidato de metadados: não afirma identidade/texto/vigência
                 return
             capture = value.get("capture_id")
@@ -4088,10 +4098,7 @@ class Verifica:
             try:
                 recibo_assistido = json.loads(cap["assistida_json"])
                 if cap.get("modalidade_acesso") == "navegador_automatizado":
-                    from freoa_verifica.assistida.automatizada import conferir_recibo
-                    conferir_recibo(recibo_assistido, cap["final_url"])
-                    if recibo_assistido.get("sha256") != cap["sha256"]:
-                        raise ValueError
+                    repo.conferir_recibo_navegador(cap)
                     v = None
                 else:
                     v = conferir_recibo_assistido(recibo_assistido, cap["source_id"], cap["final_url"])
@@ -4179,7 +4186,15 @@ class Verifica:
                 if (decisao.codificacao, decisao.origem) != (cap.get("codificacao"), cap["origem_da_codificacao"]):
                     raise ValueError
             except (RespostaInvalida, ValueError):
-                return {"status": "indisponivel", "capture_id": capture_id, "motivo": "interpretacao_divergente"}
+                return {
+                    "status": "indisponivel", "capture_id": capture_id, "motivo": "interpretacao_divergente",
+                    "metadados": {
+                        "url": cap.get("url"), "final_url": cap.get("final_url"),
+                        "fetched_at": cap.get("fetched_at"), "sha256": cap.get("sha256"),
+                        "mime": cap.get("mime"), "status_http": cap.get("status"),
+                        "source_id": cap.get("source_id"), "size": cap.get("size"),
+                    },
+                }
             text = decisao.texto
         else:
             text = conferida.texto if conferida is not None else texto_para_exibicao(body, ctype)
