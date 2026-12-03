@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlencode
@@ -27,6 +28,8 @@ from freoa_verifica import transport as _transporte
 _MAX_BYTES = 10 * 1024 * 1024
 _MAX_REDIRECTS = 3
 
+_TRANSPORTE_CHAMADO = ContextVar("httputil_transporte_chamado", default=False)
+
 
 def ua_header(mode: str) -> dict[str, str]:
     return {"User-Agent": user_agent_do_modo(mode)}
@@ -46,16 +49,26 @@ def connector_fetch(
     def baixar(**extra: Any) -> Response:
         from freoa_verifica.assistida.indicacao import observar_tentativa
 
+        marca = _TRANSPORTE_CHAMADO.set(False)  # por tentativa; restaurada ao sair (chamadas aninhadas)
         try:
             resposta = _connector_fetch(url, **extra, **kw)
-            observar_tentativa(url, metodo=kw.get("method", "GET"), user_agent=kw.get("user_agent", "identified"))
+            if _TRANSPORTE_CHAMADO.get():
+                observar_tentativa(url, metodo=kw.get("method", "GET"), user_agent=kw.get("user_agent", "identified"))
             return resposta
         except Unavailable as exc:
             final = reclassificar(exc) if reclassificar is not None else exc
-            observar_tentativa(url, metodo=kw.get("method", "GET"), user_agent=kw.get("user_agent", "identified"), erro=final)
+            if _TRANSPORTE_CHAMADO.get():
+                observar_tentativa(
+                    url,
+                    metodo=kw.get("method", "GET"),
+                    user_agent=kw.get("user_agent", "identified"),
+                    erro=final,
+                )
             if final is exc:
                 raise
             raise final from exc
+        finally:
+            _TRANSPORTE_CHAMADO.reset(marca)
 
     guarda = guarda_ativa()
     if guarda is None:
@@ -141,6 +154,7 @@ def _connector_fetch(
     if headers:
         hdrs.update(headers)
     try:
+        _TRANSPORTE_CHAMADO.set(True)
         resp = transport_fetch(
             url,
             method=method,

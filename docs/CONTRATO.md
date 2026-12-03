@@ -36,7 +36,8 @@ automática com prova pública específica da 0089 §2.11, válida por 30 dias. 
 isolada, 401, tentativa posterior sem barreira ou prova expirada não indicam sessão.
 Envelhecimento de captura não dispensa esses requisitos. Alvo fora da gramática é nulo.
 
-`listar_fontes.fontes[].sessao_assistida` informa `disponivel|nao_aplicavel`.
+`listar_fontes.fontes[].sessao_assistida` informa `disponivel|nao_aplicavel|requer_terminal`
+(`requer_terminal` quando o perfil assistido existe mas este processo não tem terminal interativo).
 `cobertura.acesso` separa `publico_humano` (declaração do perfil), `automatico` e `assistido`
 (contagem por modalidade registrada, nula quando não mensurável no esquema antigo).
 Contagem assistida não entra na automática nem representa capacidade qualificada.

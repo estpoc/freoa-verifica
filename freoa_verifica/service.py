@@ -4381,8 +4381,7 @@ class Verifica:
         }
 
     def listar_fontes(self) -> dict[str, Any]:
-        from freoa_verifica.assistida.indicacao import cobertura
-        from freoa_verifica.assistida.perfis import PERFIS
+        from freoa_verifica.assistida.indicacao import cobertura, rotulo_sessao_assistida
 
         fontes = []
         for cid, cls in registry().items():
@@ -4411,7 +4410,7 @@ class Verifica:
                     "capacidade": capacidade,
                     "recorte_acervo": recorte,
                     "tipos_documento": _tipos_documento(coverage),
-                    "sessao_assistida": "disponivel" if cid in PERFIS else "nao_aplicavel",
+                    "sessao_assistida": rotulo_sessao_assistida(cid),
                     "cobertura": coverage,
                     "ultimo_health": last,
                     "circuito": circuit,

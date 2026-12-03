@@ -365,7 +365,9 @@ max_bytes, max_capturas, operacoes, barreiras)`, validado ao carregar (§2.4, li
 - Barreira: 403 com desafio provado (0085); validade de 30 dias.
 
 NPL e DOU (`www.in.gov.br`) seguem barrados (pendências 28 e 31); abri-los à sessão exige decisão própria.
-`listar_fontes` declara `sessao_assistida: disponivel|nao_aplicavel` (experimental).
+`listar_fontes` declara `sessao_assistida: disponivel|nao_aplicavel|requer_terminal` (experimental;
+`requer_terminal` sem stdin/stdout/stderr TTY; `cobertura.acesso.assistido.habilitado` continua a refletir
+configuração).
 
 ### 2.12 Métodos CDP admitidos (lista fechada)
 

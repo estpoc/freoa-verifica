@@ -12,8 +12,13 @@ from pathlib import Path
 from freoa_verifica.assistida.ambiente import RecusaSessao, _dlls
 
 
+def interativo() -> bool:
+    """True se stdin, stdout e stderr forem TTY (critério mínimo para abrir sessão)."""
+    return sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
+
+
 def conferir_terminal():
-    if not sys.stdin.isatty() or not sys.stdout.isatty() or not sys.stderr.isatty():
+    if not interativo():
         raise RecusaSessao("SESSAO_ASSISTIDA_EXIGE_TTY")
     if any(
         os.environ.get(k)

@@ -118,6 +118,21 @@ def anexar(conn, operacao, out):
     return out
 
 
+def rotulo_sessao_assistida(fonte: str) -> str:
+    """Valor experimental de `listar_fontes.fontes[].sessao_assistida`."""
+    if fonte not in PERFIS:
+        return "nao_aplicavel"
+    from freoa_verifica.assistida.ambiente import RecusaSessao
+    from freoa_verifica.assistida.terminal import conferir_terminal
+
+    # Mesma conferência que a abertura da sessão faz (TTY, origem remota, sessão interativa, shell pai).
+    try:
+        conferir_terminal()
+    except (RecusaSessao, OSError, AttributeError, ValueError):
+        return "requer_terminal"
+    return "disponivel"
+
+
 def cobertura(conn, fonte):
     colunas = {r[1] for r in conn.execute("PRAGMA table_info(capture)")}
     if "modalidade_acesso" not in colunas:

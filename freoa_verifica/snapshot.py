@@ -622,7 +622,7 @@ def _reconstruir_derivados_substituidos(conn: sqlite3.Connection, capturas: list
 
 
 _RECIBO_INTEGRAL = ("modalidade_acesso", "assistida_json", "final_url", "status", "headers_json", "redirects_json", "mime", "size",
-                    "content_type")
+                    "content_type", "codificacao", "origem_da_codificacao")
 # Câmara (conferência 6): todas as colunas do recibo, exceto identidade e procedência da cópia.
 _FORA_DO_RECIBO = frozenset({"id", "procedencia", "edition_id"})
 
