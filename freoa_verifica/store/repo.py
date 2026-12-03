@@ -21,6 +21,8 @@ class IdentityConflict(Exception):
 def interpretacao_do_recibo(resp: Response, *, fonte: str | None = None) -> tuple[str | None, str | None, str | None]:
     """(content_type cru, codec, origem) da interpretação única do corpo, para o recibo (FIX18/F-22, decisão 0064).
 
+    `fonte` permanece aceito por compatibilidade; só o marcador da resposta admite o padrão da obtenção.
+
     Sem Content-Type conhecido, a decisão vem só dos bytes, como prova degradada (`legado_sem_cabecalho`, decisão
     0065), e o Content-Type fica nulo; bytes ininterpretáveis deixam tudo None. Corpo que a função única recusa
     guarda o Content-Type e decisão None: a releitura chega à mesma recusa.
@@ -36,7 +38,7 @@ def interpretacao_do_recibo(resp: Response, *, fonte: str | None = None) -> tupl
             return None, None, None
         return None, legado.codificacao, legado.origem
     try:
-        decisao = interpretar(resp.body, content_type, fonte=fonte)
+        decisao = interpretar(resp.body, content_type, fonte=resp.padrao_da_fonte)
     except RespostaInvalida:
         return content_type, None, None
     return content_type, decisao.codificacao, decisao.origem
@@ -62,6 +64,27 @@ def interpretacao_indisponivel(capture_sha256: str | None = None, url: str | Non
 PROCEDENCIAS_DE_GRAVACAO = frozenset({"captura_direta", "sessao_assistida", "navegador_automatizado"})
 
 
+def conferir_resposta_indexacao(resp: Response, body: bytes, source_id: str, *,
+                               url: str | None = None, fetched_at: str | None = None,
+                               content_type: str | None = None) -> None:
+    """Confere o exemplar antes de qualquer escrita da fachada/materializador."""
+    from freoa_verifica.texto_resposta import content_type_do_response
+
+    erro = "RECIBO_NAVEGADOR_CONFLITANTE" if resp.navegador_automatizado is not None else "resposta divergente dos argumentos"
+    if (body != resp.body or hashlib.sha256(body).hexdigest() != resp.sha256
+            or (url is not None and url != resp.final_url)
+            or (fetched_at is not None and fetched_at != resp.fetched_at)
+            or (content_type is not None and content_type != content_type_do_response(resp))
+            or (resp.padrao_da_fonte is not None and resp.padrao_da_fonte != source_id)):
+        raise ValueError(erro)
+    if resp.navegador_automatizado is not None:
+        from freoa_verifica.assistida.automatizada import conferir_recibo
+
+        conferir_recibo(resp.navegador_automatizado, resp.final_url)
+        if source_id != "planalto" or resp.navegador_automatizado.get("sha256") != resp.sha256:
+            raise ValueError("RECIBO_NAVEGADOR_CONFLITANTE")
+
+
 def save_capture(
     conn: sqlite3.Connection,
     resp: Response,
@@ -79,6 +102,7 @@ def save_capture(
     `procedencia` (0075, §3.2) é gravada por captura: `captura_direta` (conector neste home) ou
     `sessao_assistida`. `snapshot` só entra pela instalação de snapshot.
     """
+    conferir_resposta_indexacao(resp, resp.body, source_id)
     if resp.navegador_automatizado is not None:
         from freoa_verifica.assistida.automatizada import conferir_recibo
         if procedencia != "captura_direta" or assistida is not None or source_id != "planalto":
@@ -111,7 +135,7 @@ def save_capture(
     if digest != resp.sha256:
         raise ValueError("sha256 da resposta diverge do corpo")
     size = len(resp.body)
-    content_type, codificacao, origem = interpretacao_do_recibo(resp, fonte="planalto" if source_id == "planalto" else None)
+    content_type, codificacao, origem = interpretacao_do_recibo(resp)
     blobs.put_blob(resp.body, home=home or data_home())
     capture_id = new_ulid()
     conn.execute(
@@ -154,7 +178,18 @@ def save_capture(
         raise IdentityConflict(
             f"captura {digest} já registrada sob fonte {row['source_id']}"
         )
-    if assistida is not None:
+    if row["id"] != capture_id and (procedencia == "navegador_automatizado"
+                                     or row["modalidade_acesso"] == "navegador_automatizado"):
+        recebido = {"final_url": resp.final_url, "status": resp.status,
+                    "headers_json": json.dumps(resp.headers, ensure_ascii=False, sort_keys=True),
+                    "redirects_json": json.dumps(resp.redirects, ensure_ascii=False),
+                    "mime": resp.mime, "size": size, "outcome": outcome, "content_type": content_type,
+                    "codificacao": codificacao, "origem_da_codificacao": origem,
+                    "procedencia": procedencia, "modalidade_acesso": procedencia,
+                    "assistida_json": json.dumps(assistida, ensure_ascii=False, sort_keys=True) if assistida is not None else None}
+        if any(row[c] != v for c, v in recebido.items()):
+            raise IdentityConflict("obtenção do navegador já registrada com recibo divergente")
+    elif assistida is not None:
         if row["id"] != capture_id:
             raise IdentityConflict("obtenção assistida não pode reutilizar captura")
     if source_id == "camara_legin" and row["id"] != capture_id:

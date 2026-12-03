@@ -227,7 +227,8 @@ def _meta(dados: bytes, pos: int) -> tuple[tuple[str, str] | None, int]:
     return charset, pos
 
 
-def _prescan_html(corpo: bytes) -> tuple[str, str] | None:
+def _posicoes_meta(corpo: bytes):
+    """Scanner compartilhado do prefixo HTML; ignora comentários e demais atributos."""
     dados = corpo[:_META_BYTES]
     n = len(dados)
     pos = 0
@@ -238,9 +239,8 @@ def _prescan_html(corpo: bytes) -> tuple[str, str] | None:
                 return None
             pos = fim + 3
         elif dados[pos : pos + 5].lower() == b"<meta" and pos + 5 < n and dados[pos + 5] in _ESPACOS + b"/":
-            achado, pos = _meta(dados, pos + 5)
-            if achado is not None:
-                return achado
+            yield dados, pos + 5
+            _, pos = _meta(dados, pos + 5)
             pos += 1
         elif dados[pos] == 0x3C and pos + 1 < n and (
             dados[pos + 1] in _LETRAS or (dados[pos + 1] == 0x2F and pos + 2 < n and dados[pos + 2] in _LETRAS)
@@ -261,6 +261,31 @@ def _prescan_html(corpo: bytes) -> tuple[str, str] | None:
         else:
             pos += 1
     return None
+
+
+def _prescan_html(corpo: bytes) -> tuple[str, str] | None:
+    for dados, pos in _posicoes_meta(corpo):
+        achado, _ = _meta(dados, pos)
+        if achado is not None:
+            return achado
+    return None
+
+
+def _declaracao_meta(corpo: bytes) -> bool:
+    """Declaração efetiva, inclusive rótulo desconhecido; primeiro atributo duplicado vale."""
+    for dados, pos in _posicoes_meta(corpo):
+        atributos = {}
+        while True:
+            attr, pos = _atributo(dados, pos)
+            if attr is None:
+                break
+            atributos.setdefault(*attr)
+        if atributos.get("charset", "").strip(" \t\n\x0c\r"):
+            return True
+        if (atributos.get("http-equiv") == "content-type"
+                and _charset_do_content(atributos.get("content", "")) is not None):
+            return True
+    return False
 
 
 # --- declaração XML (RFC 7303) -----------------------------------------------------------------------------
@@ -465,6 +490,8 @@ def interpretar(corpo: bytes, content_type: str | None = None, *, parcial: bool 
         # Somente HTML sem qualquer declaração e efetivamente inválido em UTF-8.
         # O decoder incremental preserva a regra da amostra multibyte cortada (0061).
         padrao = CODIFICACAO_PADRAO_POR_FONTE.get(fonte or "")
+        if mime == "text/html" and origem == "padrao" and _declaracao_meta(corpo):
+            raise _invalida("charset_declarado_desconhecido") from exc
         if (mime != "text/html" or origem != "padrao" or padrao is None
                 or _DECL_XML.match(corpo[:_META_BYTES]) is not None):
             raise _invalida(f"Corpo inválido para o charset {nome}") from exc
@@ -506,7 +533,7 @@ def interpretar_legado_padrao(corpo: bytes, fonte: str | None) -> Interpretacao 
     achado = _encoding(CODIFICACAO_LEGADA_POR_FONTE.get(fonte or ""))
     inicio = corpo.lstrip(_ESPACOS)[:1]
     if (achado is None or corpo.startswith(_MAGICOS_BINARIOS) or any(corpo.startswith(b) for b, _ in _BOMS)
-            or inicio in (b"{", b"[") or _prescan_html(corpo) is not None or _declaracao_xml(corpo) is not None):
+            or inicio in (b"{", b"[") or _declaracao_meta(corpo) or _declaracao_xml(corpo) is not None):
         return None
     try:
         corpo.decode("utf-8")
@@ -563,10 +590,11 @@ def content_type_do_response(resp) -> str | None:
 
 
 def texto_do_response(resp, *, parcial: bool = False, fonte: str | None = None) -> str:
-    """Texto do corpo de um `Response`, com o Content-Type cru que o transporte guardou."""
+    """Texto pelo Content-Type e marcador do `Response`; `fonte` é aceito só por compatibilidade."""
     if getattr(resp, "interpretacao_legada", None) is not None:  # releitura legada sob conferência (0065, emenda)
         return resp.interpretacao_legada.texto
-    return texto_da_resposta(resp.body, content_type_do_response(resp), parcial=parcial, fonte=fonte)
+    return texto_da_resposta(resp.body, content_type_do_response(resp), parcial=parcial,
+                            fonte=getattr(resp, "padrao_da_fonte", None))
 
 
 def corpo_binario(resp) -> bytes:

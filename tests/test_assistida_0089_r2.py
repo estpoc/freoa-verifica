@@ -468,12 +468,14 @@ def test_extrainfo_nao_emitido_nao_vira_ausencia_de_credenciais(
 
 def test_rotulo_legado_il0_nao_inventa_modalidade_nem_recibo(tmp_path):
     c = captura(URL, BODY)
+    # O gerador usa a porta atual; o exemplar IL.0 precede o marcador da 0099.
+    resposta_legada = replace(c.resposta, padrao_da_fonte=None)
     with Verifica(home=tmp_path) as svc:
         svc.conn.execute(
             "INSERT INTO source(id,authority,profile,hosts_json) VALUES ('s','a','p','[]')"
         )
         cid = repo.save_capture(
-            svc.conn, c.resposta, "s", home=svc.home, procedencia="sessao_assistida"
+            svc.conn, resposta_legada, "s", home=svc.home, procedencia="sessao_assistida"
         )
         row = repo.get_capture(svc.conn, cid)
         assert row["procedencia"] == "sessao_assistida"

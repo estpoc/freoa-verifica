@@ -1323,7 +1323,7 @@ class AdaptadorNavegador(AdaptadorCDP):
             reserva = len(c.resposta.body) * 8 + 8192
             self.sessao.reservar(reserva)
             try:
-                texto = texto_do_response(c.resposta, fonte="planalto")
+                texto = texto_do_response(c.resposta)
                 if re.search(
                     r"<meta\b[^>]{0,4096}\bhttp-equiv\s*=\s*(?:\"\s*refresh\s*\"|'\s*refresh\s*'|refresh)(?=\s|/|>)",
                     texto, re.I,
@@ -1348,7 +1348,7 @@ class AdaptadorNavegador(AdaptadorCDP):
         }
         if c.resposta.status == 404 and urlsplit(self.url_navegacao).path == "/robots.txt":
             recibo["corpo_descartado"] = True
-        return replace(c.resposta, navegador_automatizado=recibo)
+        return replace(c.resposta, navegador_automatizado=recibo, padrao_da_fonte="planalto")
 
     def aguardar(self, condicao, prazo):
         while not condicao():

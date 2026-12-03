@@ -165,6 +165,7 @@ class Response:
     # Só em captura legada relida pelo padrão da fonte, sob conferência (0065, emenda); nunca é Content-Type.
     interpretacao_legada: object = None
     navegador_automatizado: dict | None = None  # recibo 0098, nunca identidade do cliente HTTP
+    padrao_da_fonte: str | None = field(default=None, kw_only=True)  # obtenção nova ou recibo 0099 gravado
 
 
 @dataclass(frozen=True)
@@ -352,7 +353,7 @@ def texto_comparavel_assistido(
         corpo = corpo[:fim]
     elif fonte != "normas_leg":
         return None
-    return extrair(interpretar(corpo, resposta.content_type, fonte="planalto" if fonte == "planalto" else None).texto)
+    return extrair(interpretar(corpo, resposta.content_type, fonte=resposta.padrao_da_fonte).texto)
 
 
 def comparar_capturas_assistidas(
@@ -1071,6 +1072,7 @@ class _CapturaAssistidaEmCurso:
                 http=http_meta,
                 size=len(corpo),
                 content_type=content_type,
+                padrao_da_fonte=self._perfil.fonte_interpretacao,
             )
             resultado = CapturaAssistida(
                 resposta=resposta,

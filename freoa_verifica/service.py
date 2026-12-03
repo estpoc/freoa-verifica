@@ -776,16 +776,24 @@ class Verifica:
         work_key: WorkKey,
         document: ParsedDocument,
         body: bytes,
-        url: str,
+        url: str | None = None,
         fetched_at: str | None = None,
         work_date: str | None = None,
         label: str | None = None,
         fts_alvo: str = "fts_redaction",
         content_type: str | None = None,
         descoberta_camara=None,
+        resposta: Response | None = None,
     ) -> ResolvedWork:
         if cancelado():
             raise Unavailable("orcamento")
+        if resposta is not None:
+            repo.conferir_resposta_indexacao(resposta, body, source_id, url=url,
+                                            fetched_at=fetched_at, content_type=content_type)
+            url, fetched_at = resposta.final_url, resposta.fetched_at
+            content_type = content_type_do_response(resposta)
+        if url is None:
+            raise ValueError("url ausente")
         if source_id == "camara_legin":
             if descoberta_camara is None:
                 # Redução de escopo (0082, D1, r3): sem o conector da unidade não há recibo
@@ -834,6 +842,7 @@ class Verifica:
             home=self.home,
             fts_alvo=fts_alvo,
             content_type=content_type,
+            resposta=resposta,
         )
         if cancelado():
             raise Unavailable("orcamento")
@@ -1210,8 +1219,9 @@ class Verifica:
         ctype = recibo[0] or headers.get('content-type')
         body = blobs.get_blob(row['sha256'], home=self.home)
         response = Response(row['url'], row['final_url'], row['status'], headers, body, row['sha256'],
-                            row['fetched_at'], [], row['mime'], content_type=ctype or "")
-        decisao = repo.interpretacao_do_recibo(response, fonte="planalto" if row['source_id'] == "planalto" else None)
+                            row['fetched_at'], [], row['mime'], content_type=ctype or "",
+                            padrao_da_fonte=row['source_id'] if recibo[2] == ORIGEM_PADRAO_FONTE else None)
+        decisao = repo.interpretacao_do_recibo(response)
         if decisao == (None, None, None) and not ctype:
             padrao = interpretar_legado_padrao(body, row['source_id'])
             if padrao is not None:
@@ -1339,6 +1349,7 @@ class Verifica:
                     work_key=work,
                     document=parsed,
                     body=resp.body,
+                    **({"resposta": resp} if cid != "camara_legin" else {}),
                     content_type=content_type_do_response(resp),
                     url=resp.final_url or resp.url,
                     fetched_at=resp.fetched_at,
@@ -1695,6 +1706,7 @@ class Verifica:
                     work_key=wk,
                     document=parsed,
                     body=resp.body,
+                    **({"resposta": resp} if connector.id != "camara_legin" else {}),
                     content_type=content_type_do_response(resp),
                     url=resp.final_url or resp.url,
                     fetched_at=resp.fetched_at,
@@ -4078,6 +4090,8 @@ class Verifica:
                 if cap.get("modalidade_acesso") == "navegador_automatizado":
                     from freoa_verifica.assistida.automatizada import conferir_recibo
                     conferir_recibo(recibo_assistido, cap["final_url"])
+                    if recibo_assistido.get("sha256") != cap["sha256"]:
+                        raise ValueError
                     v = None
                 else:
                     v = conferir_recibo_assistido(recibo_assistido, cap["source_id"], cap["final_url"])
@@ -4156,8 +4170,19 @@ class Verifica:
                         },
                     }
                 conferida = padrao
-        text = conferida.texto if conferida is not None else texto_para_exibicao(
-            body, ctype, fonte="planalto" if cap.get("source_id") == "planalto" else None)
+        if cap.get("origem_da_codificacao") == ORIGEM_PADRAO_FONTE:
+            from freoa_verifica.texto_resposta import interpretar
+            from freoa_verifica.transport import RespostaInvalida
+
+            try:
+                decisao = interpretar(body, ctype, fonte=cap["source_id"])
+                if (decisao.codificacao, decisao.origem) != (cap.get("codificacao"), cap["origem_da_codificacao"]):
+                    raise ValueError
+            except (RespostaInvalida, ValueError):
+                return {"status": "indisponivel", "capture_id": capture_id, "motivo": "interpretacao_divergente"}
+            text = decisao.texto
+        else:
+            text = conferida.texto if conferida is not None else texto_para_exibicao(body, ctype)
         if not text:
             text = f"[binário {cap.get('mime') or 'application/octet-stream'}; {len(body)} bytes]"
         slice_ = text[offset : offset + max_chars]

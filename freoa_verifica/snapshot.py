@@ -645,6 +645,8 @@ def _conferir_vinculos_assistidos(conn, schema):
             if row["modalidade_acesso"] == "navegador_automatizado":
                 from freoa_verifica.assistida.automatizada import conferir_recibo
                 conferir_recibo(recibo, row["final_url"])
+                if recibo.get("sha256") != row["sha256"]:
+                    raise ValueError
                 continue
             v = conferir_recibo_assistido(recibo, row["source_id"], row["final_url"])
             if v is None:
