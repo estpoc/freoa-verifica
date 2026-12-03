@@ -71,6 +71,8 @@ def conferir_resposta_indexacao(resp: Response, body: bytes, source_id: str, *,
     from freoa_verifica.texto_resposta import content_type_do_response
 
     erro = "RECIBO_NAVEGADOR_CONFLITANTE" if resp.navegador_automatizado is not None else "resposta divergente dos argumentos"
+    if resp.navegador_automatizado is None and hashlib.sha256(resp.body).hexdigest() != resp.sha256:
+        raise ValueError("sha256 da resposta diverge do corpo")  # contrato anterior de save_capture
     if (body != resp.body or hashlib.sha256(body).hexdigest() != resp.sha256
             or (url is not None and url != resp.final_url)
             or (fetched_at is not None and fetched_at != resp.fetched_at)

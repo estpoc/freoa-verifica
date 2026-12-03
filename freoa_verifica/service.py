@@ -787,6 +787,8 @@ class Verifica:
     ) -> ResolvedWork:
         if cancelado():
             raise Unavailable("orcamento")
+        if resposta is not None and not isinstance(resposta, Response):
+            resposta = None  # dublê sem recibo: segue o caminho dos argumentos (leitura estrita, sem marcador)
         if resposta is not None:
             repo.conferir_resposta_indexacao(resposta, body, source_id, url=url,
                                             fetched_at=fetched_at, content_type=content_type)
