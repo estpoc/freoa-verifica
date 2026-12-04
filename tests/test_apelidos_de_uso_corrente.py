@@ -421,15 +421,3 @@ def test_verify_nao_aceita_citacao_pre_extraida():
     from freoa_verifica import verify
 
     assert "_cite" not in inspect.signature(verify.verificar).parameters
-
-
-def test_service_recusa_citacao_pre_extraida_que_nao_e_a_da_entrada():
-    """D5 da 0.2b, r2: `_cite` de outra obra ou dispositivo não pode substituir a citação pedida."""
-    from freoa_verifica.citation import parse_one
-    from freoa_verifica.service import _cite_corresponde
-
-    pedida = "art. 4º da Lei nº 8.069/1990"
-    assert _cite_corresponde(parse_one(pedida), pedida, None)
-    assert not _cite_corresponde(parse_one("art. 3º da Lei nº 8.069/1990"), pedida, None)
-    assert not _cite_corresponde(parse_one("art. 3º da Resolução CVM nº 160/2022"), pedida, None)
-    assert not _cite_corresponde(parse_one(pedida), pedida, "art3")

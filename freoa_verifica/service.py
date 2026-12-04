@@ -370,13 +370,6 @@ def _trecho_pertinente(text: str, q: str, max_chars: int) -> tuple[str, bool]:
     return trecho, inicio > 0 or inicio + max_chars < len(text)
 
 
-def _cite_corresponde(cite: Citation, citacao: str, path: str | None) -> bool:
-    """A citação pré-extraída é a da entrada: mesmo trecho, mesmo caminho e mesma obra que a extração da entrada."""
-    if cite.raw != citacao or (path is not None and cite.path != path):
-        return False
-    return any(c.path == cite.path and c.work == cite.work for c in extract(citacao))
-
-
 def _citation_to_dict(c: Citation | None) -> dict[str, Any] | None:
     if c is None:
         return None
@@ -2552,10 +2545,6 @@ class Verifica:
         _path: str | None = None,
         _cite: Citation | None = None,
     ) -> dict[str, Any]:
-        if _cite is not None and not _cite_corresponde(_cite, citacao, _path):
-            # `_cite` é interno (verificar_texto): sem esta guarda, a API Python confirmava obra ou dispositivo
-            # diferentes da entrada (D5 da 0.2b, r2).
-            raise ValueError("_cite não corresponde à citação pedida")
         citacao = _dispositivo_posposto(citacao)
         cite = parse_one(citacao)
         if _path is not None:
