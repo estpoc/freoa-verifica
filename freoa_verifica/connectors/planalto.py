@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -189,7 +190,7 @@ class PlanaltoConnector(Connector):
             cand = self.resolve({"tipo": "LEI", "numero": 6404, "ano": 1976})
             assert cand is not None
             resp = self.fetch(cand)
-            texto = texto_do_response(resp, fonte="planalto")
+            texto = texto_do_response(resp)
             ok = "6.404" in texto or "6404" in texto
             probes.append(
                 HealthProbe("positivo", "ok" if ok else "failed", cand.url)
@@ -294,7 +295,7 @@ class PlanaltoConnector(Connector):
             except RecusaSessao as exc:
                 raise Unavailable(str(exc), "resposta_inesperada") from None
             guarda = ativa()
-            return guarda.executar(
+            resp = guarda.executar(
                 "GET", candidate.url, None, cacheavel=True,
                 baixar=lambda: transport.capturar_navegador(candidate.url, home=self.home),
                 revalidar=lambda resp: transport.revalidar_captura(
@@ -304,6 +305,7 @@ class PlanaltoConnector(Connector):
                 politica=("navegador_0098",),
                 cabecalhos={"\0modo": "navegador_identificado"},
             )
+            return replace(resp, padrao_da_fonte="planalto")
         urls = list(candidate.metadata.get("urls") or [])
         if candidate.url and candidate.url not in urls:
             urls.insert(0, candidate.url)
@@ -313,9 +315,10 @@ class PlanaltoConnector(Connector):
         for url in urls:
             # Repetição (502/503/504, falha antes do status) é política do transporte; aqui só se troca de URL.
             try:
-                return connector_fetch(url, hosts=self.hosts, path_prefixes=self.path_prefixes,
+                resp = connector_fetch(url, hosts=self.hosts, path_prefixes=self.path_prefixes,
                     mimes=self.mimes, user_agent=self.user_agent, timeout=180.0, fonte="planalto",
                     min_bytes_per_second=256, max_bytes=30 * 1024 * 1024, reclassificar=_reclassificar_recusa)
+                return replace(resp, padrao_da_fonte="planalto")
             except Unavailable as exc:
                 last_err = exc
                 if exc.reason != "http_404":
@@ -326,7 +329,7 @@ class PlanaltoConnector(Connector):
         from freoa_verifica.parsers.isolated import parse_ou_indisponivel
         # Texto da interpretação única (Content-Type do Response); os bytes seguem só para captura e hash (F-22).
         # Captura relida chega com o Content-Type persistido no recibo ou nem chega aqui (FIX18, decisão 0064).
-        return parse_ou_indisponivel("planalto", texto_do_response(resp, fonte="planalto"), 300.0, base_url=resp.final_url)
+        return parse_ou_indisponivel("planalto", texto_do_response(resp), 300.0, base_url=resp.final_url)
 
     def resolve_alterador_date(self, tipo: str, numero: int | str, ano: int) -> str | None:
         """Resolve data completa via Senado quando o Planalto cita só o ano."""

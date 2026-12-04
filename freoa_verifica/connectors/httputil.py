@@ -46,16 +46,26 @@ def connector_fetch(
     def baixar(**extra: Any) -> Response:
         from freoa_verifica.assistida.indicacao import observar_tentativa
 
+        marca = _transporte.TENTATIVA_EMITIDA.set({"emitida": False})  # por tentativa; restaurada ao sair (chamadas aninhadas)
         try:
             resposta = _connector_fetch(url, **extra, **kw)
-            observar_tentativa(url, metodo=kw.get("method", "GET"), user_agent=kw.get("user_agent", "identified"))
+            if _transporte.TENTATIVA_EMITIDA.get()["emitida"]:
+                observar_tentativa(url, metodo=kw.get("method", "GET"), user_agent=kw.get("user_agent", "identified"))
             return resposta
         except Unavailable as exc:
             final = reclassificar(exc) if reclassificar is not None else exc
-            observar_tentativa(url, metodo=kw.get("method", "GET"), user_agent=kw.get("user_agent", "identified"), erro=final)
+            if _transporte.TENTATIVA_EMITIDA.get()["emitida"]:
+                observar_tentativa(
+                    url,
+                    metodo=kw.get("method", "GET"),
+                    user_agent=kw.get("user_agent", "identified"),
+                    erro=final,
+                )
             if final is exc:
                 raise
             raise final from exc
+        finally:
+            _transporte.TENTATIVA_EMITIDA.reset(marca)
 
     guarda = guarda_ativa()
     if guarda is None:

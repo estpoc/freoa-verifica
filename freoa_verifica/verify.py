@@ -31,6 +31,7 @@ from freoa_verifica.textcmp import ALGO_VERSION as TEXTCMP_VERSION
 from freoa_verifica.textcmp import compare
 from freoa_verifica.texto_resposta import ORIGEM_LEGADO, ORIGEM_PADRAO_FONTE
 from freoa_verifica.aliases import WorkKey
+from freoa_verifica.transport import Response
 
 POLICY_VERSION = "verify-r5-1"
 ALGO_VERSIONS = {
@@ -1233,13 +1234,14 @@ def populate_from_parsed(
     work_key: WorkKey,
     document: ParsedDocument,
     body: bytes,
-    url: str,
+    url: str | None = None,
     fetched_at: str | None = None,
     work_date: str | None = None,
     label: str | None = None,
     home=None,
     fts_alvo: str = "fts_redaction",
     content_type: str | None = None,
+    resposta: Response | None = None,
 ) -> ResolvedWork:
     """Persiste obra parseada no repositório e devolve ResolvedWork.
 
@@ -1253,9 +1255,19 @@ def populate_from_parsed(
     from freoa_verifica.identity import validate_identity
     validate_identity(work_key, document, work_date)
 
+    if resposta is not None:
+        from freoa_verifica.texto_resposta import content_type_do_response
+
+        store_repo.conferir_resposta_indexacao(resposta, body, source_id, url=url,
+                                              fetched_at=fetched_at, content_type=content_type)
+        url = resposta.final_url
+        fetched_at = resposta.fetched_at
+        content_type = content_type_do_response(resposta)
+    if url is None:
+        raise ValueError("url ausente")
     fetched = fetched_at or datetime.now(timezone.utc).isoformat()
     digest = hashlib.sha256(body).hexdigest()
-    resp = Response(
+    resp = resposta or Response(
         url=url,
         final_url=url,
         status=200,
@@ -1269,7 +1281,7 @@ def populate_from_parsed(
     )
     # Modelo de fonte reprocessável só com decisão de interpretação; sem ela, nada se grava (F-26, decisão 0066).
     if source_id in store_repo.FONTES_COMPILADAS and not store_repo.decisao_registrada(
-            *store_repo.interpretacao_do_recibo(resp, fonte="planalto" if source_id == "planalto" else None)[1:]):
+            *store_repo.interpretacao_do_recibo(resp)[1:]):
         raise store_repo.interpretacao_indisponivel(digest, url)
 
     # garante source

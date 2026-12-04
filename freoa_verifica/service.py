@@ -776,16 +776,26 @@ class Verifica:
         work_key: WorkKey,
         document: ParsedDocument,
         body: bytes,
-        url: str,
+        url: str | None = None,
         fetched_at: str | None = None,
         work_date: str | None = None,
         label: str | None = None,
         fts_alvo: str = "fts_redaction",
         content_type: str | None = None,
         descoberta_camara=None,
+        resposta: Response | None = None,
     ) -> ResolvedWork:
         if cancelado():
             raise Unavailable("orcamento")
+        if resposta is not None and not isinstance(resposta, Response):
+            resposta = None  # dublê sem recibo: segue o caminho dos argumentos (leitura estrita, sem marcador)
+        if resposta is not None:
+            repo.conferir_resposta_indexacao(resposta, body, source_id, url=url,
+                                            fetched_at=fetched_at, content_type=content_type)
+            url, fetched_at = resposta.final_url, resposta.fetched_at
+            content_type = content_type_do_response(resposta)
+        if url is None:
+            raise ValueError("url ausente")
         if source_id == "camara_legin":
             if descoberta_camara is None:
                 # Redução de escopo (0082, D1, r3): sem o conector da unidade não há recibo
@@ -834,6 +844,7 @@ class Verifica:
             home=self.home,
             fts_alvo=fts_alvo,
             content_type=content_type,
+            resposta=resposta,
         )
         if cancelado():
             raise Unavailable("orcamento")
@@ -1205,13 +1216,19 @@ class Verifica:
         """
         from freoa_verifica.transport import Response
 
+        if row['modalidade_acesso'] == 'navegador_automatizado':
+            try:
+                repo.conferir_recibo_navegador(row)
+            except (ValueError, TypeError, KeyError):
+                raise _InterpretacaoIndisponivel('recibo_assistido_invalido') from None
         headers = json.loads(row['headers_json'] or '{}')
         recibo = (row['content_type'], row['codificacao'], row['origem_da_codificacao'])
         ctype = recibo[0] or headers.get('content-type')
         body = blobs.get_blob(row['sha256'], home=self.home)
         response = Response(row['url'], row['final_url'], row['status'], headers, body, row['sha256'],
-                            row['fetched_at'], [], row['mime'], content_type=ctype or "")
-        decisao = repo.interpretacao_do_recibo(response, fonte="planalto" if row['source_id'] == "planalto" else None)
+                            row['fetched_at'], [], row['mime'], content_type=ctype or "",
+                            padrao_da_fonte=row['source_id'] if recibo[2] == ORIGEM_PADRAO_FONTE else None)
+        decisao = repo.interpretacao_do_recibo(response)
         if decisao == (None, None, None) and not ctype:
             padrao = interpretar_legado_padrao(body, row['source_id'])
             if padrao is not None:
@@ -1339,6 +1356,7 @@ class Verifica:
                     work_key=work,
                     document=parsed,
                     body=resp.body,
+                    **({"resposta": resp} if cid != "camara_legin" else {}),
                     content_type=content_type_do_response(resp),
                     url=resp.final_url or resp.url,
                     fetched_at=resp.fetched_at,
@@ -1695,6 +1713,7 @@ class Verifica:
                     work_key=wk,
                     document=parsed,
                     body=resp.body,
+                    **({"resposta": resp} if connector.id != "camara_legin" else {}),
                     content_type=content_type_do_response(resp),
                     url=resp.final_url or resp.url,
                     fetched_at=resp.fetched_at,
@@ -2804,10 +2823,12 @@ class Verifica:
         if not cap or not cap["sha256"]:
             raise SourceUnavailable("EVIDENCIA_AUSENTE")
         try:
+            if cap["modalidade_acesso"] == "navegador_automatizado":
+                repo.conferir_recibo_navegador(cap)
             blobs.authenticate_blob(cap["sha256"], home=self.home)
         except FileNotFoundError:
             raise SourceUnavailable("EVIDENCIA_AUSENTE")
-        except (blobs.BlobCorruption, ValueError, OSError):
+        except (blobs.BlobCorruption, ValueError, TypeError, KeyError, OSError):
             raise SourceUnavailable("EVIDENCIA_CORROMPIDA")
 
     def _rebaixar_busca(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -2828,6 +2849,9 @@ class Verifica:
             for item in value:
                 self._authenticate_output(item)
         elif isinstance(value, dict):
+            if (value.get("status") == "indisponivel" and value.get("motivo") == "recibo_assistido_invalido"
+                    and set(value) == {"status", "capture_id", "motivo"}):
+                return  # recusa ja conferida por obter_evidencia; preservar contrato sem emitir texto
             if value.get("nao_indexado"):  # candidato de metadados: não afirma identidade/texto/vigência
                 return
             capture = value.get("capture_id")
@@ -4076,8 +4100,7 @@ class Verifica:
             try:
                 recibo_assistido = json.loads(cap["assistida_json"])
                 if cap.get("modalidade_acesso") == "navegador_automatizado":
-                    from freoa_verifica.assistida.automatizada import conferir_recibo
-                    conferir_recibo(recibo_assistido, cap["final_url"])
+                    repo.conferir_recibo_navegador(cap)
                     v = None
                 else:
                     v = conferir_recibo_assistido(recibo_assistido, cap["source_id"], cap["final_url"])
@@ -4156,8 +4179,27 @@ class Verifica:
                         },
                     }
                 conferida = padrao
-        text = conferida.texto if conferida is not None else texto_para_exibicao(
-            body, ctype, fonte="planalto" if cap.get("source_id") == "planalto" else None)
+        if cap.get("origem_da_codificacao") == ORIGEM_PADRAO_FONTE:
+            from freoa_verifica.texto_resposta import interpretar
+            from freoa_verifica.transport import RespostaInvalida
+
+            try:
+                decisao = interpretar(body, ctype, fonte=cap["source_id"])
+                if (decisao.codificacao, decisao.origem) != (cap.get("codificacao"), cap["origem_da_codificacao"]):
+                    raise ValueError
+            except (RespostaInvalida, ValueError):
+                return {
+                    "status": "indisponivel", "capture_id": capture_id, "motivo": "interpretacao_divergente",
+                    "metadados": {
+                        "url": cap.get("url"), "final_url": cap.get("final_url"),
+                        "fetched_at": cap.get("fetched_at"), "sha256": cap.get("sha256"),
+                        "mime": cap.get("mime"), "status_http": cap.get("status"),
+                        "source_id": cap.get("source_id"), "size": cap.get("size"),
+                    },
+                }
+            text = decisao.texto
+        else:
+            text = conferida.texto if conferida is not None else texto_para_exibicao(body, ctype)
         if not text:
             text = f"[binário {cap.get('mime') or 'application/octet-stream'}; {len(body)} bytes]"
         slice_ = text[offset : offset + max_chars]
@@ -4356,8 +4398,7 @@ class Verifica:
         }
 
     def listar_fontes(self) -> dict[str, Any]:
-        from freoa_verifica.assistida.indicacao import cobertura
-        from freoa_verifica.assistida.perfis import PERFIS
+        from freoa_verifica.assistida.indicacao import cobertura, rotulo_sessao_assistida
 
         fontes = []
         for cid, cls in registry().items():
@@ -4386,7 +4427,7 @@ class Verifica:
                     "capacidade": capacidade,
                     "recorte_acervo": recorte,
                     "tipos_documento": _tipos_documento(coverage),
-                    "sessao_assistida": "disponivel" if cid in PERFIS else "nao_aplicavel",
+                    "sessao_assistida": rotulo_sessao_assistida(cid),
                     "cobertura": coverage,
                     "ultimo_health": last,
                     "circuito": circuit,

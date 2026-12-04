@@ -96,7 +96,7 @@ def test_http_planalto_lsa_sem_declaracao(monkeypatch, tmp_path):
         with Verifica(tmp_path / "h") as svc:
             rw = svc.indexar_obra(source_id="planalto", work_key=WorkKey("federal", "lei", "6404", 1976),
                                  document=con.parse(resp), body=resp.body, url=resp.final_url,
-                                 fetched_at=resp.fetched_at, content_type=resp.content_type)
+                                 fetched_at=resp.fetched_at, content_type=resp.content_type, resposta=resp)
             assert rw.proveniencia == {"interpretacao": ORIGEM}
             cap = svc.conn.execute("SELECT codificacao, origem_da_codificacao FROM capture WHERE id=?",
                                    (rw.capture_id,)).fetchone()

@@ -59,12 +59,10 @@ def test_0099_porta_navegador_lsa_recibo_derivado_e_proveniencia(tmp_path, monke
             with da_chamada():
                 obtida = con.fetch(cand)
                 doc = con.parse(obtida)
-            svc.conn.execute("INSERT INTO source(id, authority, profile, hosts_json) "
-                             "VALUES ('planalto','Planalto','planalto','[]')")
-            repo.save_capture(svc.conn, obtida, "planalto", home=tmp_path)
             svc.indexar_obra(source_id="planalto", work_key=WorkKey("federal", "lei", "6404", 1976),
                              document=doc, body=obtida.body, content_type=obtida.content_type,
-                             url=obtida.final_url, fetched_at=obtida.fetched_at, label="Lei 6.404/1976")
+                             url=obtida.final_url, fetched_at=obtida.fetched_at, label="Lei 6.404/1976",
+                             resposta=obtida)
             disp = svc.obter_dispositivo("art. 1º da Lei 6.404/1976")
             assert disp["status"] == "encontrada", disp
             assert disp["proveniencia"]["interpretacao"] == ORIGEM_PADRAO_FONTE
@@ -519,8 +517,10 @@ def test_cache_guarda_conserva_identidade_navegador(tmp_path, monkeypatch):
         cand = con.resolve({"tipo": "LEI", "numero": 6404, "ano": 1976})
         cand = replace(cand, url=URL)
         with da_chamada():
-            assert con.fetch(cand) is resp
-            assert con.fetch(cand) is resp
+            for _ in range(2):
+                obtida = con.fetch(cand)
+                assert obtida == replace(resp, padrao_da_fonte="planalto")
+                assert obtida.navegador_automatizado is resp.navegador_automatizado
         assert len(chamadas) == 1
     finally:
         ad.descartar()
