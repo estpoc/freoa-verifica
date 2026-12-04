@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import codecs
 import re
+import sys
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
+from threading import Lock
 
 _BOMS: tuple[tuple[bytes, str], ...] = (  # UTF-32 antes de UTF-16: o BOM LE de 32 começa com o de 16
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -623,8 +626,61 @@ def arvore_html(corpo: bytes | str, content_type: str | None = None, *, paridade
     return lxml_html.fromstring(texto)
 
 
+_MEMO_ORCAMENTO = 64 * 1024**2
+_MEMO_ADMISSAO = 8 * 1024**2
+_memo_normalizacao: OrderedDict[str, str] = OrderedDict()
+_memo_normalizacao_lock = Lock()
+_memo_normalizacao_contadores = dict(bytes=0, acertos=0, faltas=0, recusadas=0, expulsoes=0)
+
+
+def _memo_normalizacao_estatisticas() -> dict[str, int]:
+    """Snapshot sem textos retidos; bytes são a soma getsizeof(entrada) + getsizeof(resultado)."""
+    with _memo_normalizacao_lock:
+        return {**_memo_normalizacao_contadores, "itens": len(_memo_normalizacao),
+                "orcamento": _MEMO_ORCAMENTO, "admissao": _MEMO_ADMISSAO}
+
+
+def _memo_normalizacao_limpar() -> None:
+    """Descarta entradas/resultados e zera contadores atomicamente (inclusive para testes)."""
+    with _memo_normalizacao_lock:
+        _memo_normalizacao.clear()
+        for chave in _memo_normalizacao_contadores:
+            _memo_normalizacao_contadores[chave] = 0
+
+
 def normalizar_para_busca(texto: str) -> str:
-    """NFKC, casefold e sem acentos: forma em que marcadores e texto são comparados."""
+    """NFKC, casefold e sem acentos, com LRU por igualdade da própria str (0104).
+
+    O orçamento conta entrada E resultado com sys.getsizeof, incluindo seus cabeçalhos,
+    mesmo quando são o mesmo objeto. Não mede RSS, estruturas do OrderedDict ou temporários
+    da normalização. Retenção só em memória, até expulsão/limpeza; não guarda aprovação.
+    64 MiB comportam vários corpos oficiais; 8 MiB por par evitam que um corpo monopolize
+    o cache. Sem configuração por ambiente. O lock cobre também o cálculo: faltas iguais
+    concorrentes não duplicam admissão, e limpeza/estatísticas são consistentes.
+    """
+    with _memo_normalizacao_lock:
+        contadores = _memo_normalizacao_contadores
+        if texto in _memo_normalizacao:
+            contadores["acertos"] += 1
+            _memo_normalizacao.move_to_end(texto)
+            return _memo_normalizacao[texto]
+        contadores["faltas"] += 1
+        resultado = _normalizar_sem_memo(texto)
+        tamanho = sys.getsizeof(texto) + sys.getsizeof(resultado)
+        if tamanho > min(_MEMO_ADMISSAO, _MEMO_ORCAMENTO):
+            contadores["recusadas"] += 1
+            return resultado
+        while contadores["bytes"] + tamanho > _MEMO_ORCAMENTO:
+            entrada, saida = _memo_normalizacao.popitem(last=False)
+            contadores["bytes"] -= sys.getsizeof(entrada) + sys.getsizeof(saida)
+            contadores["expulsoes"] += 1
+        _memo_normalizacao[texto] = resultado
+        contadores["bytes"] += tamanho
+        return resultado
+
+
+def _normalizar_sem_memo(texto: str) -> str:
+    """Transformação pura; também permite confrontar execução sem cache nos testes."""
     base = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", texto).casefold())
     # Regex dos combinantes presentes evita o custo de translate dependente da versão do Python.
     remover = "".join(c for c in set(base) if unicodedata.combining(c))
