@@ -626,7 +626,6 @@ def verificar(
     _path: str | None = None,
     persistir: bool = True,
     apelidos_novos: bool = False,
-    _cite: Citation | None = None,
 ) -> VerificationResult:
     """Verifica citação nas dimensões identity/text/temporal/support.
 
@@ -643,8 +642,6 @@ def verificar(
     cite = parse_one(citacao, apelidos_novos=apelidos_novos)
     if _path is not None:
         cite = next((c for c in extract(citacao, apelidos_novos=apelidos_novos) if c.path == _path), None)
-    if _cite is not None:
-        cite = _cite  # citação já extraída (confiança e marcas do texto inteiro), em vez de reanalisar o recorte
     if cite is None:
         # tenta extract e pega norma
         cites = extract(citacao, apelidos_novos=apelidos_novos)

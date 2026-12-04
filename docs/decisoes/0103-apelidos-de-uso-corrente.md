@@ -80,3 +80,18 @@ serialização e a conferência da tabela são da Task 0.2.
 
 `tests/test_apelidos_de_uso_corrente.py` (parte a, em vigor); `tests/test_apelidos_de_uso_corrente_fachada.py`
 (parte de `service.py`, `skip` até a 5.7); `tests/test_citacao_composta_*.py` e `tests/test_0094_*.py` (regressão).
+
+
+## Revisão do Fable (0.2b, após a auditoria D5 r1)
+
+Opção B, com travas: a conferência das 14 linhas de `_CODIGOS_E_LEIS` contra a epígrafe da própria obra, por
+captura oficial pela rota 0098, com hash e registro, deixa de ser condição de aceite da 69a e passa a ser
+**pré-condição bloqueante da Task 5.7**: o opt-in não liga em fachada alguma antes de 14/14 conferidas; linha
+divergente é corrigida ou retirada antes; não se liga parcialmente. Nenhuma linha é dada por verificada agora
+(10 sem captura no repositório; 4 só por citação em outro ato, que não substitui a epígrafe). Travas na 69a:
+`_cite` removido de `verify.py` (volta na 5.7 com validação de correspondência com a entrada e o opt-in) e teste
+que falha se `service.py` ligar o opt-in.
+
+**Pendência nominal (5.7):** epígrafes de Código Penal, Código de Processo Penal, CLT, CTN, ECA, Estatuto da Cidade,
+LINDB, CTB, Código Eleitoral, Lei de Improbidade Administrativa, Estatuto da Pessoa Idosa, Marco Civil da Internet,
+Código Penal Militar e Código de Processo Penal Militar.

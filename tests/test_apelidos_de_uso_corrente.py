@@ -395,3 +395,29 @@ def test_verify_direto_citacao_provavel_por_apelido_novo_nunca_vira_verified(tmp
     with _eca_indexado(tmp_path, monkeypatch) as svc:
         direto = verify.verificar(texto, repo=None, resolver=svc._resolver_adapter(), persistir=False, apelidos_novos=True)
     assert direto.identity.status != "verified" and direto.citation.confidence == "provavel"
+
+
+def test_nenhuma_fachada_liga_o_opt_in_dos_apelidos_novos():
+    """Trava da 69a (revisão do Fable, 0.2b): o opt-in só liga na Task 5.7, depois das 14 epígrafes conferidas."""
+    import ast
+    import inspect
+
+    from freoa_verifica import service
+
+    arvore = ast.parse(inspect.getsource(service))
+    ligados = [
+        n.lineno
+        for n in ast.walk(arvore)
+        if isinstance(n, ast.keyword) and n.arg == "apelidos_novos"
+        and not (isinstance(n.value, ast.Constant) and n.value.value is False)
+    ]
+    assert ligados == [], f"service.py liga apelidos_novos nas linhas {ligados}"
+
+
+def test_verify_nao_aceita_citacao_pre_extraida():
+    """`_cite` saiu da 69a: permitia confirmar dispositivo e obra diferentes da entrada (D5, 0.2b r1)."""
+    import inspect
+
+    from freoa_verifica import verify
+
+    assert "_cite" not in inspect.signature(verify.verificar).parameters
