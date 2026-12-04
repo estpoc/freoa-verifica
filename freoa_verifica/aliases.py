@@ -28,8 +28,34 @@ _CF = WorkKey("federal", "constituicao", "1988", 1988)
 # LRF é ambíguo: Lei 11.101/2005 (falências) vs LC 101/2000 (responsabilidade fiscal).
 LRF_CANDIDATES: tuple[WorkKey, WorkKey] = (_LRF_FALENCIAS, _LRF_RESPONSABILIDADE)
 
+# Códigos e leis de uso corrente com alvo inequívoco: (obra, nomes). "Lei de Licitações" fica de fora (8.666 x 14.133).
+# O Código Penal Militar e o Código de Processo Penal Militar entram só para não serem lidos como o Código Penal e o CPP.
+_CODIGOS_E_LEIS: tuple[tuple[WorkKey, tuple[str, ...]], ...] = (
+    (WorkKey("federal", "decreto_lei", "2848", 1940), ("Código Penal", "CP")),
+    (WorkKey("federal", "decreto_lei", "3689", 1941), ("Código de Processo Penal", "CPP")),
+    (WorkKey("federal", "decreto_lei", "1001", 1969), ("Código Penal Militar", "CPM")),
+    (WorkKey("federal", "decreto_lei", "1002", 1969), ("Código de Processo Penal Militar", "CPPM")),
+    (WorkKey("federal", "decreto_lei", "5452", 1943), ("Consolidação das Leis do Trabalho", "CLT")),
+    (WorkKey("federal", "lei", "5172", 1966), ("Código Tributário Nacional", "CTN")),
+    (WorkKey("federal", "lei", "8069", 1990), ("Estatuto da Criança e do Adolescente", "ECA")),
+    (WorkKey("federal", "lei", "10257", 2001), ("Estatuto da Cidade",)),
+    (WorkKey("federal", "decreto_lei", "4657", 1942), ("Lei de Introdução às Normas do Direito Brasileiro", "LINDB")),
+    (WorkKey("federal", "lei", "9503", 1997), ("Código de Trânsito Brasileiro", "CTB")),
+    (WorkKey("federal", "lei", "4737", 1965), ("Código Eleitoral",)),
+    (WorkKey("federal", "lei", "8429", 1992), ("Lei de Improbidade Administrativa", "Lei de Improbidade")),
+    (WorkKey("federal", "lei", "10741", 2003), ("Estatuto da Pessoa Idosa", "Estatuto do Idoso")),
+    (WorkKey("federal", "lei", "12965", 2014), ("Marco Civil da Internet",)),
+)
+
+# Nomes (dobrados) que também designaram um código anterior de mesmo nome (Código Penal de 1890, códigos de processo penal
+# estaduais, Códigos Eleitorais de 1932 e 1950...). Sem a data de origem o nome não diz qual é: a citação fica sempre `provavel`.
+APELIDOS_COM_ANTECESSOR: frozenset[str] = frozenset(
+    {"codigo penal", "cp", "codigo de processo penal", "cpp", "codigo penal militar", "cpm",
+     "codigo de processo penal militar", "cppm", "codigo eleitoral"}
+)
+
 # Apelidos curtos que exigem contexto normativo (art., §, inciso, do/da).
-CONTEXT_REQUIRED_ALIASES: frozenset[str] = frozenset({"cc", "cf"})
+CONTEXT_REQUIRED_ALIASES: frozenset[str] = frozenset({"cc", "cf", "cp", "cpp", "eca", "ctb", "cpm", "cppm"})
 
 ALIASES: dict[str, WorkKey] = {
     "lei das s.a.": _LSA,
@@ -101,6 +127,25 @@ ALIAS_SURFACES: list[tuple[str, WorkKey]] = [
     ("CF/88", _CF),
     ("CF", _CF),
 ]
+
+
+def _sem_acento(text: str) -> str:
+    import unicodedata
+
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+# Os apelidos acima NÃO entram em `ALIASES` nem em `ALIAS_SURFACES`: o extrator os reconhece numa segunda passada que não altera
+# nada do que a primeira emite (ver `citation.extract`). Só a citação isolada confirma o artigo; os que o projeto já tinha não mudam.
+ALIASES_NOVOS: dict[str, WorkKey] = {}
+ALIAS_SURFACES_NOVOS: list[tuple[str, WorkKey]] = []
+for _obra, _nomes in _CODIGOS_E_LEIS:
+    for _nome in _nomes:
+        ALIASES_NOVOS[" ".join(_sem_acento(_nome).lower().split())] = _obra
+        ALIAS_SURFACES_NOVOS.append((_nome, _obra))
+        if _sem_acento(_nome) != _nome:
+            ALIAS_SURFACES_NOVOS.append((_sem_acento(_nome), _obra))
+APELIDOS_NOVOS: frozenset[str] = frozenset(ALIASES_NOVOS)
 
 
 def fold_alias(text: str) -> str:

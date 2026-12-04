@@ -625,6 +625,8 @@ def verificar(
     *,
     _path: str | None = None,
     persistir: bool = True,
+    apelidos_novos: bool = False,
+    _cite: Citation | None = None,
 ) -> VerificationResult:
     """Verifica citação nas dimensões identity/text/temporal/support.
 
@@ -638,12 +640,14 @@ def verificar(
     today = today_sp()
     is_historical = not _is_current_query(data, today)
 
-    cite = parse_one(citacao)
+    cite = parse_one(citacao, apelidos_novos=apelidos_novos)
     if _path is not None:
-        cite = next((c for c in extract(citacao) if c.path == _path), None)
+        cite = next((c for c in extract(citacao, apelidos_novos=apelidos_novos) if c.path == _path), None)
+    if _cite is not None:
+        cite = _cite  # citação já extraída (confiança e marcas do texto inteiro), em vez de reanalisar o recorte
     if cite is None:
         # tenta extract e pega norma
-        cites = extract(citacao)
+        cites = extract(citacao, apelidos_novos=apelidos_novos)
         if _path is None:
             cite = next((c for c in cites if c.kind == "norma"), cites[0] if cites else None)
 
@@ -1091,6 +1095,16 @@ def _result_to_json(result: VerificationResult) -> dict[str, Any]:
     return out
 
 
+def _respeitar_confianca_do_apelido_novo(result: VerificationResult) -> None:
+    """Citação por apelido de uso corrente que a extração marcou `provavel` nunca sai `verified` (nem grava recibo assim)."""
+    c = result.citation
+    if c is None or not c.apelido_novo or c.confidence != "provavel" or result.identity.status != "verified":
+        return
+    result.identity.status, result.identity.reason_code = "unknown", "ASSOCIACAO_REQUER_CONFERENCIA"
+    result.text.status, result.text.reason_code = "not_assessed", "ASSOCIACAO_REQUER_CONFERENCIA"
+    result.temporal.status, result.temporal.reason_code = "unknown", "ASSOCIACAO_REQUER_CONFERENCIA"
+
+
 def _persist(
     conn: sqlite3.Connection | None,
     citacao: str,
@@ -1099,6 +1113,7 @@ def _persist(
     modo: str,
     result: VerificationResult,
 ) -> VerificationResult:
+    _respeitar_confianca_do_apelido_novo(result)
     if conn is not None:
         result.run_id = persistir_resultado(conn, citacao, trecho, data, modo, _result_to_json(result))
     return result
