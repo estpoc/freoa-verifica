@@ -656,7 +656,8 @@ def normalizar_para_busca(texto: str) -> str:
     O orçamento debita, por entrada, o custo conservador de _custo_memo, guardado com o item e
     devolvido na expulsão. Não mede estruturas do OrderedDict nem temporários da normalização. Retenção só em memória, até expulsão/limpeza; não guarda aprovação.
     O custo é teto conservador (≈ 9 vezes o tamanho real de um corpo Latin-1): 192 MiB de teto
-    correspondem a algumas dezenas de MiB efetivos; 24 MiB por par admitem corpos oficiais de
+    retiveram ~36 a 54 MiB reais com corpos da Câmara (no pior caso, até o teto); 24 MiB por par
+    admitem corpos oficiais de
     até ~1 milhão de caracteres e evitam que um corpo monopolize o cache. Sem configuração por ambiente. O lock cobre também o cálculo: faltas iguais
     concorrentes não duplicam admissão, e limpeza/estatísticas são consistentes.
     """

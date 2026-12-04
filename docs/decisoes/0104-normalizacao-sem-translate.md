@@ -64,7 +64,7 @@ a própria `str`, comparada por igualdade, e o resultado é `str`. Colisões de 
 não substituem a comparação de igualdade. Não há persistência nem configuração
 por ambiente; as strings ficam retidas até expulsão ou limpeza.
 
-O LRU admite pares de custo até **24 MiB** e tem orçamento agregado de **192 MiB** (valores revistos na rodada 2 da auditoria: com a reserva conservadora, o custo de um corpo Latin-1 é cerca de nove vezes o tamanho real, e os limites de 8 e 64 MiB recusariam os corpos da Câmara, anulando o ganho; o retido real fica em algumas dezenas de MiB).
+O LRU admite pares de custo até **24 MiB** e tem orçamento agregado de **192 MiB** (valores revistos na rodada 2 da auditoria: com a reserva conservadora, o custo de um corpo Latin-1 é cerca de nove vezes o tamanho real, e os limites de 8 e 64 MiB recusariam os corpos da Câmara, anulando o ganho; na amostra da Câmara o retido real ficou entre 36 e 54 MiB; no pior caso, com representações internas forçadas por extensão nativa, chega perto do teto de 192 MiB).
 Cada par custa, para entrada e resultado, `sys.getsizeof(s) + 8 * len(s) + 8`: o tamanho
 atual mais a reserva das representações UTF-8 e `wchar_t` (3.11) que o CPython pode criar depois
 e reter no objeto; conta ambos mesmo quando compartilham identidade (redação após as rodadas 1 e 2
