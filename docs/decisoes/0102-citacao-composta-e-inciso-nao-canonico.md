@@ -17,10 +17,14 @@ Reproduzidos na main (1.4.0a13) pela triagem da Task 0.2: nenhum commit posterio
 
 ## Decisão
 
-1. **Citação composta.** Se o `raw` da citação escreve mais de um `art. N` distinto e o caminho tem parágrafo, inciso ou
+1. **Citação composta.** Se o `raw` da citação escreve `art. N` mais de uma vez e o caminho tem parágrafo, inciso ou
    alínea, ou se saíram menos citações do que artigos escritos, a citação deixa de ser `exata`: `confidence` vira
    `provavel` e `flags` ganha `CITACAO_COMPOSTA` (`"citacao_composta"`).
-   Repetições do mesmo artigo contam uma vez: `art. 4º e art. 4º` permanece `exata`.
+   Conta-se cada ocorrência, com ordinal e sufixo (`art. 4º-A` não é `art. 4º`). Repetir o artigo com
+   dispositivos distintos (`art. 109, inciso I e art. 109, inciso II`) é composição; a repetição literal
+   (`art. 4º e art. 4º`) também rebaixa, recusa em excesso aceita por ser rara e fail-closed. Na rodada 1
+   da auditoria a contagem passou a artigos distintos, o que liberou `art109.inc1` como `verified` na
+   composição do mesmo artigo (rodada 2, bloqueador); a contagem por ocorrência é a correção.
 2. **Inciso não canônico.** A guarda confere o grupo do match que efetivamente originou o inciso contra
    `int_to_roman(N)`, incluindo a parte romana de componentes com sufixo (`incN-A`). A validação acompanha o
    caminho até a criação da citação; sem origem validada, a citação vira `provavel` com a marca
@@ -35,7 +39,7 @@ Reproduzidos na main (1.4.0a13) pela triagem da Task 0.2: nenhum commit posterio
 ## Fundamento
 
 1. **Só restringe.** A regra só troca `exata` por `provavel` e acrescenta marca; não cria caminho, não move texto e
-   não toca `service.py`, `verify.py`, MCP ou contrato. Não pode produzir `verified` a mais. A triagem sondou doze
+   não toca `service.py`, `verify.py`, MCP ou contrato. Não pode produzir `verified` a mais, desde que a contagem seja por ocorrência (ver item 1 da Decisão). A triagem sondou doze
    formas corretas de citar: nenhuma mudou, exceto `art. 186 e art. 927, parágrafo único, do Código Civil`, que
    emitia o parágrafo do art. 927 no art. 186 (o caminho errado, que é o objetivo corrigir).
 2. O caminho confirmado tem de ser um dispositivo que o texto escreveu (regra 1 do AGENTS.md: `verified` exige

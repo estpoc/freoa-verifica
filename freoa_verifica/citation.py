@@ -512,20 +512,26 @@ _COORDENACAO_ORACAO = re.compile(r"(?:^|\s+)e\s+", re.I)
 # Lei X" saía só o art. 4º) e inciso em romano não canônico ("inciso IIV" saía `inc5`; "IIII", `inc4`).
 CITACAO_COMPOSTA = "citacao_composta"
 INCISO_NAO_CANONICO = "inciso_nao_canonico"
-_ARTIGO_ESCRITO = re.compile(r"(?<![0-9A-Za-zÀ-ÿ])art(?:igo)?s?\.?\s*(\d+(?:\.\d{3})*(?:-[A-Za-z])?)", re.I)
+# Ordinal e sufixo fazem parte do número ("art. 4º-A" não é "art. 4º").
+_ARTIGO_ESCRITO = re.compile(
+    r"(?<![0-9A-Za-zÀ-ÿ])art(?:igo)?s?\.?\s*(\d+(?:\.\d{3})*)\s*[ºo°]?\s*(?:-\s*([A-Za-z]))?", re.I
+)
 
 
 def _dispositivo_que_o_texto_nao_escreveu(cite: Citation, citacoes_no_trecho: int = 1) -> str | None:
     """Motivo para a citação com caminho não sair `exata`, ou None.
 
-    - `citacao_composta`: o trecho escreve mais de um artigo (numeros distintos) e o caminho tem parágrafo, inciso
+    - `citacao_composta`: o trecho escreve `art.` mais de uma vez e o caminho tem parágrafo, inciso
       ou alínea (pendurado no primeiro artigo), ou saíram menos citações do que artigos escritos;
     A origem romana do inciso é validada em _device_to_paths, antes desta guarda.
 
     "arts. 3º e 4º da Lei X" (duas citações), "§ 2º do art. 8º", "art. 1º, § 1º, I, a" e a citação cujo trecho é só
     o do segundo artigo ("art. 4º ou art. 8º, inciso II, da Lei X" sai `art8.inc2`) não são alcançadas."""
     partes = cite.path.split("/")[-1].split(".")
-    artigos_escritos = len({n.replace(".", "").upper().lstrip("0") for n in _ARTIGO_ESCRITO.findall(cite.raw)})
+    # Conta ocorrências, não artigos distintos: "art. 109, inciso I e art. 109, inciso II" repete o artigo com
+    # dispositivos diferentes, e a citação emitida só leva o primeiro (D5 r2). A repetição literal
+    # ("art. 4º e art. 4º") também rebaixa: recusa em excesso, aceita por ser rara e fail-closed.
+    artigos_escritos = len(_ARTIGO_ESCRITO.findall(cite.raw))
     if artigos_escritos > 1 and (len(partes) > 1 or artigos_escritos > citacoes_no_trecho):
         return CITACAO_COMPOSTA
     return None

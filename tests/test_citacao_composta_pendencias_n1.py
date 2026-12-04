@@ -59,3 +59,17 @@ def test_artigo_intermediario_nao_desaparece_sem_aviso():
     assert {c.path for c in cites} == {"art4", "art8", "art9"} or (
         cites and all(c.confidence == "provavel" and CITACAO_COMPOSTA in c.flags for c in cites)
     ), [(c.path, c.confidence, c.flags) for c in cites]
+
+
+@pytest.mark.xfail(strict=True, reason=RAZAO)
+@pytest.mark.parametrize("texto, esperados", [
+    # hoje: art4 exata; o art. 4º-A some (o trecho da citação começa no segundo artigo; D5 r2, achado 2)
+    ("art. 4º-A e art. 4º da Lei nº 8.069/1990", {"art4-A", "art4"}),
+    # hoje: art4.par1 exata; o caput some (D5 r2, achado 3)
+    ("art. 4º, caput, e art. 4º, § 1º da Lei nº 8.069/1990", {"art4.caput", "art4.par1"}),
+])
+def test_dispositivo_omitido_no_mesmo_trecho_nao_fica_em_silencio(texto, esperados):
+    cites = _com_caminho(texto)
+    caminhos = {c.path for c in cites}
+    rebaixadas = cites and all(c.confidence != "exata" and CITACAO_COMPOSTA in c.flags for c in cites)
+    assert caminhos >= esperados or rebaixadas, [(c.path, c.confidence, c.flags) for c in cites]

@@ -17,6 +17,11 @@ def _com_caminho(texto):
     ("art. 4º e art. 8º, § 2º da Lei nº 8.069/1990", "art4.par2"),
     ("art. 4º e art. 8º, § 2º, do Código Civil", "art4.par2"),
     ("art. 4º e art. 8º da Lei nº 8.069/1990", "art4"),  # saía só metade do que foi citado
+    # mesmo artigo, dispositivos distintos: o inciso II sumia e o inciso I saía verified (D5 r2)
+    ("art. 109, inciso I e art. 109, inciso II da Lei nº 6.404/1976", "art109.inc1"),
+    ("art. 4º, § 1º e art. 4º, § 2º da Lei nº 8.069/1990", "art4.par1"),
+    # repetição literal: recusa em excesso aceita (fail-closed)
+    ("art. 4º e art. 4º da Lei nº 8.069/1990", "art4"),
 ])
 def test_citacao_composta_nunca_sai_exata(texto, caminho):
     cites = _com_caminho(texto)
@@ -40,7 +45,6 @@ def test_inciso_em_romano_nao_canonico_nunca_sai_exata(texto, caminho):
 
 
 @pytest.mark.parametrize("texto, esperado", [
-    ("art. 4º e art. 4º da Lei nº 8.069/1990", [("8069", "art4")]),
     ("art. 88, V, da Lei nº 8.069/1990", [("8069", "art88.inc5")]),
     ("art. 5º, LXXVIII, da Constituição Federal", [("1988", "art5.inc78")]),
     ("art. 5º, inciso LXXVIII, da Constituição Federal", [("1988", "art5.inc78")]),
