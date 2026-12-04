@@ -130,7 +130,7 @@ def eco(monkeypatch):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Eco)
     server.daemon_threads = True
     server.pedidos = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     _wire_local(monkeypatch, server.server_address[1])
     yield server
     server.shutdown()

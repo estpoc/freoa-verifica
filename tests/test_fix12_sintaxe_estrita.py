@@ -65,7 +65,7 @@ def _servidor(bytes_resposta: bytes):
         daemon_threads = True
 
     server = S(("127.0.0.1", 0), H)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server, pedidos
 
 

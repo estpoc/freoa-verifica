@@ -56,7 +56,7 @@ def _servidor(bruto: bytes):
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
     server.daemon_threads = True
     server.pedidos = 0
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server
 
 
