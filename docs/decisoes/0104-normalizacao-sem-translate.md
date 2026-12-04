@@ -41,3 +41,16 @@ continuam necessários para o avanço do marco.
 Sem mudança de saída, critérios de `verified`, detecção de desafio, revalidação
 documental, transporte ou cache. A reversão restaura a remoção por `translate`
 na mesma função, sem migração de dados.
+
+
+## Medição em Linux e limitação conhecida
+
+- Linux x86_64 (builds `uv`), `tests/test_il2c_r3.py -k "test_classe_todos and lib"`: antes 52 s (3.11) e 61 s
+  (3.12); depois 40 s (3.11) e 38 s (3.12). A razão 3.12/3.11 desse teste cai de 1,17 para 0,96. Microbenchmark da
+  remoção isolada em ~732 mil caracteres: `translate` 21,3 / 36,0 / 35,3 / 9,6 ms (3.11 a 3.14); `re.sub` 9,3 a
+  10,3 ms em todas.
+- Limitação (auditoria D5, achado médio): cada conjunto distinto de combinantes compila um padrão; alternar mais
+  conjuntos do que o cache de `re` comporta torna lotes de entradas curtas e variadas mais lentos que o `translate`.
+  Não ocorre no uso atual (único chamador em produção: `challenge.py`, sobre corpos de resposta HTTP, com poucos
+  conjuntos distintos). Se surgir chamador com milhares de textos curtos e variados, usar `translate` abaixo de um
+  limiar de tamanho.
