@@ -626,8 +626,8 @@ def arvore_html(corpo: bytes | str, content_type: str | None = None, *, paridade
     return lxml_html.fromstring(texto)
 
 
-_MEMO_ORCAMENTO = 64 * 1024**2
-_MEMO_ADMISSAO = 8 * 1024**2
+_MEMO_ORCAMENTO = 192 * 1024**2
+_MEMO_ADMISSAO = 24 * 1024**2
 _memo_normalizacao: OrderedDict[str, tuple[str, int]] = OrderedDict()
 _memo_normalizacao_lock = Lock()
 _memo_normalizacao_contadores = dict(bytes=0, acertos=0, faltas=0, recusadas=0, expulsoes=0)
@@ -655,8 +655,9 @@ def normalizar_para_busca(texto: str) -> str:
     contaminaria o resultado de chamadas comuns (D5, r1); vai direto à transformação, fora do lock.
     O orçamento debita, por entrada, o custo conservador de _custo_memo, guardado com o item e
     devolvido na expulsão. Não mede estruturas do OrderedDict nem temporários da normalização. Retenção só em memória, até expulsão/limpeza; não guarda aprovação.
-    64 MiB comportam vários corpos oficiais; 8 MiB por par evitam que um corpo monopolize
-    o cache. Sem configuração por ambiente. O lock cobre também o cálculo: faltas iguais
+    O custo é teto conservador (≈ 9 vezes o tamanho real de um corpo Latin-1): 192 MiB de teto
+    correspondem a algumas dezenas de MiB efetivos; 24 MiB por par admitem corpos oficiais de
+    até ~1 milhão de caracteres e evitam que um corpo monopolize o cache. Sem configuração por ambiente. O lock cobre também o cálculo: faltas iguais
     concorrentes não duplicam admissão, e limpeza/estatísticas são consistentes.
     """
     if type(texto) is not str:
@@ -683,10 +684,11 @@ def normalizar_para_busca(texto: str) -> str:
 
 
 def _custo_memo(entrada: str, resultado: str) -> int:
-    """Custo conservador do par: tamanho atual mais a representação UTF-8 que o CPython pode
-    criar depois e reter no próprio objeto (até 4 bytes por caractere, mais o terminador)."""
-    # Conta os dois mesmo quando são o mesmo objeto: superestima, nunca subestima.
-    return sum(sys.getsizeof(s) + 4 * len(s) + 1 for s in (entrada, resultado))
+    """Custo conservador do par: tamanho atual mais as representações que o CPython pode criar
+    depois e reter no próprio objeto: UTF-8 (até 4 bytes por caractere) e, no 3.11, `wchar_t`
+    (até 4 bytes por caractere), cada uma com terminador. Conta os dois mesmo quando são o mesmo
+    objeto: superestima, nunca subestima."""
+    return sum(sys.getsizeof(s) + 8 * len(s) + 8 for s in (entrada, resultado))
 
 
 def _normalizar_sem_memo(texto: str) -> str:

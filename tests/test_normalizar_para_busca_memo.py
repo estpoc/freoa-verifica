@@ -151,15 +151,34 @@ def test_subclasse_de_str_nao_entra_nem_contamina_o_cache():
     assert detect_challenge(status=200, body=b"captcha") is not None
     assert tr._memo_normalizacao_estatisticas()["itens"] == 1
 
+def _forcar_representacoes(s):
+    """Cria e retém no objeto as representações internas que a API C permite (UTF-8 sempre;
+    wchar_t no 3.11), como uma extensão nativa faria."""
+    import ctypes
 
-def test_custo_reserva_a_representacao_utf8_posterior():
-    """D5 r1: o CPython pode criar e reter a forma UTF-8 depois da admissão; o custo já a reserva
-    e a expulsão devolve exatamente o que foi debitado (contador nunca negativo)."""
-    texto = "\u6f22" * 1000
-    assert tr._custo_memo(texto, texto) >= sys.getsizeof(texto) + 4 * len(texto)
-    resultado = tr.normalizar_para_busca(texto)
-    texto.encode("utf-8"), resultado.encode("utf-8")
-    debitado = tr._memo_normalizacao_estatisticas()["bytes"]
+    nomes = ["PyUnicode_AsUTF8AndSize"]
+    if sys.version_info < (3, 12):
+        nomes.append("PyUnicode_AsUnicodeAndSize")
+    for nome in nomes:
+        api = getattr(ctypes.pythonapi, nome)
+        api.argtypes = [ctypes.py_object, ctypes.POINTER(ctypes.c_ssize_t)]
+        api.restype = ctypes.c_void_p
+        api(s, None)
+
+
+@pytest.mark.parametrize("unidade", ["a", "\u00e9", "\u6f22", "\U0001f600"])
+def test_orcamento_cobre_representacoes_internas_e_expulsao(monkeypatch, unidade):
+    """D5 r1 e r2: com UTF-8 (e wchar_t no 3.11) criados depois da admissão, o retido real nunca
+    passa do orçamento, e a expulsão LRU devolve o debitado (contador nunca negativo)."""
+    textos = [unidade * 500 + str(i) for i in range(6)]
+    monkeypatch.setattr(tr, "_MEMO_ORCAMENTO", 2 * tr._custo_memo(textos[0], tr._normalizar_sem_memo(textos[0])) + 64)
+    for texto in textos:
+        resultado = tr.normalizar_para_busca(texto)
+        _forcar_representacoes(texto)
+        _forcar_representacoes(resultado)
+        retido = sum(sys.getsizeof(k) + sys.getsizeof(v) for k, (v, _) in tr._memo_normalizacao.items())
+        stats = tr._memo_normalizacao_estatisticas()
+        assert 0 <= retido <= stats["bytes"] <= tr._MEMO_ORCAMENTO
+    assert tr._memo_normalizacao_estatisticas()["expulsoes"] >= 4
     tr._memo_normalizacao_limpar()
-    tr.normalizar_para_busca("x")
-    assert 0 < tr._memo_normalizacao_estatisticas()["bytes"] < debitado
+    assert tr._memo_normalizacao_estatisticas()["bytes"] == 0

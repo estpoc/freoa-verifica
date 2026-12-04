@@ -64,9 +64,11 @@ a própria `str`, comparada por igualdade, e o resultado é `str`. Colisões de 
 não substituem a comparação de igualdade. Não há persistência nem configuração
 por ambiente; as strings ficam retidas até expulsão ou limpeza.
 
-O LRU admite pares de até **8 MiB** e tem orçamento agregado de **64 MiB**.
-Cada par custa `sys.getsizeof(entrada) + sys.getsizeof(resultado)`, incluindo os
-cabeçalhos dos dois objetos e contando ambos mesmo quando compartilham identidade.
+O LRU admite pares de custo até **24 MiB** e tem orçamento agregado de **192 MiB** (valores revistos na rodada 2 da auditoria: com a reserva conservadora, o custo de um corpo Latin-1 é cerca de nove vezes o tamanho real, e os limites de 8 e 64 MiB recusariam os corpos da Câmara, anulando o ganho; o retido real fica em algumas dezenas de MiB).
+Cada par custa, para entrada e resultado, `sys.getsizeof(s) + 8 * len(s) + 8`: o tamanho
+atual mais a reserva das representações UTF-8 e `wchar_t` (3.11) que o CPython pode criar depois
+e reter no objeto; conta ambos mesmo quando compartilham identidade (redação após as rodadas 1 e 2
+da auditoria D5; substitui a fórmula original só com `getsizeof`).
 É o orçamento total das strings retidas, não limite de RSS: estruturas auxiliares
 do `OrderedDict`, lock, contadores e temporários da transformação não entram nessa
 soma. `maxsize` por quantidade de itens não seria suficiente. O orçamento permite
@@ -158,8 +160,8 @@ arquivos alterados foram decodificados estritamente como UTF-8 e conferidos sem 
 
 - Só `str` exata entra no cache; subclasse (que pode redefinir `casefold`, `__hash__` ou `__eq__`) vai direto à
   transformação, fora do lock, e não contamina nem é contaminada.
-- O custo debitado por par é conservador: `sys.getsizeof` de entrada e resultado mais 4 bytes por caractere e
-  terminador de cada um, para a representação UTF-8 que o CPython pode criar depois da admissão; conta os dois mesmo
+- O custo debitado por par é conservador (rodada 2: 8 bytes por caractere e 8 de terminadores, cobrindo
+  UTF-8 e `wchar_t` do 3.11): representações que o CPython pode criar depois da admissão; conta os dois mesmo
   quando são o mesmo objeto. O custo fica guardado com o item e é devolvido exatamente na expulsão, de modo que o
   contador não fica negativo nem subestima o retido.
 - Medição em Linux (container x86_64), `il2c_r3 -k "test_classe_todos and lib"`, tempo de `call`: só item 2,
