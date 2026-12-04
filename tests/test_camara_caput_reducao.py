@@ -81,6 +81,35 @@ def _citacao(norma, path):
     return path_to_label(path) + " da " + NORMAS[norma][1]
 
 
+def _compartilhar_modelos(mp, home):
+    # Como acervo_classe (il2c_r3), reutiliza somente o modelo reidratado:
+    # a matriz prova caminhos/motivos/saídas, não mudanças do banco. A primeira
+    # seleção já revalida dentro de _rebuild_from_db; cada acerto revalida de
+    # novo, no serviço chamador, sem compartilhar aprovação documental.
+    # O patch de classe alcança também o Verifica próprio do REST, mas somente
+    # neste home e durante a fixture de módulo. Testes de releitura, adulteração,
+    # troca de banco e invalidação de outros módulos não usam este acervo.
+    selecionar_original = Verifica._selecionar_camara
+    loaded = {}
+
+    def selecionar(svc, work, versao="vigente", fonte=None):
+        if svc.home != home:
+            return selecionar_original(svc, work, versao, fonte)
+        key = (str(work), versao, fonte)
+        if key not in loaded:
+            rw = selecionar_original(svc, work, versao, fonte)
+            # Este acervo tem uma única fonte Câmara por seleção. Não memoizar
+            # ausência nem seleções alternativas de outra fonte.
+            if rw is not None and not isinstance(rw, list) and rw.source_id == "camara_legin":
+                loaded[key] = rw
+            return rw
+        rw = loaded[key]
+        svc._revalidar_camara(rw)
+        return rw
+
+    mp.setattr(Verifica, "_selecionar_camara", selecionar)
+
+
 @pytest.fixture(scope="module")
 def acervo_red(tmp_path_factory):
     # Replay dos corpos/recibos reais existentes; não gera nem altera fixtures.
@@ -91,6 +120,7 @@ def acervo_red(tmp_path_factory):
         for key, _ in NORMAS.values():
             svc._capture_work(key)
         mp.setattr(svc, "_offline", lambda: True)
+        _compartilhar_modelos(mp, svc.home)
         yield svc
         svc.close()
 
