@@ -144,7 +144,8 @@ def test_r2_sincronizar_normas_leg_fora_do_escopo(tmp_path, monkeypatch):
     assert r["fontes"][0]["status"] == "fora_do_escopo_do_home"
 
 
-def test_r2_doctor_nao_chama_health_normas_leg_fora_do_escopo(tmp_path, monkeypatch):
+def test_r2_doctor_nao_chama_health_normas_leg_fora_do_escopo(tmp_path, monkeypatch, proibir_rede):
+    tentativas_rede = proibir_rede
     monkeypatch.delenv("FV_OFFLINE", raising=False)
     escopo = tmp_path / "normas_leg"
     escopo.mkdir(parents=True)
@@ -152,10 +153,38 @@ def test_r2_doctor_nao_chama_health_normas_leg_fora_do_escopo(tmp_path, monkeypa
         json.dumps({"escopo": "metadados_e_renovacao", "decisao": "t", "em": "2026-01-01T00:00:00+00:00"}),
         encoding="utf-8",
     )
+    from freoa_verifica import service as service_mod
+    from freoa_verifica.connectors.base import HealthProbe, HealthReport, registry as registro_real
+
+    reais = registro_real()
+    # `doctor` engole exceções por fonte; por isso a ausência de rede é afirmada por contador e
+    # lista de tentativas, não só por `proibir_rede` (que levanta e seria engolido).
+    chamadas_health: list[str] = []
+    for cid, cls in reais.items():
+        def _spy(self, _cid=cid):
+            chamadas_health.append(_cid)
+            raise AssertionError(f"health() real chamado: {_cid}")
+        monkeypatch.setattr(cls, "health", _spy)
+
+    class _Falsa:
+        id = "falsa"
+        coverage: dict = {}
+
+        def health(self):
+            return HealthReport("falsa", (HealthProbe("positivo", "ok"),), "2026-01-01T00:00:00+00:00")
+
+    restrito = {"normas_leg": reais["normas_leg"], "falsa": _Falsa}
+    monkeypatch.setattr(service_mod, "registry", lambda: dict(restrito))
     svc = Verifica(home=tmp_path)
+    svc._connectors["falsa"] = _Falsa()
     out = svc.doctor(offline=False)
     nl = next(c for c in out["verificacoes"] if c["nome"] == "fonte:normas_leg")
     assert "fora_do_escopo" in str(nl["detalhe"])
+    # a fonte falsa foi percorrida (o laço online realmente rodou) e nenhuma fonte real foi sondada
+    fa = next(c for c in out["verificacoes"] if c["nome"] == "fonte:falsa")
+    assert fa["status"] == "ok"
+    assert chamadas_health == []
+    assert tentativas_rede == []
 
 
 @pytest.mark.repositorio  # lê o código-fonte do repositório; fora da seleção da wheel
