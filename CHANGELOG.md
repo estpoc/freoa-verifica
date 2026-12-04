@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## Não lançado
+
+- **Citação composta e inciso em romano não canônico não confirmam dispositivo (#67, #68; decisão 0102).** `art. 4º e art. 8º, § 2º da Lei X` deixa de sair `art4.par2` exata e `art. 88, inciso IIV` deixa de sair `art88.inc5` exata: ambas passam a `provavel` com as marcas `citacao_composta` e `inciso_nao_canonico`, e a fachada pede conferência (`ASSOCIACAO_REQUER_CONFERENCIA`). Só restringe; nunca produz `verified` a mais. Correção do colega estpoc (PR #68). Os casos que o PR deixa de fora (N1) ficam como `xfail` estrito, para a Task 2.4 da 1.4.0 final.
+
 ## 1.4.0a13 - 03/12/2026 (issue #73; nota de execução da 0099)
 
 - **Padrão da fonte só na obtenção.** O windows-1252 da 0099 deixa de ser deduzido da fonte em toda leitura: vem de um marcador do `Response`, que nasce na obtenção nova do Planalto (HTTP, navegador da 0098, sessão assistida) ou na releitura de captura cujo recibo já registra `padrao_da_fonte_whatwg`. Bytes antigos sem esse recibo voltam à leitura estrita da 1.4.0a10.
