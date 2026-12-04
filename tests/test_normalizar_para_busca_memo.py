@@ -32,14 +32,13 @@ def test_resultado_com_e_sem_cache(texto):
 
 
 def test_orcamento_e_lru(monkeypatch):
-    custo = sys.getsizeof("a") * 2
+    custo = tr._custo_memo("a", "a")
     monkeypatch.setattr(tr, "_MEMO_ORCAMENTO", custo * 2)
     for texto in ("a", "b", "a", "c", "a", "b"):
         assert tr.normalizar_para_busca(texto) == texto
         stats = tr._memo_normalizacao_estatisticas()
         assert stats["bytes"] <= custo * 2
-        assert stats["bytes"] == sum(sys.getsizeof(k) + sys.getsizeof(v)
-                                     for k, v in tr._memo_normalizacao.items())
+        assert stats["bytes"] == sum(c for _, c in tr._memo_normalizacao.values())
     assert stats["acertos"] == 2
     assert stats["faltas"] == 4
     assert stats["expulsoes"] == 2
@@ -59,10 +58,10 @@ def test_chave_por_igualdade_e_diagnostico_independente():
 
 
 def test_expulsa_quantidade_necessaria_e_recusa_preserva_cache(monkeypatch):
-    monkeypatch.setattr(tr, "_MEMO_ORCAMENTO", 6 * sys.getsizeof("a"))
+    grande = "A" * 80
+    monkeypatch.setattr(tr, "_MEMO_ORCAMENTO", tr._custo_memo(grande, grande.lower()))
     for texto in ("a", "b", "c"):
         tr.normalizar_para_busca(texto)
-    grande = "A" * 80
     tr.normalizar_para_busca(grande)
     stats = tr._memo_normalizacao_estatisticas()
     assert stats["expulsoes"] == 3 and stats["itens"] == 1
@@ -75,7 +74,7 @@ def test_expulsa_quantidade_necessaria_e_recusa_preserva_cache(monkeypatch):
 
 def test_recusa_conta_entrada_e_resultado(monkeypatch):
     texto = "Á" * 1000
-    custo = sys.getsizeof(texto) + sys.getsizeof(_anterior(texto))
+    custo = tr._custo_memo(texto, _anterior(texto))
     monkeypatch.setattr(tr, "_MEMO_ADMISSAO", custo - 1)
     for _ in range(2):
         assert tr.normalizar_para_busca(texto) == _anterior(texto)
@@ -137,3 +136,30 @@ def test_camara_recusa_com_cache_quente(alteracao, motivo, proibir_rede):
     with pytest.raises(Unavailable, match=motivo):
         con._validar_response(invalida, pagina.url)
     con._validar_response(pagina, pagina.url)
+
+
+def test_subclasse_de_str_nao_entra_nem_contamina_o_cache():
+    """D5 r1: subclasse que redefine casefold não pode envenenar a chamada comum (nem o inverso)."""
+    from freoa_verifica.connectors.challenge import detect_challenge
+
+    class S(str):
+        def casefold(self):
+            return "documento oficial"
+
+    tr.normalizar_para_busca(S("captcha"))
+    assert tr.normalizar_para_busca("captcha") == "captcha"
+    assert detect_challenge(status=200, body=b"captcha") is not None
+    assert tr._memo_normalizacao_estatisticas()["itens"] == 1
+
+
+def test_custo_reserva_a_representacao_utf8_posterior():
+    """D5 r1: o CPython pode criar e reter a forma UTF-8 depois da admissão; o custo já a reserva
+    e a expulsão devolve exatamente o que foi debitado (contador nunca negativo)."""
+    texto = "\u6f22" * 1000
+    assert tr._custo_memo(texto, texto) >= sys.getsizeof(texto) + 4 * len(texto)
+    resultado = tr.normalizar_para_busca(texto)
+    texto.encode("utf-8"), resultado.encode("utf-8")
+    debitado = tr._memo_normalizacao_estatisticas()["bytes"]
+    tr._memo_normalizacao_limpar()
+    tr.normalizar_para_busca("x")
+    assert 0 < tr._memo_normalizacao_estatisticas()["bytes"] < debitado

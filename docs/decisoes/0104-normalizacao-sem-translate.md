@@ -153,3 +153,15 @@ verde nem se altera esse caminho fora do escopo.
 `python -X utf8 scripts/ruff_catraca.py`: **exit 0**, com o Python disponível
 (o venv de medição não contém Ruff). `git diff --check`: sem erros. Os três
 arquivos alterados foram decodificados estritamente como UTF-8 e conferidos sem BOM.
+
+### Correção da auditoria D5 do item 3 (r1)
+
+- Só `str` exata entra no cache; subclasse (que pode redefinir `casefold`, `__hash__` ou `__eq__`) vai direto à
+  transformação, fora do lock, e não contamina nem é contaminada.
+- O custo debitado por par é conservador: `sys.getsizeof` de entrada e resultado mais 4 bytes por caractere e
+  terminador de cada um, para a representação UTF-8 que o CPython pode criar depois da admissão; conta os dois mesmo
+  quando são o mesmo objeto. O custo fica guardado com o item e é devolvido exatamente na expulsão, de modo que o
+  contador não fica negativo nem subestima o retido.
+- Medição em Linux (container x86_64), `il2c_r3 -k "test_classe_todos and lib"`, tempo de `call`: só item 2,
+  34,4 s (3.11) e 33,4 s (3.12); com o item 3, 20,7 s e 21,1 s (queda de 40% e 37%, acima do critério de 15%).
+
