@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass, field, replace
 
 from freoa_verifica.aliases import (
     ALIASES,
     ALIAS_SURFACES,
+    ALIAS_SURFACES_NOVOS,
+    ALIASES_NOVOS,
+    APELIDOS_NOVOS,
+    APELIDOS_COM_ANTECESSOR,
     CONTEXT_REQUIRED_ALIASES,
     WorkKey,
     fold_alias,
     lookup_alias,
     lookup_lrf,
 )
-from freoa_verifica.parsers.paths import label_to_path
+from freoa_verifica.parsers.paths import int_to_roman, label_to_path, roman_to_int
 
 # ---------------------------------------------------------------------------
 # Tipos
@@ -42,6 +47,7 @@ class Citation:
     decision: DecisionKey | None = None
     confidence: str = "exata"  # exata|provavel
     flags: list[str] = field(default_factory=list)
+    apelido_novo: bool = False  # citação reconhecida pela segunda passada (apelidos de uso corrente); a base não a emitia
 
 
 # ---------------------------------------------------------------------------
@@ -758,10 +764,90 @@ _ALIAS_RE = re.compile(
     + r")(?!\w)",
     re.I,
 )
+# entre as palavras de um apelido novo, só espaçamento curto e sem quebra de parágrafo (nunca um recorte gigante)
+_ESPACO_ENTRE_PALAVRAS = r"(?:[ \t]{1,4}|\r?\n[ \t]{0,4})"
+_NOVO_ALIAS_RE = re.compile(
+    r"\b(?:"
+    + "|".join(re.escape(surface).replace(r"\ ", _ESPACO_ENTRE_PALAVRAS) for surface, _ in sorted(ALIAS_SURFACES_NOVOS, key=lambda x: len(x[0]), reverse=True))
+    + r")(?!\w)",
+    re.I,
+)
 _ADCT_ALIASES = frozenset({"adct", "ato das disposicoes constitucionais transitorias"})
 _ALIAS_SURFACE_MAP: dict[str, WorkKey] = {
     fold_alias(surface): work for surface, work in ALIAS_SURFACES
 }
+
+
+APELIDO_NOVO_NAO_CONFIRMA = "apelido_novo_nao_confirma"
+NOME_TAMBEM_DESIGNOU_CODIGO_ANTERIOR = "nome_tambem_designou_codigo_anterior"
+
+# Gramática fechada da entrada que confirma o artigo por apelido novo. Só espaço ASCII simples separa as partes (tab, quebra de
+# linha, NBSP, U+2028 e U+2029 não casam: decisão 0013, nada se associa através de quebra de parágrafo). Sem alternativas
+# sobrepostas: o casamento não retrocede de forma combinatória.
+_PALAVRAS = r"[A-Za-zÀ-ÿ]+(?: [A-Za-zÀ-ÿ]+){0,9}"
+_DISPOSITIVO = (
+    r"(?:[Aa]rt\.|[Aa]rtigo) (?P<n>\d{1,5})[ºo°]?(?:-(?P<sfx>[A-Z]))?"
+    r"(?:, (?:(?P<caput>caput)|§ (?P<np>\d{1,4})[ºo°]?|(?P<pu>parágrafo único)))?"
+    r"(?:, (?:inciso )?(?P<inc>[IVXLCDM]{1,10})(?:, (?:alínea )?(?P<ali>[a-z]))?)?"
+)
+_APOSTO = r" \((?P<esp>Lei|Decreto-[Ll]ei) n[º°] (?P<num>\d{1,3}(?:\.\d{3})+|\d{1,6})/(?P<ano>(?:18|19|20)\d\d)\)"
+_ENTRADA_DISPOSITIVO_DO_APELIDO = re.compile(
+    rf"{_DISPOSITIVO},? d[oa] (?P<nome>{_PALAVRAS})(?P<aposto>{_APOSTO})?\.?"
+)
+_ENTRADA_APELIDO_VIRGULA_DISPOSITIVO = re.compile(rf"(?P<nome>{_PALAVRAS}), {_DISPOSITIVO}\.?")
+_ESPECIE_DO_APOSTO = {"lei": {"Lei"}, "decreto_lei": {"Decreto-Lei", "Decreto-lei"}}
+
+
+def _entrada_inteira_e_so_esta_citacao(text: str, cite: Citation, cites: list[Citation]) -> bool:
+    """O apelido novo só confirma o artigo quando a entrada INTEIRA (o texto que chegou a `extract`, nunca um recorte) casa com a
+    gramática fechada acima: um dispositivo ("art. 4º", com no máximo `caput` ou parágrafo, inciso romano canônico e alínea, nessa
+    ordem) e o apelido, em qualquer das duas ordens ("art. 4º do ECA", "ECA, art. 4º"), e, no primeiro caso, o aposto
+    "(Lei nº 8.069/1990)" com espécie, número e ano literalmente os da obra. O caminho emitido tem de ser o que a gramática leu.
+    Qualquer outra palavra, ato, data, qualificador ou segundo parêntese não confirma: a frase pode trazer o apelido de um ato e a
+    identificação de OUTRO ("art. 1º do ECA (Decreto Federal nº 8.069/2013)")."""
+    if cite.work is None or not cite.path:
+        return False
+    m = _ENTRADA_DISPOSITIVO_DO_APELIDO.fullmatch(text) or _ENTRADA_APELIDO_VIRGULA_DISPOSITIVO.fullmatch(text)
+    if m is None or cite.span[0] != 0:
+        return False
+    nome = fold_alias(m["nome"])
+    if nome not in APELIDOS_NOVOS or ALIASES_NOVOS.get(nome) != cite.work:
+        return False
+    caminho = f"art{m['n']}" + (f"-{m['sfx']}" if m["sfx"] else "")
+    if m["caput"]:
+        caminho += ".caput"
+    elif m["np"]:
+        caminho += f".par{m['np']}"
+    elif m["pu"]:
+        caminho += ".parunico"
+    if m["inc"]:
+        try:
+            valor = roman_to_int(m["inc"])
+        except ValueError:
+            return False
+        if valor > 3999 or int_to_roman(valor) != m["inc"]:  # romano canônico de 1 a 3999
+            return False
+        caminho += f".inc{valor}"
+        if m["ali"]:
+            caminho += f".ali-{m['ali']}"
+    if caminho != cite.path:
+        return False
+    outras = [c for c in cites if c is not cite]  # as citações da base (o apelido novo não entra na conta)
+    if not m.groupdict().get("aposto"):
+        return not outras
+    if m["esp"] not in _ESPECIE_DO_APOSTO.get(cite.work.kind, set()):
+        return False
+    if m["num"].replace(".", "") != cite.work.number or m["ano"] != str(cite.work.year):
+        return False
+    if len(outras) != 1:
+        return False
+    aposto = outras[0]
+    ini = m.start("aposto") + len(" (")
+    return (
+        aposto.work == cite.work
+        and aposto.path is None
+        and aposto.span == (ini, ini + len(m["aposto"]) - len(" ()"))
+    )
 
 
 _FALSE_FRIENDS = re.compile(
@@ -1160,8 +1246,8 @@ def _unattached_device_nearby(text: str, cite: Citation, cites: list[Citation]) 
                 or _EXPLICIT_DEVICE_LABEL.search(cite.raw))
 
 
-def extract(texto: str) -> list[Citation]:
-    """Extrai todas as citações reconhecidas em `texto`, sem sobreposição preferindo o mais longo."""
+def _extract_base(texto: str) -> list[Citation]:
+    """Primeira passada: o extrator como sempre foi, sem os apelidos de uso corrente."""
     if not texto:
         return []
     _compile_work_patterns()
@@ -1477,10 +1563,111 @@ def extract(texto: str) -> list[Citation]:
     return raw_cites
 
 
-def parse_one(texto: str) -> Citation | None:
-    """Parseia uma única citação (texto curto). Devolve a primeira ou None."""
-    cites = extract(texto.strip())
-    if not cites:
+def _vizinhas(cite: Citation, todas: list[Citation], inicios: list[int]) -> list[Citation]:
+    """Só as citações que podem delimitar a janela de contexto de `cite` (120 caracteres de cada lado): evita varrer todas."""
+    ini, fim = bisect_left(inicios, cite.span[0] - 120 - 1), bisect_right(inicios, cite.span[1] + 120)
+    return [c for c in todas[max(0, ini - 50):fim] if c.span[1] >= cite.span[0] - 120]
+
+
+def _citacoes_por_apelido_novo(text: str, base: list[Citation]) -> list[Citation]:
+    """Segunda passada: só os apelidos de uso corrente (`aliases.ALIASES_NOVOS`), sobre o texto, SEM alterar nenhuma citação da
+    primeira. Uma citação só é acrescentada se o trecho dela não se sobrepõe ao de uma citação da primeira passada; sai `exata`
+    apenas pela gramática fechada da entrada inteira, senão `provavel` com a marca `apelido_novo_nao_confirma`."""
+    ocupado = [False] * len(text)
+    for c in base:
+        for i in range(*c.span):
+            ocupado[i] = True
+    novas: list[Citation] = []
+    for m in _NOVO_ALIAS_RE.finditer(text):
+        if any(ocupado[m.start():m.end()]) or not _reference_boundary(text, m.start(), m.end()):
+            continue
+        token = m.group(0)
+        if token.isalpha() and len(token) <= 5 and token != token.upper():
+            continue
+        folded = fold_alias(token)
+        if folded in CONTEXT_REQUIRED_ALIASES and (
+            not _has_normative_context(text, m.start(), m.end())
+            and not _NONLEGAL_FIELD.search(text[max(0, m.start() - 100):m.start()])
+        ):
+            continue
+        work = ALIASES_NOVOS.get(folded)
+        outro_ano = re.match(r"\s+de\s+(\d{4})\b", text[m.end():])
+        if work is None or (outro_ano and int(outro_ano.group(1)) != work.year):  # "Código Penal de 1890" não é a obra do apelido
+            continue
+        historico = folded in APELIDOS_COM_ANTECESSOR
+        novas.append(
+            Citation(
+                kind="norma",
+                raw=m.group(0),
+                span=(m.start(), m.end()),
+                work=work,
+                confidence="provavel" if historico else "exata",
+                flags=["apelido_novo"] + ([NOME_TAMBEM_DESIGNOU_CODIGO_ANTERIOR] if historico else []),
+            )
+        )
+    if not novas:
+        return []
+    # os dispositivos são vinculados com as citações da base como vizinhas (cópias: nada da base é alterado)
+    vizinhas = [replace(c, flags=list(c.flags)) for c in base]
+    anexadas = _attach_devices(text, sorted([*vizinhas, *novas], key=lambda c: (c.span[0], -c.span[1])))
+    finais: list[Citation] = []
+    todas = sorted([*base, *novas], key=lambda c: c.span[0])
+    inicios = [c.span[0] for c in todas]
+    for cite in anexadas:
+        if "apelido_novo" not in cite.flags or any(cite.span[0] < b.span[1] and b.span[0] < cite.span[1] for b in base):
+            continue
+        if len(cite.raw) > 4000:  # não cabe no limite de uma citação: descartada em silêncio, como se a opção estivesse desligada
+            continue
+        cite.apelido_novo = True
+        if _NONLEGAL_FIELD.search(text[max(0, cite.span[0] - 100):cite.span[0]]):
+            cite.confidence = "provavel"
+            cite.flags.append("campo_nao_juridico")
+        if cite.path is None and _unattached_device_nearby(text, cite, _vizinhas(cite, todas, inicios)):
+            cite.confidence = "provavel"
+        if cite.confidence == "exata" and not _entrada_inteira_e_so_esta_citacao(text, cite, base):
+            cite.confidence = "provavel"
+        if cite.path is None:
+            cite.confidence = "provavel"
+        if cite.path and cite.confidence == "exata" and _complemento_de_dispositivo_apos(text, cite.span[1]):
+            cite.confidence = "provavel"
+            cite.flags.append("complemento_de_dispositivo_apos_a_norma")
+        cite.flags.remove("apelido_novo")
+        if cite.confidence != "exata" and NOME_TAMBEM_DESIGNOU_CODIGO_ANTERIOR not in cite.flags:
+            cite.flags.append(APELIDO_NOVO_NAO_CONFIRMA)
+        finais.append(cite)
+    return finais
+
+
+def extract(texto: str, *, apelidos_novos: bool = False) -> list[Citation]:
+    """Extrai todas as citações reconhecidas em `texto`, sem sobreposição preferindo o mais longo.
+
+    Duas passadas: a primeira é o extrator de sempre e o resultado dela não muda por causa da segunda, que só acrescenta
+    citações por apelido de uso corrente. Por padrão só a primeira roda (comportamento de sempre); a segunda é pedida
+    (`apelidos_novos=True`) só pelas fachadas de citação do usuário."""
+    base = _extract_base(texto)
+    if not apelidos_novos or not texto:
+        return base
+    return sorted([*base, *_citacoes_por_apelido_novo(texto, base)], key=lambda c: (c.span[0], -c.span[1]))
+
+
+def parse_one(texto: str, *, apelidos_novos: bool = False) -> Citation | None:
+    """Parseia uma única citação (texto curto). Devolve a primeira ou None.
+
+    Se o extrator de sempre devolve alguma citação, a resposta é a dele; com `apelidos_novos=True`, a citação por apelido novo só
+    é escolhida quando ele não devolve nenhuma, ou, com o aposto formal da mesma obra ("art. 4º do ECA (Lei nº 8.069/1990)",
+    entrada inteira), no lugar da obra sem dispositivo."""
+    base = _extract_base(texto.strip())
+    if base:
+        # Preferir a que cobre mais do texto
+        maior = max(base, key=lambda c: c.span[1] - c.span[0])
+        if apelidos_novos and maior.path is None and maior.work is not None and len(base) == 1:
+            confirmadas = [
+                c for c in extract(texto, apelidos_novos=True) if c.apelido_novo and c.confidence == "exata" and c.work == maior.work
+            ]
+            if len(confirmadas) == 1:
+                return confirmadas[0]
+        return maior
+    if not apelidos_novos:
         return None
-    # Preferir a que cobre mais do texto
-    return max(cites, key=lambda c: c.span[1] - c.span[0])
+    novas = [c for c in extract(texto, apelidos_novos=True) if c.apelido_novo]
+    return max(novas, key=lambda c: c.span[1] - c.span[0]) if novas else None
