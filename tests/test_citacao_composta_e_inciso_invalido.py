@@ -25,6 +25,11 @@ def test_citacao_composta_nunca_sai_exata(texto, caminho):
 
 
 @pytest.mark.parametrize("texto, caminho", [
+    ("art. 109, inciso IIV do capítulo V da Lei nº 6.404/1976", "art109.inc5"),
+    ("art. 88, inciso IIV, alínea v da Lei nº 8.069/1990", "art88.inc5.ali-v"),
+    ("art. 88, inciso IIV do Anexo V da Lei nº 8.069/1990", "anexo-v/art88.inc5"),
+    ("art. 88, inciso IIV-A da Lei nº 8.069/1990", "art88.inc5-A"),
+    ("art. 88, inciso IIII-A da Lei nº 8.069/1990", "art88.inc4-A"),
     ("art. 88, inciso IIV da Lei nº 8.069/1990", "art88.inc5"), ("art. 88, IIII, da Lei nº 8.069/1990", "art88.inc4"),
     ("art. 5º, VIIII, da Constituição Federal", "art5.inc9"), ("art. 37, inciso IIX, da Constituição Federal", "art37.inc10"),
 ])
@@ -35,6 +40,7 @@ def test_inciso_em_romano_nao_canonico_nunca_sai_exata(texto, caminho):
 
 
 @pytest.mark.parametrize("texto, esperado", [
+    ("art. 4º e art. 4º da Lei nº 8.069/1990", [("8069", "art4")]),
     ("art. 88, V, da Lei nº 8.069/1990", [("8069", "art88.inc5")]),
     ("art. 5º, LXXVIII, da Constituição Federal", [("1988", "art5.inc78")]),
     ("art. 5º, inciso LXXVIII, da Constituição Federal", [("1988", "art5.inc78")]),

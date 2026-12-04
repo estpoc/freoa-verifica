@@ -5,7 +5,7 @@ o xfail estrito falha e obriga a remover a marca. Os dois testes normais travam 
 rebaixadas pela regra da 0102."""
 import pytest
 
-from freoa_verifica.citation import extract
+from freoa_verifica.citation import CITACAO_COMPOSTA, extract
 
 RAZAO = "N1, Task 2.4 da 1.4.0 final"
 
@@ -39,7 +39,9 @@ def test_alinea_do_segundo_inciso_nao_e_atribuida_ao_primeiro():
 def test_primeiro_artigo_nao_desaparece_sem_aviso():
     # hoje: só art93.inc9 exata; o art. 5º, LV, some e total_detectado não acusa
     cites = _com_caminho("art. 5º, LV, e art. 93, IX, da Constituição Federal")
-    assert len(cites) == 2 or (len(cites) == 1 and cites[0].confidence != "exata"), [(c.path, c.confidence) for c in cites]
+    assert {c.path for c in cites} == {"art5.inc55", "art93.inc9"} or (
+        len(cites) == 1 and cites[0].confidence == "provavel" and CITACAO_COMPOSTA in cites[0].flags
+    ), [(c.path, c.confidence) for c in cites]
 
 
 @pytest.mark.parametrize("texto, caminho", [
@@ -49,3 +51,11 @@ def test_primeiro_artigo_nao_desaparece_sem_aviso():
 def test_forma_legitima_continua_exata(texto, caminho):
     cites = _com_caminho(texto)
     assert [(c.path, c.confidence) for c in cites] == [(caminho, "exata")], cites
+
+
+@pytest.mark.xfail(strict=True, reason=RAZAO)
+def test_artigo_intermediario_nao_desaparece_sem_aviso():
+    cites = _com_caminho("art. 4º e art. 8º e 9º da Lei nº 8.069/1990")
+    assert {c.path for c in cites} == {"art4", "art8", "art9"} or (
+        cites and all(c.confidence == "provavel" and CITACAO_COMPOSTA in c.flags for c in cites)
+    ), [(c.path, c.confidence, c.flags) for c in cites]

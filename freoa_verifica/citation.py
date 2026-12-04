@@ -268,7 +268,7 @@ def _anexo_scope(text: str) -> tuple[str, str]:
     return scope, rest if rest else text
 
 
-def _device_to_paths(device_text: str) -> list[str]:
+def _device_to_paths(device_text: str, *, incisos_validados: set[str] | None = None) -> list[str]:
     """Converte texto de dispositivo em um ou mais caminhos canônicos."""
     text = " ".join(device_text.split())
     text = re.sub(r"\binc\.", "inciso", text, flags=re.I)
@@ -289,7 +289,7 @@ def _device_to_paths(device_text: str) -> list[str]:
         return [f"{scope}/{p}" if not p.startswith("anexo-") else p for p in paths]
 
     # Tokenização independente da ordem textual; hierarquia canônica explícita.
-    from freoa_verifica.parsers.paths import roman_to_int
+    from freoa_verifica.parsers.paths import int_to_roman, roman_to_int
     art = re.search(r"(?:arts?\.?|artigos?)\s*(\d+(?:\.\d{3})?(?:-[A-Za-z])?)[ºªo°]?", text, re.I)
     if art and len(_split_article_numbers(text)) <= 1:
         path = "art" + str(int(art.group(1).split("-")[0].replace(".", "")))
@@ -317,7 +317,10 @@ def _device_to_paths(device_text: str) -> list[str]:
         item = re.search(r"\bitem\s+(\d+)", rest, re.I)
         if item:
             path += ".item" + str(int(item.group(1)))
-        return _scoped([path])
+        scoped = _scoped([path])
+        if inc and incisos_validados is not None and inc.group(1) == int_to_roman(roman_to_int(inc.group(1))):
+            incisos_validados.update(scoped)
+        return scoped
 
     # arts. 116 e 117 → dois caminhos; com sufixos compartilhados só no 1º
     art_nums = _split_article_numbers(text)
@@ -345,7 +348,13 @@ def _device_to_paths(device_text: str) -> list[str]:
             if suffix:
                 label = f"{label}, {suffix}"
             try:
-                paths.append(label_to_path(label))
+                parsed = label_to_path(label)
+                paths.append(parsed)
+                if incisos_validados is not None:
+                    validated: set[str] = set()
+                    _device_to_paths(label, incisos_validados=validated)
+                    if parsed in validated:
+                        incisos_validados.update(_scoped([parsed]))
             except ValueError:
                 try:
                     paths.append(label_to_path(f"art. {num}"))
@@ -503,28 +512,22 @@ _COORDENACAO_ORACAO = re.compile(r"(?:^|\s+)e\s+", re.I)
 # Lei X" saía só o art. 4º) e inciso em romano não canônico ("inciso IIV" saía `inc5`; "IIII", `inc4`).
 CITACAO_COMPOSTA = "citacao_composta"
 INCISO_NAO_CANONICO = "inciso_nao_canonico"
-_ARTIGO_ESCRITO = re.compile(r"(?<![0-9A-Za-zÀ-ÿ])art(?:igo)?s?\.?\s*\d", re.I)
+_ARTIGO_ESCRITO = re.compile(r"(?<![0-9A-Za-zÀ-ÿ])art(?:igo)?s?\.?\s*(\d+(?:\.\d{3})*(?:-[A-Za-z])?)", re.I)
 
 
 def _dispositivo_que_o_texto_nao_escreveu(cite: Citation, citacoes_no_trecho: int = 1) -> str | None:
     """Motivo para a citação com caminho não sair `exata`, ou None.
 
-    - `citacao_composta`: o trecho escreve mais de um artigo ("art. N" duas vezes) e o caminho tem parágrafo, inciso
+    - `citacao_composta`: o trecho escreve mais de um artigo (numeros distintos) e o caminho tem parágrafo, inciso
       ou alínea (pendurado no primeiro artigo), ou saíram menos citações do que artigos escritos;
-    - `inciso_nao_canonico`: o caminho tem `incN` e o romano canônico de N não está escrito no trecho.
+    A origem romana do inciso é validada em _device_to_paths, antes desta guarda.
 
     "arts. 3º e 4º da Lei X" (duas citações), "§ 2º do art. 8º", "art. 1º, § 1º, I, a" e a citação cujo trecho é só
     o do segundo artigo ("art. 4º ou art. 8º, inciso II, da Lei X" sai `art8.inc2`) não são alcançadas."""
-    from freoa_verifica.parsers.paths import int_to_roman
-
     partes = cite.path.split("/")[-1].split(".")
-    artigos_escritos = len(_ARTIGO_ESCRITO.findall(cite.raw))
+    artigos_escritos = len({n.replace(".", "").upper().lstrip("0") for n in _ARTIGO_ESCRITO.findall(cite.raw)})
     if artigos_escritos > 1 and (len(partes) > 1 or artigos_escritos > citacoes_no_trecho):
         return CITACAO_COMPOSTA
-    for parte in partes:
-        m = re.fullmatch(r"inc(\d+)", parte)
-        if m and not re.search(r"(?<![0-9A-Za-zÀ-ÿ])" + int_to_roman(int(m[1])) + r"(?![0-9A-Za-zÀ-ÿ])", cite.raw, re.I):
-            return INCISO_NAO_CANONICO
     return None
 
 
@@ -1092,7 +1095,8 @@ def _attach_devices(text: str, cites: list[Citation]) -> list[Citation]:
             result.append(cite)
             continue
 
-        paths = _device_to_paths(device_text)
+        incisos_validados: set[str] = set()
+        paths = _device_to_paths(device_text, incisos_validados=incisos_validados)
         if not paths:
             result.append(
                 Citation(
@@ -1107,6 +1111,8 @@ def _attach_devices(text: str, cites: list[Citation]) -> list[Citation]:
             )
             continue
         for path in paths:
+            # Sem token de origem validado, inciso (inclusive sufixado) exige conferencia.
+            inciso_nao_canonico = bool(re.search(r"(?:^|\.)inc\d+(?:-[A-Z])?(?:\.|$)", path)) and path not in incisos_validados
             result.append(
                 Citation(
                     kind=cite.kind,
@@ -1114,8 +1120,8 @@ def _attach_devices(text: str, cites: list[Citation]) -> list[Citation]:
                     span=(abs_start, abs_end),
                     work=cite.work,
                     path=path,
-                    confidence=confidence,
-                    flags=list(cite.flags),
+                    confidence="provavel" if inciso_nao_canonico else confidence,
+                    flags=[*cite.flags, INCISO_NAO_CANONICO] if inciso_nao_canonico else list(cite.flags),
                 )
             )
     return result

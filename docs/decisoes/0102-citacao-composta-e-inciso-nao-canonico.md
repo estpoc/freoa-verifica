@@ -17,13 +17,16 @@ Reproduzidos na main (1.4.0a13) pela triagem da Task 0.2: nenhum commit posterio
 
 ## Decisão
 
-1. **Citação composta.** Se o `raw` da citação escreve mais de um `art. N` e o caminho tem parágrafo, inciso ou
+1. **Citação composta.** Se o `raw` da citação escreve mais de um `art. N` distinto e o caminho tem parágrafo, inciso ou
    alínea, ou se saíram menos citações do que artigos escritos, a citação deixa de ser `exata`: `confidence` vira
    `provavel` e `flags` ganha `CITACAO_COMPOSTA` (`"citacao_composta"`).
-2. **Inciso não canônico.** Se o caminho tem `incN` e o romano canônico de N (`int_to_roman`) não está escrito no
-   `raw` como palavra inteira, a citação vira `provavel` com a marca `INCISO_NAO_CANONICO`
-   (`"inciso_nao_canonico"`).
-3. A regra roda em `extract`, depois da marca da 0094, só sobre citação com caminho e `exata`. O `provavel` da
+   Repetições do mesmo artigo contam uma vez: `art. 4º e art. 4º` permanece `exata`.
+2. **Inciso não canônico.** A guarda confere o grupo do match que efetivamente originou o inciso contra
+   `int_to_roman(N)`, incluindo a parte romana de componentes com sufixo (`incN-A`). A validação acompanha o
+   caminho até a criação da citação; sem origem validada, a citação vira `provavel` com a marca
+   `INCISO_NAO_CANONICO` (`"inciso_nao_canonico"`). Romanos de capítulo, alínea ou anexo não validam o inciso.
+3. A validação romana roda na associação do dispositivo em `extract`; a guarda de composição roda depois
+   da marca da 0094, só sobre citação com caminho e `exata`. O `provavel` da
    citação leva a fachada a `ASSOCIACAO_REQUER_CONFERENCIA`, nunca a `verified`.
 4. Não são alcançadas, e continuam `exata`: `arts. 3º e 4º da Lei X` (duas citações), `§ 2º do art. 8º`,
    `art. 1º, § 1º, I, a`, `art. 4º ou art. 8º, inciso II, da Lei X` (o trecho da citação é só o do segundo
@@ -50,10 +53,10 @@ Casos que o PR #68 declara deixar de fora e que ainda confirmam errado, registra
 - `art. 5º, inciso II e inciso III, alínea a, da Constituição Federal`: a alínea vai ao inciso II (`art5.inc2.ali-a`);
 - `art. 5º, LV, e art. 93, IX, da Constituição Federal`: o primeiro artigo desaparece sem aviso (só `art93.inc9`;
   `total_detectado` não acusa). Defeito já presente na main, não introduzido pelo PR.
+- `art. 4º e art. 8º e 9º da Lei nº 8.069/1990`: sai `art4` e `art9`, omitindo `art8` sem aviso.
 
 A Task 2.4 os resolve; o `xfail` estrito obriga a remover a marca quando isso acontecer. A contagem por `span` igual
-em `work_cites` (`citacoes_no_trecho`) é frágil para entradas com muitos spans iguais; a triagem não achou falha
-concreta.
+em `work_cites` (`citacoes_no_trecho`) não prova cobertura da lista: o último caso demonstra a limitação.
 
 ## Autoria
 
