@@ -6,8 +6,8 @@ pergunta `permitir(categoria)` antes de cada requisição e informa o desfecho c
 
 Regras (D12):
 
-- noite (20h-7h, America/Sao_Paulo): 2 s por host e até 15.000 requisições por noite;
-- dia (7h-20h): 5 s por host e até 4.000 requisições por dia;
+- noite (20h-7h, America/Sao_Paulo): 2 s por host e até 15.000 requisições por dia civil;
+- dia (7h-20h): 5 s por host e até 4.000 requisições por dia civil;
 - renovação: até 2.000 por dia civil; sob demanda: até 500 por dia civil;
 - disjuntor: 403, 429, desafio anti-robô ou erro acima de 5% nas últimas 100
   requisições param tudo por 24 h, sem contorno (decisão 0097). O disjuntor e a
@@ -19,12 +19,12 @@ Convenções (leitura do texto da D12 onde ele é silencioso):
   se for o caso, no da categoria. Permissão negada não consome nada. Toda categoria
   conta no teto do período; `renovacao` e `demanda` contam, além disso, no próprio
   teto diário.
-- O teto do período é por noite (20h de D a 7h de D+1 é uma noite só, identificada
-  por D) ou por dia (7h-20h); não zera à meia-noite, para que a noite não valha o
-  dobro. Os tetos de `renovacao` e `demanda` usam o dia civil de São Paulo.
+- Todos os tetos usam o dia civil de São Paulo (decisão XXXX): o teto noturno soma
+  os dois trechos noturnos do mesmo dia (00h-7h e 20h-24h); o diurno, o trecho
+  7h-20h. Cada um tem contador próprio e todos zeram na meia-noite.
 - `espera_s` com `ok=True` é o intervalo mínimo por host que o chamador deve guardar
   antes da requisição (2 s à noite, 5 s de dia). Com `ok=False` é o tempo até a
-  permissão poder mudar (fim do disjuntor ou do período).
+  permissão poder mudar (fim do disjuntor, do período ou do dia civil).
 - Erro, para a janela de 100: falha de transporte (`status is None`), 5xx e 4xx
   diferentes de 403/429 e de 404/410 (ausência declarada pela fonte não é falha da
   fonte). 403, 429 e desafio abrem o disjuntor de imediato, em qualquer posição da
@@ -32,7 +32,13 @@ Convenções (leitura do texto da D12 onde ele é silencioso):
   abrem; mais de 5% abrem.
 - Ao abrir, o disjuntor esvazia a janela; assim, ao fim das 24 h a contagem recomeça
   sem resíduo. Abertura nova com o disjuntor aberto renova as 24 h.
-- Estado ilegível ou de versão desconhecida: `permitir` nega (`estado_ilegivel`) e
+- Resposta não consolidada: se a gravação do estado falha em `registrar` e a
+  resposta abre o disjuntor, grava-se um marcador `<estado>.disjuntor` (escrita
+  direta, sem `os.replace`; marcador truncado nega como `estado_ilegivel`) e o
+  objeto trava na memória. `permitir` incorpora o marcador ao estado e o remove na
+  próxima gravação bem-sucedida. Se o disco recusar também o marcador, só vale a
+  trava do processo: sem disco, `permitir` também não consegue reservar.
+- Estado ilegível, estruturalmente inválido ou de versão desconhecida: `permitir` nega (`estado_ilegivel`) e
   `registrar` levanta `ValueError`. O arquivo não é apagado nem recriado: zerar o
   orçamento por engano excederia o que a fonte tolera. Quem opera decide.
 - Sem trava entre processos: a leitura-modificação-gravação é atômica na gravação
@@ -54,7 +60,7 @@ from zoneinfo import ZoneInfo
 Categoria = Literal["carga", "renovacao", "demanda"]
 
 _TZ = ZoneInfo("America/Sao_Paulo")
-_VERSAO = 1
+_VERSAO = 2
 _INICIO_NOITE = 20
 _FIM_NOITE = 7
 _JANELA = 100
@@ -86,30 +92,73 @@ def _vazio() -> dict[str, Any]:
         "disjuntor_ate": None,
         "disjuntor_motivo": None,
         "janela": [],
-        "contadores": {"periodo_id": None, "periodo": 0, "dia": None, "renovacao": 0, "demanda": 0},
+        "contadores": {
+            "dia": None,
+            "periodo_noite": 0,
+            "periodo_dia": 0,
+            "renovacao": 0,
+            "demanda": 0,
+        },
     }
 
 
-def _periodo(agora: datetime) -> tuple[str, bool, float, int]:
-    """(identificador, é_noite, intervalo por host, teto) do período de `agora`."""
-    h = agora.hour
-    if _FIM_NOITE <= h < _INICIO_NOITE:
-        return f"d:{agora.date().isoformat()}", False, _ESPERA_DIA, _TETO_DIA
-    base = agora.date() if h >= _INICIO_NOITE else agora.date() - timedelta(days=1)
-    return f"n:{base.isoformat()}", True, _ESPERA_NOITE, _TETO_NOITE
+def _periodo(agora: datetime) -> tuple[str, float, int]:
+    """(chave do contador, intervalo por host, teto) do período de `agora`."""
+    if _FIM_NOITE <= agora.hour < _INICIO_NOITE:
+        return "periodo_dia", _ESPERA_DIA, _TETO_DIA
+    return "periodo_noite", _ESPERA_NOITE, _TETO_NOITE
 
 
-def _fim_do_periodo(agora: datetime, noite: bool) -> datetime:
-    if noite:
-        dia = agora.date() if agora.hour < _FIM_NOITE else agora.date() + timedelta(days=1)
-        return datetime(dia.year, dia.month, dia.day, _FIM_NOITE, tzinfo=_TZ)
+def _fim_do_periodo(agora: datetime) -> datetime:
     d = agora.date()
-    return datetime(d.year, d.month, d.day, _INICIO_NOITE, tzinfo=_TZ)
+    if agora.hour < _FIM_NOITE:
+        return datetime(d.year, d.month, d.day, _FIM_NOITE, tzinfo=_TZ)
+    if agora.hour < _INICIO_NOITE:
+        return datetime(d.year, d.month, d.day, _INICIO_NOITE, tzinfo=_TZ)
+    return _proximo_dia_civil(d)
 
 
 def _proximo_dia_civil(d: date) -> datetime:
     p = d + timedelta(days=1)
     return datetime(p.year, p.month, p.day, tzinfo=_TZ)
+
+
+def _prazo(valor: Any) -> datetime:
+    if not isinstance(valor, str):
+        raise ValueError("prazo do disjuntor deve ser texto ISO")
+    t = datetime.fromisoformat(valor)
+    if t.tzinfo is None or t.utcoffset() is None:
+        raise ValueError("prazo do disjuntor sem fuso")
+    return t
+
+
+def _contador(valor: Any) -> bool:
+    return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
+
+
+def _validar(dados: Any) -> None:
+    """Levanta ValueError/KeyError/TypeError se `dados` não for um estado utilizável."""
+    if not isinstance(dados, dict) or dados.get("versao") != _VERSAO:
+        raise ValueError("versão desconhecida")
+    if dados["disjuntor_ate"] is not None:
+        _prazo(dados["disjuntor_ate"])
+    motivo = dados.get("disjuntor_motivo")
+    if motivo is not None and not isinstance(motivo, str):
+        raise ValueError("motivo do disjuntor inválido")
+    janela = dados["janela"]
+    if not isinstance(janela, list) or len(janela) > _JANELA:
+        raise ValueError("janela inválida")
+    if not all(type(x) is int and x in (0, 1) for x in janela):
+        raise ValueError("elemento de janela inválido")
+    c = dados["contadores"]
+    if not isinstance(c, dict):
+        raise ValueError("contadores inválidos")
+    if not all(_contador(c[k]) for k in ("periodo_noite", "periodo_dia", "renovacao", "demanda")):
+        raise ValueError("contador inválido")
+    if c["dia"] is not None:
+        if not isinstance(c["dia"], str):
+            raise ValueError("dia inválido")
+        date.fromisoformat(c["dia"])
 
 
 def _eh_erro(status: int | None) -> bool:
@@ -130,6 +179,7 @@ class Orcamento:
     ) -> None:
         self._caminho = Path(estado)
         self._relogio = relogio
+        self._trava: datetime | None = None  # abertura do disjuntor que a gravação perdeu
 
     # --- relógio e estado -------------------------------------------------
 
@@ -139,29 +189,60 @@ class Orcamento:
             raise ValueError("relógio do orçamento deve devolver datetime com fuso")
         return t.astimezone(_TZ)
 
+    @property
+    def _marcador(self) -> Path:
+        return self._caminho.with_name(self._caminho.name + ".disjuntor")
+
     def _ler(self) -> dict[str, Any]:
         try:
             bruto = self._caminho.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return _vazio()
+            dados = _vazio()
         except OSError as e:
             raise ValueError(f"estado do orçamento ilegível: {e}") from e
-        try:
-            dados = json.loads(bruto)
-            if not isinstance(dados, dict) or dados.get("versao") != _VERSAO:
-                raise ValueError("versão desconhecida")
-            c = dados["contadores"]
-            if not (
-                isinstance(c, dict)
-                and isinstance(dados["janela"], list)
-                and all(isinstance(c[k], int) for k in ("periodo", "renovacao", "demanda"))
-            ):
-                raise ValueError("estrutura inválida")
-            if dados.get("disjuntor_ate") is not None:
-                datetime.fromisoformat(dados["disjuntor_ate"])
-        except (ValueError, KeyError, TypeError) as e:
-            raise ValueError(f"estado do orçamento ilegível: {e}") from e
+        else:
+            try:
+                dados = json.loads(bruto)
+                _validar(dados)
+            except (ValueError, KeyError, TypeError, RecursionError) as e:
+                raise ValueError(f"estado do orçamento ilegível: {e}") from e
+        self._incorporar_marcador(dados)
         return dados
+
+    def _incorporar_marcador(self, dados: dict[str, Any]) -> None:
+        try:
+            bruto = self._marcador.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            raise ValueError(f"marcador do disjuntor ilegível: {e}") from e
+        try:
+            m = json.loads(bruto)
+            if not isinstance(m, dict) or m.get("versao") != _VERSAO:
+                raise ValueError("versão desconhecida")
+            ate = _prazo(m["disjuntor_ate"])
+            motivo = m["disjuntor_motivo"]
+            if not isinstance(motivo, str):
+                raise ValueError("motivo inválido")
+        except (ValueError, KeyError, TypeError, RecursionError) as e:
+            raise ValueError(f"marcador do disjuntor ilegível: {e}") from e
+        atual = dados["disjuntor_ate"]
+        if atual is None or ate > datetime.fromisoformat(atual):
+            dados["disjuntor_ate"] = ate.isoformat()
+            dados["disjuntor_motivo"] = motivo
+            dados["janela"] = []
+
+    def _gravar_marcador(self, ate: datetime, motivo: str) -> None:
+        """Escrita direta (sem `os.replace`): truncada, o marcador nega por ilegível."""
+        fd = os.open(self._marcador, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(
+                {"versao": _VERSAO, "disjuntor_ate": ate.isoformat(), "disjuntor_motivo": motivo},
+                f,
+                ensure_ascii=False,
+            )
+            f.flush()
+            os.fsync(f.fileno())
 
     def _gravar(self, dados: dict[str, Any]) -> None:
         self._caminho.parent.mkdir(parents=True, exist_ok=True)
@@ -178,6 +259,10 @@ class Orcamento:
             except OSError:
                 pass
             raise
+        try:  # estado consolidado: o marcador já foi incorporado a ele
+            self._marcador.unlink()
+        except OSError:
+            pass  # sobra inofensiva: a incorporação é idempotente
 
     # --- interface --------------------------------------------------------
 
@@ -190,29 +275,29 @@ class Orcamento:
         except ValueError:
             return Permissao(False, 3600.0, "estado_ilegivel")
 
-        ate = dados["disjuntor_ate"]
-        if ate is not None:
-            fim = datetime.fromisoformat(ate)
-            if agora < fim:
-                return Permissao(False, (fim - agora).total_seconds(), "disjuntor")
+        fins = [t for t in (self._trava,) if t is not None]
+        if dados["disjuntor_ate"] is not None:
+            fins.append(datetime.fromisoformat(dados["disjuntor_ate"]))
+        fim = max(fins, default=None)
+        if fim is not None and agora < fim:
+            return Permissao(False, (fim - agora).total_seconds(), "disjuntor")
 
         c = dados["contadores"]
-        pid, noite, intervalo, teto = _periodo(agora)
-        if c["periodo_id"] != pid:
-            c["periodo_id"], c["periodo"] = pid, 0
+        chave, intervalo, teto = _periodo(agora)
         hoje = agora.date().isoformat()
         if c["dia"] != hoje:
-            c["dia"], c["renovacao"], c["demanda"] = hoje, 0, 0
+            c["dia"] = hoje
+            c["periodo_noite"] = c["periodo_dia"] = c["renovacao"] = c["demanda"] = 0
 
-        if c["periodo"] >= teto:
-            espera = (_fim_do_periodo(agora, noite) - agora).total_seconds()
+        if c[chave] >= teto:
+            espera = (min(_fim_do_periodo(agora), _proximo_dia_civil(agora.date())) - agora).total_seconds()
             return Permissao(False, espera, "teto_periodo")
         teto_cat = _TETO_CATEGORIA.get(categoria)
         if teto_cat is not None and c[categoria] >= teto_cat:
             espera = (_proximo_dia_civil(agora.date()) - agora).total_seconds()
             return Permissao(False, espera, f"teto_{categoria}")
 
-        c["periodo"] += 1
+        c[chave] += 1
         if teto_cat is not None:
             c[categoria] += 1
         self._gravar(dados)
@@ -239,4 +324,16 @@ class Orcamento:
             dados["disjuntor_ate"] = (agora + _DISJUNTOR).isoformat()
             dados["disjuntor_motivo"] = motivo
             dados["janela"] = []
-        self._gravar(dados)
+        try:
+            self._gravar(dados)
+        except OSError:
+            if motivo is not None:
+                # resposta não consolidada: o estado em disco ainda autoriza; deixa
+                # condição durável (marcador) e trava o processo antes de propagar
+                ate = agora + _DISJUNTOR
+                self._trava = ate
+                try:
+                    self._gravar_marcador(ate, motivo)
+                except OSError:
+                    pass
+            raise
