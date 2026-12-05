@@ -3,12 +3,7 @@ name: ci-tempos
 # Diagnóstico de tempos: mesma matriz e mesmos passos do job `test` de ci.yml, sem gate.
 # Não é gate de merge. Grava junit com duração total por teste, para `scripts/ci_tempos.py`.
 
-on:
-  workflow_dispatch:
-  # Provisório (Task 1.1): o workflow ainda não está na main, então workflow_dispatch não o alcança.
-  # Removido antes da incorporação.
-  push:
-    branches: [feat/140-ci-tempos]
+on: workflow_dispatch
 
 permissions:
   contents: read
