@@ -248,6 +248,15 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
         com incisos, parágrafos e alíneas, cada um com vigência própria, e `texto_integral`). Prefira integral a pedir
         inciso por inciso. `capturas_recentes_nao_canonicas`
         por que a captura servida é anterior.
+        Entrada: `citacao` aceita também URN LexML com fragmento (`urn:lex:br:federal:lei:1976-12-15;6404!art116`);
+        `caminho` aceita caminho interno (`art5.inc36`), ID LexML (`art5_cpt_inc36`) ou URN. ID ou URN malformados,
+        com versão (`@`) ou forma (`~`), ou de obra diferente da citada, respondem formato_invalido (`motivo`): a
+        redação em data se pede por `data`.
+        Saída (aditiva): `id_lexml` (identificador LexML do dispositivo, com o caput expresso; null se não houver
+        correspondência exata) e `urn_lexml` (URN da obra com o fragmento; null sem data conhecida da obra), também
+        em cada item de `subdispositivos`; identificam, não provam. `resolucao_presumida`: true quando a entrada
+        nomeou inciso, alínea ou item direto sob o artigo, sem dizer caput, em artigo que tem parágrafo, e foi lida
+        como do caput; a marca diz como a entrada foi lida, não acusa erro.
         """
         data_out = svc_().obter_dispositivo(
             citacao=citacao, work_id=work_id, caminho=caminho, data=data, versao=versao, fonte=fonte,
@@ -264,6 +273,9 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
         Só mostra a história que a fonte oficial traz (por exemplo, redação riscada na própria página); a data do ato
         alterador não é início de vigência. Sem história na fonte, não afirma que o texto nunca mudou. Use para citar
         redação antiga; para a vigência numa data, use verificar_citacao com `data`.
+        `citacao` aceita também URN LexML com fragmento. A resposta traz, aditivamente, `id_lexml`, `urn_lexml` (null
+        sem data conhecida da obra) e `resolucao_presumida` (true se o inciso, alínea ou item sem caput expresso foi
+        lido como do caput de artigo com parágrafo).
         """
         data_out = svc_().historico_dispositivo(citacao)
         if isinstance(data_out.get("linha_do_tempo"), list):
@@ -287,6 +299,10 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
         not_found. support permanece not_assessed; proposicao é apenas ecoada. modo: literal | normalizado.
         Use antes de citar um dispositivo ou trecho. Não verifica decisões judiciais: para elas, obter_decisao.
         Pode gravar cache local.
+        `citacao` aceita também URN LexML com fragmento; URN malformada, com versão (`@`) ou forma (`~`) não confirma.
+        A resposta traz, aditivamente, `id_lexml`, `urn_lexml` (null sem data conhecida da obra) e
+        `resolucao_presumida` (true se o inciso, alínea ou item sem caput expresso foi lido como do caput de artigo
+        com parágrafo); identificam, não provam, e não entram no critério de verified.
         """
         return svc_().verificar_citacao(
             citacao, trecho=trecho, data=data, modo=modo, proposicao=proposicao
