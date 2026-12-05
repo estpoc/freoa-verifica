@@ -133,7 +133,7 @@ def _regravar_com_selo(estado, mutar):
     lambda r: r.update(instante="agora"), lambda r: r.update(versao_produto=""),
     lambda r: r.update(termo_sha256="z" * 64), lambda r: r["robots_sha256"].pop(WWW),
     lambda r: r["robots_sha256"].update({WWW: "1" * 64}), lambda r: r.update(extra=1),
-], ids=lambda f: f"mutacao{abs(hash(f.__code__.co_code)) % 997}")
+], ids=[f"mutacao{i:02d}" for i in range(16)])  # ids estáveis: hash() varia com PYTHONHASHSEED e quebra o xdist
 def test_c08_revisao_estruturalmente_incompleta_ou_incoerente_nao_ativa(tmp_path, mutar):
     registro, estado, relogio, t = ativar_em(tmp_path)
     assert ativ.ativacao(estado) is not None

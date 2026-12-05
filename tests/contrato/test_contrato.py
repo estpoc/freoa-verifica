@@ -29,9 +29,13 @@ FREOA_NAO_EXERCITADOS_JSON = Path(__file__).resolve().parent / "consumidores" / 
 
 
 @pytest.fixture
-def ambiente(verifica_populada, monkeypatch):
-    svc, rw, _ = verifica_populada
-    ctx = {**h.semear(svc), "capture_lsa": rw.capture_id}
+def ambiente(populada_contrato_modulo, monkeypatch):
+    from tests.fixture_util import guardar_data_da_captura, load_meta
+
+    svc, rw, ctx = populada_contrato_modulo
+    ctx = dict(ctx)
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    guardar_data_da_captura(monkeypatch, load_meta()["planalto_lei_6404_1976"]["capturado_em"])
     monkeypatch.setenv("FV_HOME", str(svc.home))
     monkeypatch.delenv("FV_API_TOKEN", raising=False)
     monkeypatch.setitem(ms._servicos, str(svc.home), svc)

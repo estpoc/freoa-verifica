@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import codecs
 import re
+import sys
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
+from threading import Lock
 
 _BOMS: tuple[tuple[bytes, str], ...] = (  # UTF-32 antes de UTF-16: o BOM LE de 32 começa com o de 16
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -623,8 +626,74 @@ def arvore_html(corpo: bytes | str, content_type: str | None = None, *, paridade
     return lxml_html.fromstring(texto)
 
 
+_MEMO_ORCAMENTO = 192 * 1024**2
+_MEMO_ADMISSAO = 24 * 1024**2
+_memo_normalizacao: OrderedDict[str, tuple[str, int]] = OrderedDict()
+_memo_normalizacao_lock = Lock()
+_memo_normalizacao_contadores = dict(bytes=0, acertos=0, faltas=0, recusadas=0, expulsoes=0)
+
+
+def _memo_normalizacao_estatisticas() -> dict[str, int]:
+    """Snapshot sem textos retidos; bytes são o custo debitado por entrada (ver _custo_memo)."""
+    with _memo_normalizacao_lock:
+        return {**_memo_normalizacao_contadores, "itens": len(_memo_normalizacao),
+                "orcamento": _MEMO_ORCAMENTO, "admissao": _MEMO_ADMISSAO}
+
+
+def _memo_normalizacao_limpar() -> None:
+    """Descarta entradas/resultados e zera contadores atomicamente (inclusive para testes)."""
+    with _memo_normalizacao_lock:
+        _memo_normalizacao.clear()
+        for chave in _memo_normalizacao_contadores:
+            _memo_normalizacao_contadores[chave] = 0
+
+
 def normalizar_para_busca(texto: str) -> str:
-    """NFKC, casefold e sem acentos: forma em que marcadores e texto são comparados."""
+    """NFKC, casefold e sem acentos, com LRU por igualdade da própria str (0104).
+
+    Só `str` exata entra no cache: subclasse pode redefinir casefold, hash ou igualdade e
+    contaminaria o resultado de chamadas comuns (D5, r1); vai direto à transformação, fora do lock.
+    O orçamento debita, por entrada, o custo conservador de _custo_memo, guardado com o item e
+    devolvido na expulsão. Não mede estruturas do OrderedDict nem temporários da normalização. Retenção só em memória, até expulsão/limpeza; não guarda aprovação.
+    O custo é teto conservador (≈ 9 vezes o tamanho real de um corpo Latin-1): 192 MiB de teto
+    retiveram ~36 a 54 MiB reais com corpos da Câmara (no pior caso, até o teto); 24 MiB por par
+    admitem corpos oficiais de
+    até ~1 milhão de caracteres e evitam que um corpo monopolize o cache. Sem configuração por ambiente. O lock cobre também o cálculo: faltas iguais
+    concorrentes não duplicam admissão, e limpeza/estatísticas são consistentes.
+    """
+    if type(texto) is not str:
+        return _normalizar_sem_memo(texto)
+    with _memo_normalizacao_lock:
+        contadores = _memo_normalizacao_contadores
+        if texto in _memo_normalizacao:
+            contadores["acertos"] += 1
+            _memo_normalizacao.move_to_end(texto)
+            return _memo_normalizacao[texto][0]
+        contadores["faltas"] += 1
+        resultado = _normalizar_sem_memo(texto)
+        custo = _custo_memo(texto, resultado)
+        if custo > min(_MEMO_ADMISSAO, _MEMO_ORCAMENTO):
+            contadores["recusadas"] += 1
+            return resultado
+        while _memo_normalizacao and contadores["bytes"] + custo > _MEMO_ORCAMENTO:
+            _, (_, debitado) = _memo_normalizacao.popitem(last=False)
+            contadores["bytes"] -= debitado
+            contadores["expulsoes"] += 1
+        _memo_normalizacao[texto] = (resultado, custo)
+        contadores["bytes"] += custo
+        return resultado
+
+
+def _custo_memo(entrada: str, resultado: str) -> int:
+    """Custo conservador do par: tamanho atual mais as representações que o CPython pode criar
+    depois e reter no próprio objeto: UTF-8 (até 4 bytes por caractere) e, no 3.11, `wchar_t`
+    (até 4 bytes por caractere), cada uma com terminador. Conta os dois mesmo quando são o mesmo
+    objeto: superestima, nunca subestima."""
+    return sum(sys.getsizeof(s) + 8 * len(s) + 8 for s in (entrada, resultado))
+
+
+def _normalizar_sem_memo(texto: str) -> str:
+    """Transformação pura; também permite confrontar execução sem cache nos testes."""
     base = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", texto).casefold())
     # Regex dos combinantes presentes evita o custo de translate dependente da versão do Python.
     remover = "".join(c for c in set(base) if unicodedata.combining(c))

@@ -81,38 +81,82 @@ def _citacao(norma, path):
     return path_to_label(path) + " da " + NORMAS[norma][1]
 
 
+def _compartilhar_modelos(mp, home):
+    # Como acervo_classe (il2c_r3), reutiliza somente o modelo reidratado:
+    # a matriz prova caminhos/motivos/saídas, não mudanças do banco. A primeira
+    # seleção já revalida dentro de _rebuild_from_db; cada acerto revalida de
+    # novo, no serviço chamador, sem compartilhar aprovação documental.
+    # O patch de classe alcança também o Verifica próprio do REST, mas somente
+    # neste home e durante a fixture de módulo. Testes de releitura, adulteração,
+    # troca de banco e invalidação de outros módulos não usam este acervo.
+    selecionar_original = Verifica._selecionar_camara
+    loaded = {}
+
+    def selecionar(svc, work, versao="vigente", fonte=None):
+        if svc.home != home:
+            return selecionar_original(svc, work, versao, fonte)
+        key = (str(work), versao, fonte)
+        if key not in loaded:
+            rw = selecionar_original(svc, work, versao, fonte)
+            # Este acervo tem uma única fonte Câmara por seleção. Não memoizar
+            # ausência nem seleções alternativas de outra fonte.
+            if rw is not None and not isinstance(rw, list) and rw.source_id == "camara_legin":
+                loaded[key] = rw
+            return rw
+        rw = loaded[key]
+        svc._revalidar_camara(rw)
+        return rw
+
+    mp.setattr(Verifica, "_selecionar_camara", selecionar)
+
+
 @pytest.fixture(scope="module")
-def acervo_red(tmp_path_factory):
-    # Replay dos corpos/recibos reais existentes; não gera nem altera fixtures.
+def servidor_modulo():
+    # Um único replay por módulo, compartilhado por acervo_red e acervo_sem_cache. Aplicado uma
+    # vez por fixture, o segundo servidor.__wrapped__ capturaria como "original" o __init__ já
+    # substituído pelo primeiro (lambda de um só argumento) e o conector falharia com TypeError
+    # sempre que as duas fixtures coexistissem no módulo.
     with pytest.MonkeyPatch.context() as mp:
         servidor.__wrapped__(mp, None)
+        yield
+
+
+@pytest.fixture(scope="module")
+def acervo_red(tmp_path_factory, servidor_modulo):
+    # Replay dos corpos/recibos reais existentes; não gera nem altera fixtures.
+    with pytest.MonkeyPatch.context() as mp:
         svc = Verifica(home=tmp_path_factory.mktemp("caput-red") / "home")
         mp.setattr(svc, "_offline", lambda: False)
         for key, _ in NORMAS.values():
             svc._capture_work(key)
         mp.setattr(svc, "_offline", lambda: True)
+        _compartilhar_modelos(mp, svc.home)
         yield svc
         svc.close()
 
 
-@pytest.fixture(scope="module", params=["python", "mcp", "rest"])
-def fachada(request, acervo_red):
+def _abrir_fachada(param, svc):
     from tests.contrato import harness
 
-    if request.param == "python":
-        yield lambda method, args: getattr(acervo_red, method)(**args)
-    elif request.param == "mcp":
+    if param == "python":
+        yield lambda method, args: getattr(svc, method)(**args)
+    elif param == "mcp":
         from freoa_verifica import mcp_server as ms
         with pytest.MonkeyPatch.context() as mp:
-            mp.setitem(ms._servicos, str(acervo_red.home), acervo_red)
-            mcp = ms.create_mcp(home=str(acervo_red.home))
+            mp.setitem(ms._servicos, str(svc.home), svc)
+            mcp = ms.create_mcp(home=str(svc.home))
             yield lambda method, args: harness.chamar_mcp(mcp, method, args)
     else:
         from fastapi.testclient import TestClient
         from freoa_verifica.rest import create_app
-        with TestClient(create_app(home=str(acervo_red.home), token=None),
+        with TestClient(create_app(home=str(svc.home), token=None),
                         client=("127.0.0.1", 50000), base_url="http://127.0.0.1") as client:
             yield lambda method, args: harness.chamar_rest(client, method, args)
+
+
+@pytest.fixture(scope="module", params=["python", "mcp", "rest"])
+def fachada(request, acervo_red):
+    yield from _abrir_fachada(request.param, acervo_red)
 
 
 def test_inventario_do_parecer():
@@ -135,8 +179,7 @@ def _assert_verificacao(out, path):
     _assert_alternativas(out, path)
 
 
-@pytest.mark.parametrize("grupo,norma,path", CASOS, ids=["-".join(c) for c in CASOS])
-def test_reducao_todas_ocorrencias(fachada, grupo, norma, path, proibir_rede):
+def _afirmar_caso(fachada, grupo, norma, path):
     cite = _citacao(norma, path)
     assert parse_one(cite).path == path  # caminho público, sem _path ou normalização artificial
     if grupo.endswith("ver"):
@@ -160,6 +203,90 @@ def test_reducao_todas_ocorrencias(fachada, grupo, norma, path, proibir_rede):
     assert out["reason_code"] == _motivo(path)
     assert out["texto"] is None
     _assert_alternativas(out, path)
+
+
+@pytest.mark.parametrize("grupo,norma,path", CASOS, ids=["-".join(c) for c in CASOS])
+def test_reducao_todas_ocorrencias(fachada, grupo, norma, path, proibir_rede):
+    _afirmar_caso(fachada, grupo, norma, path)
+    assert not proibir_rede
+
+
+# Testemunha sem o compartilhamento de modelos: serviço próprio (home distinto
+# do acervo_red, logo o seletor original, sem cache) e _rebuild_from_db contado.
+# Pega defeito que só aparece na segunda reidratação, que a matriz não vê.
+def _amostra_testemunha():
+    vistos = set()
+    out = []
+    for grupo, norma, path in CASOS:
+        if (grupo, norma) not in vistos and grupo in ("F15-ver", "F15-hist"):
+            vistos.add((grupo, norma))
+            out.append((grupo, norma, path))
+    return out
+
+
+AMOSTRA = _amostra_testemunha()
+
+
+@pytest.fixture(scope="module")
+def acervo_sem_cache(tmp_path_factory, servidor_modulo):
+    with pytest.MonkeyPatch.context() as mp:
+        svc = Verifica(home=tmp_path_factory.mktemp("caput-red-sc") / "home")
+        mp.setattr(svc, "_offline", lambda: False)
+        for key, _ in NORMAS.values():
+            svc._capture_work(key)
+        mp.setattr(svc, "_offline", lambda: True)
+        yield svc
+        svc.close()
+
+
+@pytest.fixture(scope="module", params=["python", "mcp", "rest"])
+def fachada_sem_cache(request, acervo_sem_cache):
+    yield from _abrir_fachada(request.param, acervo_sem_cache)
+
+
+def _contar_reidratacao(mp, falhar_a_partir_de=None):
+    original = Verifica._rebuild_from_db
+    n = [0]
+
+    def contado(self, *args, **kwargs):
+        n[0] += 1
+        if falhar_a_partir_de is not None and n[0] >= falhar_a_partir_de:
+            raise RuntimeError("falha injetada na reidratação %d" % n[0])
+        return original(self, *args, **kwargs)
+
+    mp.setattr(Verifica, "_rebuild_from_db", contado)
+    return n
+
+
+def _contada(fachada, n):
+    def chamar(method, args):
+        antes = n[0]
+        out = fachada(method, args)
+        assert n[0] > antes, f"{method} não reidratou o modelo"
+        return out
+    return chamar
+
+
+@pytest.mark.parametrize("grupo,norma,path", AMOSTRA, ids=["-".join(c) for c in AMOSTRA])
+def test_testemunha_sem_compartilhamento(fachada_sem_cache, grupo, norma, path, monkeypatch, proibir_rede):
+    n = _contar_reidratacao(monkeypatch)
+    chamar = _contada(fachada_sem_cache, n)
+    _afirmar_caso(chamar, grupo, norma, path)
+    primeira = n[0]
+    _afirmar_caso(chamar, grupo, norma, path)  # seleções sucessivas, mesmas saídas
+    assert n[0] >= 2 * primeira
+    assert not proibir_rede
+
+
+def test_testemunha_falha_se_segunda_reidratacao_levanta(acervo_sem_cache, monkeypatch, proibir_rede):
+    # Mutação em memória: a primeira reidratação passa, a segunda levanta.
+    grupo, norma, path = AMOSTRA[0]
+    n = _contar_reidratacao(monkeypatch, falhar_a_partir_de=2)
+    chamar = _contada(lambda m, a: getattr(acervo_sem_cache, m)(**a), n)
+    with pytest.raises(Exception):
+        _afirmar_caso(chamar, grupo, norma, path)
+        _afirmar_caso(chamar, grupo, norma, path)
+    assert n[0] >= 2
     assert not proibir_rede
 
 
