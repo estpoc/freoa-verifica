@@ -24,8 +24,8 @@ def test_matriz_publicada_por_evento(evento, tmp_path):
     assert "matriz" in saidas, p.stdout
     pares = [(i["os"], i["python-version"]) for i in json.loads(saidas["matriz"])["include"]]
     if evento == "pull_request":
-        # Sem dados que satisfaçam o gate do Fable, Windows usa 3.14.
-        assert set(pares) == {("ubuntu-latest", "3.11"), ("ubuntu-latest", "3.14"), ("windows-latest", "3.14")}
+        # Gate do Fable atendido na medição pós-xdist: Windows 3.12 no PR (versão em que a suíte é mais lenta).
+        assert set(pares) == {("ubuntu-latest", "3.11"), ("ubuntu-latest", "3.14"), ("windows-latest", "3.12")}
         assert len(pares) == 3
     else:
         assert set(pares) == {(s, v) for s in ("ubuntu-latest", "windows-latest")
