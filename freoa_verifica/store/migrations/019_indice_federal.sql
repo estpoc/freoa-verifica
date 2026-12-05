@@ -1,5 +1,5 @@
 -- Candidatos para captura; esta tabela não confere texto nem vigência.
-CREATE TABLE indice_federal (
+CREATE TABLE IF NOT EXISTS indice_federal (
     urn TEXT PRIMARY KEY NOT NULL,
     especie TEXT NOT NULL,
     numero TEXT NOT NULL,
@@ -11,5 +11,5 @@ CREATE TABLE indice_federal (
     capturado_em TEXT,
     capture_id TEXT
 );
-CREATE INDEX indice_federal_fila ON indice_federal(prioridade, data DESC)
+CREATE INDEX IF NOT EXISTS indice_federal_fila ON indice_federal(prioridade, data DESC)
     WHERE capture_id IS NULL AND capturado_em IS NULL;

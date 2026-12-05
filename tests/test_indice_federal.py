@@ -8,7 +8,7 @@ import pytest
 from freoa_verifica import cli, indice_federal as indice
 from freoa_verifica.connectors.base import Unavailable
 from freoa_verifica.connectors.senado import SenadoConnector
-from freoa_verifica.store.db import connect
+from freoa_verifica.store.db import _migration_files, apply_migrations, connect, split_sql_statements
 
 
 @pytest.fixture
@@ -170,6 +170,40 @@ def test_reindexacao_preserva_captura_e_atualiza_sinal(conn):
     assert row["capture_id"] == "captura-teste"
     assert row["situacao_fonte"] == "revogada"
     assert indice.proximos(conn, 10) == []
+
+
+@pytest.mark.parametrize("desde", [10, 19])
+@pytest.mark.parametrize("indice_presente", [False, True])
+def test_reaplicar_migracao_preserva_fila_e_captura(tmp_path, desde, indice_presente):
+    caminho = tmp_path / "reaplicacao.sqlite3"
+    with connect(caminho) as c:
+        indice.indexar(c, fonte(item(1), item(2)))
+        c.execute("UPDATE indice_federal SET capturado_em='2026-01-01', "
+                  "capture_id='captura-teste' WHERE numero='1'")
+        antes = [tuple(r) for r in c.execute("SELECT * FROM indice_federal ORDER BY urn")]
+        versoes = list(c.execute("SELECT version FROM schema_version ORDER BY version"))
+        if desde == 10:
+            c.execute("ALTER TABLE parsed_document DROP COLUMN candidato_ao_vivo")
+        if not indice_presente:
+            c.execute("DROP INDEX indice_federal_fila")
+        c.execute("DELETE FROM schema_version WHERE version>=?", (desde,))
+    c.close()
+    with connect(caminho) as c:
+        assert [tuple(r) for r in c.execute("SELECT * FROM indice_federal ORDER BY urn")] == antes
+        assert list(c.execute("SELECT version FROM schema_version ORDER BY version")) == versoes
+        assert [i.numero for i in indice.proximos(c, 10)] == ["2"]
+        assert c.execute("SELECT sql FROM sqlite_master WHERE name='indice_federal_fila'").fetchone()
+        apply_migrations(c)
+        assert [tuple(r) for r in c.execute("SELECT * FROM indice_federal ORDER BY urn")] == antes
+    c.close()
+
+
+@pytest.mark.parametrize("objeto", ["TABLE", "INDEX"])
+def test_objetos_da_migracao_019_toleram_reaplicacao(conn, objeto):
+    sql = dict(_migration_files())[19]
+    statements = split_sql_statements(sql)
+    statement = next(s for s in statements if s.startswith(f"CREATE {objeto}"))
+    conn.execute(statement)
 
 
 def test_senado_listagem_recusa_sem_rede(monkeypatch):

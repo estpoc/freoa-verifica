@@ -39,3 +39,15 @@ Cabe ao Fable definir fonte/rota autorizada e viabilizar capturas reais com tota
 paginação e situação. Depois disso falta implementar e auditar o adaptador remoto
 e confirmar o formato do núcleo real. Esta entrega não fecha a Task 3.2 nem
 autoriza carga federal. Nenhuma nova consulta de rede foi feita.
+
+## D5, rodada 2 (2026-12-05)
+
+A migração 019 tolera reaplicação da tabela e do índice com `IF NOT EXISTS`.
+Consumidores que removem versões a partir da 010 sem apagar os objetos da 019
+podem reaplicar as migrações preservando a fila e seus marcadores de captura.
+Isso corrige a compatibilidade da migração, sem mudar critérios de admissão.
+
+O bloqueador de enumeração permanece: não há nova decisão autorizando fonte ou
+rota nem captura real de paginação. A correção da migração não fecha a Task 3.2.
+O número XXXX fica para o supervisor, conforme instrução da task; o CHANGELOG
+será consolidado pelo supervisor na release, sem edição neste worktree.
