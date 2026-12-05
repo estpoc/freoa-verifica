@@ -17,6 +17,38 @@ def _offline(monkeypatch):
     monkeypatch.setenv("FV_OFFLINE", "1")
 
 
+@pytest.mark.parametrize("reabrir", [False, True], ids=["indexado", "reaberto"])
+@pytest.mark.parametrize("codigo,corpo,ausente", [
+    ("TEXTO_DE_ATO_ALTERADO",
+     '<p>Art. 1º O art. 80 da Lei nº 8 passa a vigorar com a seguinte redação:</p>'
+     '<p>Art. 80. Cabe recurso.</p>', 81),
+    ("REGULAMENTO_ANEXO",
+     '<p>Art. 1º Fica aprovado o regulamento anexo.</p>'
+     '<p>REGULAMENTO</p><p>Art. 40. A licença será anual.</p>', 41),
+], ids=["transcricao", "regulamento"])
+def test_negativa_sem_ancestral_marcado_fica_suspensa(tmp_path, codigo, corpo, ausente, reabrir):
+    from freoa_verifica.service import Verifica
+
+    svc, doc = _svc(tmp_path, corpo)
+    try:
+        # A continuação incerta não suspende negativas de artigos irmãos.
+        assert {i.code for i in doc.issues} == {codigo, "UNCERTAIN_CONTINUATION"}
+        for path in (f"art{ausente}", f"art{ausente}.par1"):
+            assert doc.provision(path) is None
+            assert not any(i.path is None or path == i.path or path.startswith(i.path + ".")
+                           for i in doc.issues)
+        if reabrir:
+            svc.close()
+            svc = Verifica(home=tmp_path)
+        # Artigo irmão e seu filho ausentes: o bloqueio por ancestral não basta.
+        for cit in (f"art. {ausente}", f"art. {ausente}, § 1º"):
+            result = svc.verificar_citacao(f"{cit} da {CIT}")
+            assert result["identity"]["status"] == "unknown", result
+            assert result["identity"]["reason_code"] == "ESTRUTURA_INCOMPLETA", result
+    finally:
+        svc.close()
+
+
 @pytest.mark.parametrize("anuncio", [
     "O art. 80 da Lei nº 8 passa a vigorar com a seguinte redação:",
     "A Lei nº 8 passa a vigorar com as seguintes alterações:",
