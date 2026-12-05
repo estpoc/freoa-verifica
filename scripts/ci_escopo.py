@@ -16,9 +16,9 @@ from pathlib import PurePosixPath
 PREFIXOS = ("docs/decisoes/", "docs/auditoria/")
 SUFIXOS = (".md", ".json", ".jsonl")
 
-# Fable, Task 1.2 item 3: trocar para 3.12 somente com medicao pos-lote 2:
-# job Windows <= 45 min E razao Linux 3.12/3.11 <= 1,15. Ainda nao comprovado.
-PYTHON_WINDOWS_PR = "3.14"
+# Fable, Task 1.2 item 3: Windows 3.12 no PR se o job fechar em <= 45 min e a razao Linux 3.12/3.11 for
+# <= 1,15. Medido no push da main com xdist (run 47494765846): windows 3.12 31 min; ubuntu 3.12/3.11 = 1,10.
+PYTHON_WINDOWS_PR = "3.12"
 
 
 def matriz_para(evento: str) -> dict:
