@@ -1,0 +1,352 @@
+[
+  {
+    "especie": "constituicao",
+    "numero": null,
+    "ano": 1988,
+    "rotulo": "Constituição Federal de 1988",
+    "conferir": true
+  },
+  {
+    "especie": "constituicao",
+    "numero": "ADCT",
+    "ano": 1988,
+    "rotulo": "ADCT (Ato das Disposições Constitucionais Transitórias)",
+    "conferir": true
+  },
+  {
+    "especie": "lei",
+    "numero": 6404,
+    "ano": 1976,
+    "rotulo": "Lei das S.A.",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 6385,
+    "ano": 1976,
+    "rotulo": "Lei do mercado de valores mobiliários (CVM)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 10406,
+    "ano": 2002,
+    "rotulo": "Código Civil",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 13105,
+    "ano": 2015,
+    "rotulo": "Código de Processo Civil",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 11101,
+    "ano": 2005,
+    "rotulo": "Lei de recuperação judicial e falência",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 12846,
+    "ano": 2013,
+    "rotulo": "Lei anticorrupção",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 13874,
+    "ano": 2019,
+    "rotulo": "Lei da Liberdade Econômica",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 14195,
+    "ano": 2021,
+    "rotulo": "Lei de facilitação para abertura de empresas",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 4595,
+    "ano": 1964,
+    "rotulo": "Lei do Sistema Financeiro (política monetária e instituições bancárias)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9069,
+    "ano": 1995,
+    "rotulo": "Lei do Plano Real e do Sistema Monetário",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9307,
+    "ano": 1996,
+    "rotulo": "Lei de arbitragem",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 12529,
+    "ano": 2011,
+    "rotulo": "Lei do Sistema Brasileiro de Defesa da Concorrência",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 4728,
+    "ano": 1965,
+    "rotulo": "Lei do mercado de capitais",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 13506,
+    "ano": 2017,
+    "rotulo": "Processo administrativo sancionador (Banco Central)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9873,
+    "ano": 1999,
+    "rotulo": "Prescrição da ação punitiva da Administração Pública",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9784,
+    "ano": 1999,
+    "rotulo": "Processo administrativo federal",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9613,
+    "ano": 1998,
+    "rotulo": "Lei de lavagem de dinheiro",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 13709,
+    "ano": 2018,
+    "rotulo": "Lei Geral de Proteção de Dados Pessoais (LGPD)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 8078,
+    "ano": 1990,
+    "rotulo": "Código de Defesa do Consumidor",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 7492,
+    "ano": 1986,
+    "rotulo": "Crimes contra o sistema financeiro nacional",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 14286,
+    "ano": 2021,
+    "rotulo": "Lei do mercado de câmbio",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 4131,
+    "ano": 1962,
+    "rotulo": "Capital estrangeiro e remessas ao exterior",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 14430,
+    "ano": 2022,
+    "rotulo": "Letra de Risco de Seguro (LRS)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9514,
+    "ano": 1997,
+    "rotulo": "Alienação fiduciária de imóveis",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 10931,
+    "ano": 2004,
+    "rotulo": "Patrimônio de afetação de incorporações imobiliárias",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 11076,
+    "ano": 2004,
+    "rotulo": "Títulos do agronegócio (CDA, WA, CDCA, CRA, LCA)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 8668,
+    "ano": 1993,
+    "rotulo": "Fundos de investimento imobiliário (FII)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 12431,
+    "ano": 2011,
+    "rotulo": "Debêntures incentivadas de infraestrutura",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 14711,
+    "ano": 2023,
+    "rotulo": "Marco legal das garantias",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 14801,
+    "ano": 2024,
+    "rotulo": "Debêntures de infraestrutura",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 13303,
+    "ano": 2016,
+    "rotulo": "Lei das estatais",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 8934,
+    "ano": 1994,
+    "rotulo": "Registro Público de Empresas Mercantis",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 14193,
+    "ano": 2021,
+    "rotulo": "Lei da Sociedade Anônima do Futebol (SAF)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 6024,
+    "ano": 1974,
+    "rotulo": "Intervenção e liquidação extrajudicial de instituições financeiras",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 5172,
+    "ano": 1966,
+    "rotulo": "Código Tributário Nacional (CTN)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 12973,
+    "ano": 2014,
+    "rotulo": "Legislação tributária federal (IRPJ e transição contábil)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9249,
+    "ano": 1995,
+    "rotulo": "Legislação do imposto de renda das pessoas jurídicas",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9430,
+    "ano": 1996,
+    "rotulo": "Legislação tributária federal",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 10192,
+    "ano": 2001,
+    "rotulo": "Medidas complementares ao Plano Real",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 9279,
+    "ano": 1996,
+    "rotulo": "Lei de propriedade industrial",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 10303,
+    "ano": 2001,
+    "rotulo": "Altera a Lei 6.404 (S.A.) e a Lei 6.385 (CVM)",
+    "conferir": false
+  },
+  {
+    "especie": "lei",
+    "numero": 11638,
+    "ano": 2007,
+    "rotulo": "Altera a Lei 6.404 (S.A.): normas internacionais e grande porte",
+    "conferir": false
+  },
+  {
+    "especie": "lei_complementar",
+    "numero": 105,
+    "ano": 2001,
+    "rotulo": "Sigilo das operações de instituições financeiras",
+    "conferir": false
+  },
+  {
+    "especie": "lei_complementar",
+    "numero": 179,
+    "ano": 2021,
+    "rotulo": "Autonomia do Banco Central",
+    "conferir": false
+  },
+  {
+    "especie": "lei_complementar",
+    "numero": 182,
+    "ano": 2021,
+    "rotulo": "Marco legal das startups",
+    "conferir": false
+  },
+  {
+    "especie": "decreto_lei",
+    "numero": 4657,
+    "ano": 1942,
+    "rotulo": "Lei de Introdução às normas do Direito Brasileiro (LINDB)",
+    "conferir": false
+  },
+  {
+    "especie": "decreto_lei",
+    "numero": 5452,
+    "ano": 1943,
+    "rotulo": "Consolidação das Leis do Trabalho (CLT)",
+    "conferir": false
+  },
+  {
+    "especie": "decreto",
+    "numero": 11129,
+    "ano": 2022,
+    "rotulo": "Regulamenta a Lei anticorrupção (Lei 12.846/2013)",
+    "conferir": false
+  }
+]
