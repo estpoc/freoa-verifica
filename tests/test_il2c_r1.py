@@ -44,14 +44,45 @@ def chamar(request, monkeypatch):
     return call
 
 
+def _capturar_acervo_r1(svc):
+    for kind, number, year in [("lei", "6404", 1976), ("lei_complementar", "123", 2006),
+                               ("lei", "13874", 2019)]:
+        svc._capture_work(WorkKey("federal", kind, number, year))
+    svc._capture_work(WorkKey("federal", "lei", "6404", 1976), versao="publicacao_original")
+
+
+@pytest.fixture(scope="module")
+def _acervo_r1_modulo(tmp_path_factory):
+    # As 4 capturas (replay, nenhuma chamada real) saem uma vez por módulo. Os patches valem só durante a
+    # captura; cada teste reaplica `servidor` e FV_OFFLINE=1 na fixture de função `acervo_r1`.
+    # Os consumidores só leem o acervo e acrescentam linhas à tabela `run`; nenhum afirma sobre `run`.
+    with pytest.MonkeyPatch.context() as patch:
+        servidor.__wrapped__(patch, [])
+        patch.delenv("FV_OFFLINE", raising=False)
+        svc = Verifica(home=tmp_path_factory.mktemp("r1") / "home", registro="completo")
+        try:
+            _capturar_acervo_r1(svc)
+        except BaseException:
+            svc.close()
+            raise
+    try:
+        yield svc
+    finally:
+        svc.close()
+
+
 @pytest.fixture
-def acervo_r1(tmp_path, servidor, monkeypatch):
+def acervo_r1(_acervo_r1_modulo, servidor, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    return _acervo_r1_modulo
+
+
+@pytest.fixture
+def acervo_r1_isolado(tmp_path, servidor, monkeypatch):  # noqa: F811
+    # Para o teste que altera o documento em cache (parser_version): acervo próprio, descartado ao fim.
     monkeypatch.delenv("FV_OFFLINE", raising=False)
     with Verifica(home=tmp_path / "home", registro="completo") as svc:
-        for kind, number, year in [("lei", "6404", 1976), ("lei_complementar", "123", 2006),
-                                   ("lei", "13874", 2019)]:
-            svc._capture_work(WorkKey("federal", kind, number, year))
-        svc._capture_work(WorkKey("federal", "lei", "6404", 1976), versao="publicacao_original")
+        _capturar_acervo_r1(svc)
         monkeypatch.setenv("FV_OFFLINE", "1")
         yield svc
 
@@ -171,11 +202,11 @@ def test_f3_revogacao_parcial_preserva_alvo(acervo_r1, chamar):
                     for a in red.annotations), prov.path
 
 
-def test_modelo_anterior_nao_reutiliza_falso_positivo(acervo_r1, chamar, monkeypatch):
-    rw = acervo_r1._resolve(WorkKey("federal", "lei", "6404", 1976))
+def test_modelo_anterior_nao_reutiliza_falso_positivo(acervo_r1_isolado, chamar, monkeypatch):
+    rw = acervo_r1_isolado._resolve(WorkKey("federal", "lei", "6404", 1976))
     rw.document.parser_version = "camara-legin-1"
     monkeypatch.setattr(Verifica, "_selecionar_camara", lambda *a, **kw: rw)
-    out = chamar(acervo_r1, "obter_dispositivo", citacao="art. 110 da Lei 6404/1976")
+    out = chamar(acervo_r1_isolado, "obter_dispositivo", citacao="art. 110 da Lei 6404/1976")
     assert out["status"] == "unavailable"
     assert out["motivo"] == "camara_modelo_requer_reprocessamento"
 
