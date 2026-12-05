@@ -212,6 +212,44 @@ def test_stj_sync_com_estado_nao_segue_para_outro_pacote(rede, monkeypatch, tmp_
     assert [k for k, _ in conn.last_failures] == ["resource:r1:None"]
 
 
+
+def test_stj_sync_listagem_com_desafio_nao_segue(monkeypatch, tmp_path):
+    """Auditoria da 0106 (achado 1): desafio na listagem interrompe o sync; nenhum pacote, recurso ou precedente
+    seguinte é consultado."""
+    import freoa_verifica.connectors.stj as stj
+
+    db = sqlite3.connect(":memory:")
+    from freoa_verifica.store.db import apply_migrations
+
+    apply_migrations(db)
+    listados: list[str] = []
+
+    def listagem(self, pid):
+        listados.append(pid)
+        raise Unavailable("desafio", categoria="ambiental_desafio", evidencia={"status": 403})
+
+    monkeypatch.setattr(StjConnector, "package_show", listagem)
+    monkeypatch.setattr(stj, "connector_fetch", lambda url, **kw: pytest.fail(f"pedido inesperado: {url}"))
+    conn = StjConnector(db_path=tmp_path / "stj.db")
+    conn.sync_state = SyncState(db)
+    with pytest.raises(Unavailable) as ei:
+        conn.sync(orgaos=["espelhos-de-acordaos-corte-especial", "espelhos-de-acordaos-primeira-secao"],
+                  precedentes=True)
+    assert ei.value.categoria == "ambiental_desafio"
+    assert listados == ["espelhos-de-acordaos-corte-especial"]
+    assert [k for k, _ in conn.last_failures] == ["package:espelhos-de-acordaos-corte-especial"]
+
+
+def test_stj_health_robots_nao_e_ok(monkeypatch, tmp_path):
+    """Auditoria da 0106 (achado 2): sem consulta, a sonda negativa não se declara ok."""
+    import freoa_verifica.connectors.stj as stj
+
+    monkeypatch.setattr(stj, "connector_fetch", lambda url, **kw: pytest.fail(f"pedido inesperado: {url}"))
+    c = StjConnector(db_path=tmp_path / "indice-vazio.db")  # sem índice local: a sonda de documento iria à API
+    relatorio = c.health()
+    assert all(p.status != "ok" for p in relatorio.probes), relatorio.probes
+
+
 @pytest.mark.parametrize("cid", sorted(registry()))
 def test_health_direto_nao_repete_host_apos_desafio(rede, cid):
     """F-17: `health()` chamado fora do `doctor` abre a própria guarda; nenhuma sonda passa por ok."""

@@ -174,7 +174,9 @@ class StjConnector(Connector):
             self.package_show("fv-pacote-inexistente-xyz")
             probes.append(HealthProbe("negativo", "failed", "esperava erro"))
         except Unavailable as exc:
-            probes.append(HealthProbe("negativo", "ok", exc.reason))
+            # recusa do robots (defeito 65) não demonstra o comportamento negativo da fonte: nada foi consultado
+            estado = "unavailable" if exc.reason == ROBOTS_VETA_API else "ok"
+            probes.append(HealthProbe("negativo", estado, exc.reason))
         except Exception as exc:
             probes.append(HealthProbe("negativo", "unavailable", str(exc)[:200]))
         try:
