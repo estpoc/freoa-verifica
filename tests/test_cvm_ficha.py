@@ -115,6 +115,17 @@ def test_docx_consolidado_traz_rasuras_que_o_pdf_nao_tem():
     doc = parse_cvm_docx(docx)
     assert not any(i.code == "PDF_SEM_RASURAS" for i in doc.issues)
     assert any(p.path.startswith("art") for p in doc.provisions)
+    # Rasura preservada no resultado: redação histórica (riscada) e corrente, nessa ordem, no dispositivo fixado.
+    prov = next(p for p in doc.provisions if p.path == "art3.par5")
+    assert [(r.struck, r.order) for r in prov.redactions] == [(True, 0), (False, 1)]
+    assert prov.redactions[0].text.startswith("Para fins do disposto neste artigo, o emissor é considerado pré-operacional")
+    assert prov.redactions[0].text.endswith("auditada por auditor independente registrado na CVM.")
+    assert "demonstração financeira anual" in prov.redactions[0].text
+    assert prov.redactions[1].text == (
+        "O emissor é considerado pré-operacional enquanto não apresentar receita proveniente de suas operações, "
+        "em demonstração financeira auditada por auditor independente registrado na CVM.")
+    assert prov.current_text() == prov.redactions[1].text
+    assert sum(1 for p in doc.provisions for r in p.redactions if r.struck) == 106
 
 
 def test_pdf_so_se_o_docx_faltar_explicitamente(monkeypatch):

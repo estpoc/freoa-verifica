@@ -301,14 +301,14 @@ class CvmNormasConnector(Connector):
         itens_pagina = max(1, min(MAX_ITENS_PAGINA, itens_pagina))
         vistos: list[Candidate] = []
         chaves: set[str] = set()
-        paginas_vistas: set[tuple[str, ...]] = set()
+        paginas_vistas: set[frozenset[str]] = set()
         motivo: str | None = None
         total: int | None = None
         for pagina in range(1, max_paginas + 1):
             lote = self._search_index("", tipo=tipo, limite=itens_pagina, pagina=pagina)
             total = getattr(lote, "total", total)
             motivo = motivo or getattr(lote, "parcial_motivo", None)
-            assinatura = tuple(c.key for c in lote)
+            assinatura = frozenset(c.key for c in lote)  # conjunto: reordenar não esconde repetição
             if assinatura in paginas_vistas:
                 motivo = "laco_paginacao"
                 break
@@ -381,13 +381,13 @@ def _parse_list_html(
     if not total_txt:
         m = re.search(r"(\d+)\s+resultados?\s+encontrados", text, re.I)
         total_txt = m.group(0) if m else ""
-    if re.fullmatch(r"\s*Nenhum resultado encontrado\s*", total_txt, re.I):
-        return []
     m_total = re.search(r"(\d+)", total_txt)
     total = int(m_total.group(1)) if m_total else None
-    if total == 0:
-        return []
+    if re.fullmatch(r"\s*Nenhum resultado encontrado\s*", total_txt, re.I):
+        total = 0
     articles = tree.xpath("//article")
+    if total == 0 and not any(a.xpath(".//h3//a") for a in articles):
+        return []  # zero declarado e nada enumerado: coerente. Com artigos, cai na conferência abaixo.
     if not articles and total is None:
         # fallback: página estática de resolucoes.html
         articles = tree.xpath("//a[contains(@href,'/legislacao/')]")
@@ -434,7 +434,9 @@ def _parse_list_html(
         if anterior is None or (_e_anexo(anterior) and not _e_anexo(cand)):
             por_ato[cand.key] = cand
     motivo = None
-    if itens_pagina and total is not None:
+    if total == 0:
+        motivo = "contador_divergente"  # fonte declara zero e a página enumera atos: nunca zero silencioso
+    elif itens_pagina and total is not None:
         esperado = min(itens_pagina, max(0, total - (max(1, pagina) - 1) * itens_pagina))
         enumerados = sum(1 for a in articles if a.tag != "a")
         if enumerados != esperado:

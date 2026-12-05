@@ -129,3 +129,68 @@ def test_servico_declara_parcial_com_motivo(tmp_path, monkeypatch):
         assert out["motivo_parcial"] == "contador_divergente"
     finally:
         svc.close()
+
+
+# --- Rodada 2 (auditoria D5) ---
+
+def _pagina_texto(numeros, texto) -> bytes:
+    arts = "".join(
+        f'<article><h3><a href="/legislacao/resolucoes/resol{n:03d}.html">Resolução CVM {n}</a></h3></article>'
+        for n in numeros)
+    return (f'<html><body><div class="orderResults"><span>{texto}</span></div>{arts}</body></html>').encode()
+
+
+def test_zero_declarado_com_artigos_e_divergente_nunca_zero_falso():
+    for corpo in (_pagina([10, 11], 0), _pagina_texto([10, 11], "Nenhum resultado encontrado")):
+        for kw in ({"itens_pagina": 20, "pagina": 1}, {}):
+            out = _ler(corpo, **kw)
+            assert out.parcial_motivo == "contador_divergente"
+            assert [c.key for c in out] == ["cvm:resolucoes:10", "cvm:resolucoes:11"]
+
+
+def test_zero_declarado_sem_artigos_segue_vazio_sem_marca():
+    assert list(_ler(_pagina([], 0), itens_pagina=20, pagina=1)) == []
+    out = _ler(_pagina_texto([], "Nenhum resultado encontrado"), itens_pagina=20, pagina=1)
+    assert list(out) == [] and getattr(out, "parcial_motivo", None) is None
+
+
+def test_mesmas_chaves_em_outra_ordem_e_laco_de_paginacao():
+    c = _Conector([_pagina([10, 11], 4), _pagina([11, 10], 4)])
+    out = c.listar_catalogo("resolucoes", itens_pagina=2)
+    assert out.parcial_motivo == "laco_paginacao"
+    assert len(out) == 2
+
+
+def test_search_index_real_repassa_itens_e_pagina_ao_parser(monkeypatch):
+    """Liga `_search_index` real (transporte dublado) à conferência: itens_pagina e pagina chegam ao parser."""
+    from freoa_verifica.transport import Response  # noqa: F401
+
+    class Sess:
+        def has_cookie(self, name):
+            return True
+
+    posts = []
+
+    class R:
+        def __init__(self, body):
+            self.body = body
+            self.content = body
+            self.final_url = "https://conteudo.cvm.gov.br/x"
+            self.mime = "text/html"
+
+    def fake_fetch(url, **k):
+        if k.get("method") == "POST":
+            posts.append(k["body"])
+            return R(_pagina([14], 5))  # página 3 de itens=2 deveria ter 1 (ok)
+        return R(b"<html><body><input name='dataInicioBound' value=''/></body></html>")
+
+    monkeypatch.setattr(cvm_normas, "Session", lambda: Sess())
+    monkeypatch.setattr(cvm_normas, "connector_fetch", fake_fetch)
+    monkeypatch.setattr(cvm_normas, "texto_do_response", lambda r: r.body)
+    conn = cvm_normas.CvmNormasConnector()
+    ok = conn._search_index("", tipo="resolucoes", limite=2, pagina=3)
+    assert ok.parcial_motivo is None  # esperado = 5 - 4 = 1
+    assert b"searchPage=3" in posts[0] and b"itensPagina=2" in posts[0]
+    # mesma resposta pedida como página 1: esperado 2, enumerado 1 -> diverge (prova que pagina é repassada)
+    div = conn._search_index("", tipo="resolucoes", limite=2, pagina=1)
+    assert div.parcial_motivo == "contador_divergente"
