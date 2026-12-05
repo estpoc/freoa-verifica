@@ -51,6 +51,29 @@ def test_so_idiomas_estrangeiros_nao_escolhe_traducao(tmp_path):
     assert OUTRO not in tr.urls and TERCEIRO not in tr.urls
 
 
+def _current_estrangeira_e_original_pt():
+    """Sintética (issue #67, N3): Current só em en/fr, Original em pt."""
+    data = _tres_idiomas()
+    base = data["encoding"][1]
+    data["encoding"] = [data["encoding"][0], data["encoding"][2],
+                        {**base, "version": "Original", "inLanguage": "pt", "contentUrl": TEXT}]
+    return data
+
+
+def test_current_sem_portugues_nao_cai_para_original(tmp_path):
+    con, tr, _ = ambiente(tmp_path, data=_current_estrangeira_e_original_pt())
+    with pytest.raises(Unavailable, match="versao_ausente_ou_ambigua"):
+        con.fetch(con.resolve(KEY))
+    assert TEXT not in tr.urls and OUTRO not in tr.urls and TERCEIRO not in tr.urls
+
+
+def test_original_explicito_continua_possivel(tmp_path):
+    con, tr, _ = ambiente(tmp_path, data=_current_estrangeira_e_original_pt())
+    cand = con.resolve(KEY)
+    cand = type(cand)(**{**cand.__dict__, "metadata": {**cand.metadata, "versao": "Original"}})
+    assert con.parse(con.fetch(cand)).provisions
+
+
 def test_encoding_objeto_unico_e_lido_como_lista(tmp_path):
     data = payload()
     data["encoding"] = data["encoding"][0]  # obra de versão única (ex.: Lei 15.177/2025)

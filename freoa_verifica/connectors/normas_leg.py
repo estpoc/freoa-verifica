@@ -280,9 +280,12 @@ class NormasLegConnector(Connector):
         choices = []
         for version in ([wanted] if wanted else ["Current", "Original"]):
             # A CF traz "Current" em pt, en e fr; só o texto em português é a fonte (achado do teste em Debian, 0092).
-            choices = [e for e in cand.metadata["encoding"] if e["version"] == version and idioma_portugues(e)]
-            if choices:
-                break
+            existentes = [e for e in cand.metadata["encoding"] if e["version"] == version]
+            if not existentes:
+                continue
+            # Versão existente (em qualquer idioma) encerra a busca: sem texto em português, nunca cai para a seguinte (N3, #67).
+            choices = [e for e in existentes if idioma_portugues(e)]
+            break
         if len(choices) != 1:
             raise Unavailable("versao_ausente_ou_ambigua")
         chosen = choices[0]
