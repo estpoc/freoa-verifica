@@ -216,6 +216,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("acervo", help="manutenção do acervo local")
     ac = p.add_subparsers(dest="acervo_cmd", required=True)
+    pi = ac.add_parser("indexar-federal", help="indexa candidatos federais; exige listagem completa")
+    _add_json_flag(pi)
     ps = ac.add_parser("ressincronizar-situacao", help="relê a situação cadastral dos atos CVM/BCB/CMN (C2)")
     _add_json_flag(ps)
     pr = ac.add_parser("reconstruir", help="reconstrói os derivados do home numa cópia e troca o banco (C6)")
@@ -392,6 +394,28 @@ def main(argv: list[str] | None = None) -> None:
             pos_instalacao=args.pos_instalacao)
         _print_result(data, as_json=as_json, titulo="Bateria do acervo")
         raise SystemExit({"ok": 0, "parcial": 2}.get(data["status"], 1))
+
+    if args.cmd == "acervo" and args.acervo_cmd == "indexar-federal":
+        from dataclasses import asdict
+
+        from freoa_verifica.connectors.base import Unavailable
+        from freoa_verifica.connectors.senado import SenadoConnector
+        from freoa_verifica.indice_federal import IndexacaoParcial, indexar
+        from freoa_verifica.store.db import connect, data_home
+
+        home = Path(args.home) if args.home else data_home()
+        conn = connect(home / "verifica.sqlite3")
+        try:
+            resumo = indexar(conn, SenadoConnector())
+            _print_result({"status": "ok", **asdict(resumo)}, as_json=as_json)
+        except (Unavailable, IndexacaoParcial) as exc:
+            indisponivel = isinstance(exc, Unavailable)
+            _print_result({"status": "unavailable" if indisponivel else "parcial",
+                           "motivo": exc.reason if indisponivel else str(exc)}, as_json=as_json)
+            raise SystemExit(2) from None
+        finally:
+            conn.close()
+        return
 
     with Verifica(home=args.home, registro=registro) as svc:
         if args.cmd == "runs":

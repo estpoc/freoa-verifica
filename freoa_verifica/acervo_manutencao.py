@@ -13,6 +13,43 @@ ROTULO_MAC = "br.freoa.verifica.manter"
 MARCA_CRON = "# freoa-verifica: fv acervo manter (decisao 0092)"
 
 
+def rodizio(conn, fracao_diaria: float) -> list[str]:
+    """Seleciona e enfileira ceil(N*f) obras por chamada diária, mesmo sem sinal.
+
+    Cursor persistente por ID, independente de sucesso da recoleta. Pendências não
+    são retiradas aqui: uma falha de captura continua devida. Para acervo estável,
+    ceil(1/f) chamadas cobrem todas as obras, a partir de qualquer posição.
+    """
+    import math
+
+    from freoa_verifica.revalidacao import FONTE_PENDENTE
+    from freoa_verifica.sinais import _gravar
+
+    if not math.isfinite(fracao_diaria) or not 0 < fracao_diaria <= 1:
+        raise ValueError("fracao_diaria_invalida")
+    with conn:
+        # A escrita serializa seleções concorrentes antes de ler o cursor.
+        conn.execute("INSERT OR IGNORE INTO sync_state(id,fonte,chave,status,payload_json) "
+                     "VALUES ('rodizio:cursor','rodizio','cursor','ativo','null')")
+        import json
+
+        ultimo = json.loads(conn.execute("SELECT payload_json FROM sync_state "
+                                        "WHERE fonte='rodizio' AND chave='cursor'").fetchone()[0])
+        ids = [r[0] for r in conn.execute("SELECT id FROM work ORDER BY id")]
+        if not ids:
+            return []
+        ordenados = [i for i in ids if ultimo is None or i > ultimo]
+        ordenados += [i for i in ids if ultimo is not None and i <= ultimo]
+        lote = ordenados[:math.ceil(len(ids) * fracao_diaria)]
+        for identificador in lote:
+            # Não sobrescrever o motivo de uma pendência mais específica.
+            if not conn.execute("SELECT 1 FROM sync_state WHERE fonte=? AND chave=?",
+                                (FONTE_PENDENTE, identificador)).fetchone():
+                _gravar(conn, FONTE_PENDENTE, identificador, "pendente", {}, "rodizio")
+        _gravar(conn, "rodizio", "cursor", "ativo", lote[-1])
+    return lote
+
+
 def caminho_fv() -> Path:
     exe = Path(sys.executable)
     if sys.platform == "win32":

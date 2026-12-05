@@ -17,6 +17,7 @@ from freoa_verifica.connectors.base import (
     HealthReport,
     Unavailable,
     register,
+    sob_guarda,
 )
 from freoa_verifica.connectors.httputil import connector_fetch, form_body
 from freoa_verifica.identidade_http import UA_POR_CONECTOR
@@ -293,6 +294,7 @@ class CvmNormasConnector(Connector):
         return _parse_list_html(texto_do_response(resp), source_id=self.id, tipo=tipo, limite=limite, q=q,
                                 itens_pagina=itens, pagina=max(1, pagina))
 
+    @sob_guarda
     def listar_catalogo(self, tipo: str, *, itens_pagina: int = 100, max_paginas: int = 50) -> CandidateList:
         """Percorre o índice paginado; contador divergente e página repetida declaram `parcial_motivo`.
 
@@ -306,7 +308,10 @@ class CvmNormasConnector(Connector):
         total: int | None = None
         for pagina in range(1, max_paginas + 1):
             lote = self._search_index("", tipo=tipo, limite=itens_pagina, pagina=pagina)
-            total = getattr(lote, "total", total)
+            total_pagina = getattr(lote, "total", None)
+            if pagina > 1 and total_pagina != total:
+                motivo = motivo or "contador_divergente"
+            total = total_pagina
             motivo = motivo or getattr(lote, "parcial_motivo", None)
             assinatura = frozenset(c.key for c in lote)  # conjunto: reordenar não esconde repetição
             if assinatura in paginas_vistas:

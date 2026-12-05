@@ -136,6 +136,18 @@ class SenadoConnector(Connector):
             checked_at=datetime.now(timezone.utc).isoformat(),
         )
 
+    def listar(self):
+        """Enumeração federal suspensa: t32a não obteve captura nem contrato de páginas.
+
+        Não reutilizar busca pontual como universo nem inferir total pelo tamanho.
+        Mesmo sem a barreira, a ativação depende de fixtures reais autorizadas.
+        """
+        from freoa_verifica.fontes_barradas import FONTES_BARRADAS
+
+        motivo = FONTES_BARRADAS.get("senado_legislacao")
+        raise Unavailable("senado_listagem_barrada" if motivo else "senado_listagem_sem_contrato",
+                          evidencia={"motivo": motivo} if motivo else None)
+
     def search(self, q: str, **filtros: Any) -> list[Candidate]:
         tipo = str(filtros.get("tipo") or "LEI").upper()
         if tipo not in _TIPOS:

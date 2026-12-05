@@ -15,7 +15,11 @@ Tasks 6.1 e 6.2 do plano 1.4.0 final.
 2. `listar_catalogo` percorre o índice paginado. Página cujo **conjunto** de chaves é igual ao de uma anterior
    (a ordem não conta) encerra a enumeração com `parcial_motivo = "laco_paginacao"`. Página que repete só parte
    das chaves não é laço: as chaves repetidas são deduplicadas e a conferência do contador decide. Nunca devolve
-   lista sem marca quando a enumeração não bate com o contador.
+   lista sem marca quando a enumeração não bate com o contador. Toda a coleta roda sob uma única guarda,
+   inclusive os GET/POST das páginas seguintes. Mudança do contador entre páginas, inclusive seu aparecimento
+   ou desaparecimento, mantém `contador_divergente` até o fim da coleta, mesmo se cada página isolada conferir
+   ou o contador retornar ao valor inicial. `total` continua sendo o último total lido; não prova completude
+   quando há motivo de parcialidade. A detecção de laço mantém precedência sobre a divergência.
 3. A ficha do ato prevalece sobre o catálogo: catálogo sem "(Revogada)" e ficha com revogação resulta em
    `revogada` (comportamento já existente, agora coberto por teste).
 4. Mudança de conteúdo é o hash (sha256) dos bytes capturados. `Last-Modified` e outros cabeçalhos nunca decidem:

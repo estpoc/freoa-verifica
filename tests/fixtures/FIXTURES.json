@@ -2387,5 +2387,13 @@
   "status": 200,
   "url": "https://esaj.tjsp.jus.br/cjsg/trocaDePagina.do?tipoDeDecisao=A&pagina=1&conversationId=",
   "url_final": "https://esaj.tjsp.jus.br/cjsg/trocaDePagina.do?tipoDeDecisao=A&pagina=1&conversationId="
+ },
+ "t38_decreto_regulamento_sintetico": {
+  "file": "t38_decreto_regulamento_sintetico.html",
+  "categoria": "sintetica",
+  "bytes": 493,
+  "sha256": "43bc883ca86379d213da8a2091d9d57ad5f268d5dc9e82035e6331af9044133d",
+  "gerador": "tests/gerar_t38_regulamento.py:gerar",
+  "proposito": "N5: regulamento sem escopo próprio e colisão com artigo do decreto; não é captura real"
  }
 }

@@ -7,9 +7,54 @@ real da página paginada deve ser feita pelo instrumento (`scripts/capturar_fixt
 
 from __future__ import annotations
 
+import pytest
 
 from freoa_verifica.connectors import cvm_normas
 from freoa_verifica.connectors.base import CandidateList
+
+
+@pytest.mark.parametrize("paginas", [
+    [([10, 11], 4), ([12], 3)],
+    [([10, 11], 3), ([12, 13], 4)],
+    [([10, 11], 4), ([12, 13], None)],
+    [([10, 11], None), ([12], 3)],
+    [([10, 11], 6), ([12, 13], 5), ([14, 15], 6)],
+], ids=["diminui", "aumenta", "desaparece", "aparece", "retorna"])
+def test_contador_instavel_entre_paginas_nunca_completa(paginas):
+    corpos = [_pagina(numeros, total) if total is not None else _pagina_texto(numeros, "")
+              for numeros, total in paginas]
+    # Cada página confere isoladamente: só a comparação entre páginas detecta a falha.
+    assert all(_ler(corpo, itens_pagina=2, pagina=i).parcial_motivo is None
+               for i, corpo in enumerate(corpos, 1))
+    c = _Conector(corpos)
+    out = c.listar_catalogo("resolucoes", itens_pagina=2, max_paginas=len(corpos))
+    assert out.parcial_motivo == "contador_divergente"
+
+
+def test_catalogo_guarda_get_post_e_restaura_contexto(monkeypatch):
+    from freoa_verifica.connectors import guarda
+
+    class Sess:
+        def has_cookie(self, name):
+            return True
+
+    chamadas = []
+
+    def fetch(url, **kw):
+        chamadas.append((kw.get("method", "GET"), guarda.ativa()))
+        pagina = sum(method == "POST" for method, _ in chamadas)
+        return _pagina([10, 11] if pagina < 2 else [12], 3)
+
+    monkeypatch.setattr(cvm_normas, "Session", Sess)
+    monkeypatch.setattr(cvm_normas, "connector_fetch", fetch)
+    monkeypatch.setattr(cvm_normas, "texto_do_response", lambda r: r)
+    anterior = guarda.ativa()
+    out = cvm_normas.CvmNormasConnector().listar_catalogo("resolucoes", itens_pagina=2)
+    assert len(out) == 3
+    assert [method for method, _ in chamadas] == ["GET", "POST", "GET", "POST"]
+    assert all(g is not None for _, g in chamadas)
+    assert all(g is chamadas[0][1] for _, g in chamadas)
+    assert guarda.ativa() is anterior
 
 
 def _pagina(numeros, total) -> bytes:
