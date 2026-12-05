@@ -392,10 +392,16 @@ def test_stj_stf_path_prefixes_specific():
     assert "/" not in StjConnector.path_prefixes["dadosabertos.web.stj.jus.br"]
     assert "/" not in StfConnector.path_prefixes["jurisprudencia.stf.jus.br"]
     tr.validate_reference(
-        "https://dadosabertos.web.stj.jus.br/api/3/action/package_show",
+        "https://dadosabertos.web.stj.jus.br/dataset/espelhos-de-acordaos-segunda-secao",
         StjConnector.hosts,
         allowed_path_prefixes=StjConnector.path_prefixes,
     )
+    with pytest.raises(tr.BlockedHost):  # defeito 65: /api/ vetado pelo robots do portal
+        tr.validate_reference(
+            "https://dadosabertos.web.stj.jus.br/api/3/action/package_show",
+            StjConnector.hosts,
+            allowed_path_prefixes=StjConnector.path_prefixes,
+        )
     with pytest.raises(tr.BlockedHost):
         tr.validate_reference(
             "https://dadosabertos.web.stj.jus.br/outro/",

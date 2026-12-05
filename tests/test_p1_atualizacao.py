@@ -24,6 +24,9 @@ class Fonte:
                            "url": f"https://dadosabertos.web.stj.jus.br/dataset/r{m}"} for m in range(1, 11)]
         monkeypatch.setattr(stj, "_agora", lambda: self.relogio)
         monkeypatch.setattr(stj, "connector_fetch", self.fetch)
+        # defeito 65: a API vetada sai; a listagem simulada ocupa o lugar dela (Task 0.1 da 1.5.0)
+        monkeypatch.setattr(stj.StjConnector, "package_show",
+                            lambda conector, pid: {"resources": [{**r, **self.meta.get(r["id"], {})} for r in self.resources]})
 
     def fetch(self, url, **kw):
         if "package_show" in url:

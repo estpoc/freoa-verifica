@@ -152,8 +152,20 @@ def _verificar_citacao(svc, monkeypatch):
     assert consultadas and all(c["categoria"] == "ambiental_desafio" for c in consultadas), consultadas
 
 
+def _listagem_stj_simulada(monkeypatch):
+    """Defeito 65: a API do portal (vetada pelo robots) sai; a listagem simulada (Task 0.1 da 1.5.0) entrega um
+    recurso mensal em /dataset/, que é o primeiro pedido de rede do sync e recebe o desafio."""
+    from datetime import datetime, timezone
+
+    mes = datetime.now(timezone.utc).strftime("%Y%m")
+    recurso = {"id": "r1", "name": f"{mes}28.json", "format": "JSON",
+               "url": "https://dadosabertos.web.stj.jus.br/dataset/r1/resource/r1/download/r1.json"}
+    monkeypatch.setattr(StjConnector, "package_show", lambda self, pid: {"resources": [recurso]})
+
+
 def _sincronizar_stj(svc, monkeypatch, tmp_path):
     monkeypatch.setattr(service, "registry", lambda: {"stj": StjConnector})
+    _listagem_stj_simulada(monkeypatch)
     conn = StjConnector(db_path=tmp_path / "stj.db")
     conn.sync_state = SyncState(svc.conn)  # estado de uma semente anterior na mesma instância (cenário do auditor)
     svc._connectors["stj"] = conn
@@ -183,7 +195,8 @@ def test_controlador_para_a_fonte_apos_captcha_e_declara(rede, monkeypatch, tmp_
 # --- conectores chamados diretamente (sem a fachada) ------------------------------------------------------------
 
 
-def test_stj_sync_com_estado_nao_segue_para_outro_pacote(rede, tmp_path):
+def test_stj_sync_com_estado_nao_segue_para_outro_pacote(rede, monkeypatch, tmp_path):
+    _listagem_stj_simulada(monkeypatch)
     db = sqlite3.connect(":memory:")
     from freoa_verifica.store.db import apply_migrations
 
@@ -195,7 +208,8 @@ def test_stj_sync_com_estado_nao_segue_para_outro_pacote(rede, tmp_path):
                   precedentes=True)
     assert ei.value.categoria == "ambiental_desafio" and ei.value.evidencia
     assert rede() == Counter({"dadosabertos.web.stj.jus.br": 1})
-    assert [k for k, _ in conn.last_failures] == ["package:espelhos-de-acordaos-corte-especial"]
+    # defeito 65: a listagem é local (simulada); o desafio vem no primeiro recurso e o sync não segue adiante
+    assert [k for k, _ in conn.last_failures] == ["resource:r1:None"]
 
 
 @pytest.mark.parametrize("cid", sorted(registry()))

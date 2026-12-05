@@ -81,7 +81,7 @@ def resumo_atualizacao(conn: sqlite3.Connection) -> dict[str, Any] | None:
             "ultima_tentativa": max(tent).isoformat() if tent else None}
 
 
-_CKAN = "https://dadosabertos.web.stj.jus.br/api/3/action/package_show"
+ROBOTS_VETA_API = "robots_vetado_api"  # defeito 65; ver package_show
 _ESPELHOS = (
     "espelhos-de-acordaos-corte-especial",
     "espelhos-de-acordaos-primeira-secao",
@@ -134,7 +134,7 @@ class StjConnector(Connector):
         }
     )
     path_prefixes = {
-        "dadosabertos.web.stj.jus.br": ("/api/", "/dataset/"),
+        "dadosabertos.web.stj.jus.br": ("/dataset/",),  # sem /api/: vetado pelo robots (defeito 65)
         "www.stj.jus.br": ("/websecstj/",),
         "stj.jus.br": ("/websecstj/",),
     }
@@ -226,36 +226,12 @@ class StjConnector(Connector):
         )
 
     def package_show(self, package_id: str) -> dict[str, Any]:
-        cache_key = f"package_show:{package_id}"
-        if self.sync_state:
-            cached = self.sync_state.get("stj_cache", cache_key)
-            if cached and cached["payload_json"]:
-                age = datetime.now(timezone.utc) - datetime.fromisoformat(cached["updated_at"])
-                if age.total_seconds() < 86400:
-                    return json.loads(cached["payload_json"])["result"]
-        url = _CKAN + "?" + urlencode({"id": package_id})
-        resp = connector_fetch(
-            url,
-            hosts=self.hosts,
-            path_prefixes=self.path_prefixes,
-            mimes=self.mimes,
-            user_agent=self.user_agent,
-            timeout=180.0,
-        )
-        try:
-            payload = json.loads(texto_do_response(resp))
-        except json.JSONDecodeError as exc:
-            raise Unavailable("resposta_inesperada") from exc
-        if not payload.get("success"):
-            raise Unavailable("resposta_inesperada")
-        result = payload.get("result")
-        if not isinstance(result, dict):
-            raise Unavailable("resposta_inesperada")
-        if self.sync_state:
-            self.sync_state.set("stj_cache", cache_key, "metadados",
-                                payload={"result": result, "sha256": resp.sha256,
-                                         "url": resp.final_url, "fetched_at": resp.fetched_at})
-        return result
+        """Suspenso (defeito 65): o robots de dadosabertos.web.stj.jus.br veta `/api/` (lido em 04/12/2026).
+
+        Recusa antes de qualquer rede e sem usar o cache, que guardaria metadados obtidos pelo caminho vetado. A
+        listagem pelo HTML do portal substitui esta rota na Task 0.1 do plano da 1.5.0 (decisão 0106).
+        """
+        raise Unavailable(ROBOTS_VETA_API)
 
     def search(self, q: str, **filtros: Any) -> list[Candidate]:
         """Busca = índice local FTS sobre o sincronizado."""
