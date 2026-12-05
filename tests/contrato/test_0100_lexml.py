@@ -450,6 +450,95 @@ def test_rest_obter_dispositivo_e_historico(svc_lsa):
         assert corpo["id_lexml"] == "art116_par1u" and corpo["resolucao_presumida"] is False
         r = cli.get("/v1/dispositivos/historico", params={"citacao": f"{URN_LSA}!art116"})
         assert r.status_code == 200 and r.json()["id_lexml"] == "art116"
+        r = cli.post("/v1/verificacoes", json={"citacao": f"{URN_LSA}!art16_cpt_inc2"})
+        assert r.status_code == 200
+        assert r.json()["id_lexml"] == "art16_cpt_inc2"
+        assert r.json()["urn_lexml"] == f"{URN_LSA}!art16_cpt_inc2"
+        assert r.json()["resolucao_presumida"] is False
         r = cli.get("/v1/dispositivos", params={
             "citacao": "art. 116 da Lei 6.404/76", "caminho": "urn:lex:br:federal:lei:1993-06-21;8666!art116"})
         assert r.json()["motivo"] == "urn_de_outra_obra"
+
+
+@pytest.mark.parametrize("citacao,presumida", [
+    ("art. 16, inciso II da Lei 6.404/76", True),
+    (f"{URN_LSA}!art16_cpt_inc2", False),
+    ("art. 16, inciso XCIX da Lei 6.404/76", True),
+])
+@pytest.mark.parametrize("politica", ["completo", "sem_conteudo"])
+def test_presuncao_da_verificacao_consta_no_recibo(svc_lsa, monkeypatch, citacao, presumida, politica):
+    monkeypatch.setattr(svc_lsa, "registro", politica)
+    r = svc_lsa.verificar_citacao(citacao)
+    assert r["resolucao_presumida"] is presumida
+    row = svc_lsa.conn.execute("SELECT result_json FROM run WHERE id=?", (r["run_id"],)).fetchone()
+    recibo = json.loads(row[0])
+    assert recibo["resolucao_presumida"] is presumida
+    if politica == "sem_conteudo":
+        assert "id_lexml" not in recibo and "urn_lexml" not in recibo
+    else:
+        for campo in NOVAS & r.keys():
+            assert recibo[campo] == r[campo]
+
+
+@pytest.mark.parametrize("fachada", ["obter_dispositivo", "verificar_citacao", "historico_dispositivo"])
+def test_urn_com_dia_divergente_nao_resolve_outra_data(svc_lsa, fachada):
+    r = getattr(svc_lsa, fachada)(citacao="urn:lex:br:federal:lei:1976-12-16;6404!art116")
+    assert r.get("status") != "encontrada"
+    assert r.get("identity", {}).get("status") != "verified"
+    assert "id_lexml" not in r
+
+
+@pytest.mark.parametrize("fachada", ["obter_dispositivo", "verificar_citacao", "historico_dispositivo"])
+def test_caput_explicito_em_texto_nao_e_presumido(svc_lsa, fachada):
+    r = getattr(svc_lsa, fachada)(citacao="inciso II do caput do art. 16 da Lei 6.404/76")
+    assert r["resolucao_presumida"] is False
+
+
+@pytest.mark.parametrize("entrada", [
+    "urn:invalida art. 116 da Lei 6.404/76",
+    f"{URN_LSA}!art. 116 da Lei 6.404/76",
+])
+def test_urn_invalida_nao_e_reinterpretada_como_citacao_em_texto(svc_lsa, entrada):
+    r = svc_lsa.verificar_citacao(entrada)
+    assert r["identity"]["status"] != "verified"
+    assert "id_lexml" not in r
+
+
+@pytest.mark.parametrize("fachada", ["obter_dispositivo", "verificar_citacao", "historico_dispositivo"])
+def test_urn_da_constituicao_usa_o_mapeamento_do_normalizador(tmp_path, fachada):
+    # Sintética inline: testa identidade e navegação, não o conteúdo da Constituição.
+    body = ("<html><meta charset='utf-8'><title>CF</title>"
+            "<body><p>Constituição da República Federativa do Brasil de 5 de outubro de 1988</p>"
+            "<p>Art. 5º Texto sintético.</p></body></html>").encode("utf-8")
+    urn = "urn:lex:br:federal:constituicao:1988-10-05;1988!art5"
+    with Verifica(home=tmp_path) as svc:
+        svc.indexar_obra(
+            source_id="planalto", work_key=WorkKey("federal", "constituicao", "1988", 1988),
+            document=parse_planalto(body), body=body,
+            url="https://www.planalto.gov.br/ccivil_03/constituicao/constituicao.htm",
+            work_date="1988-10-05", content_type="text/html; charset=utf-8",
+        )
+        r = getattr(svc, fachada)(citacao=urn)
+        assert "id_lexml" in r, r
+        assert r["id_lexml"] == "art5"
+        assert r["urn_lexml"] == urn
+
+
+@pytest.mark.parametrize("fachada", ["verificar_citacao", "historico_dispositivo"])
+def test_urn_nao_expande_inciso_fora_do_romano_canonico(svc_lsa, fachada):
+    r = getattr(svc_lsa, fachada)(citacao=f"{URN_LSA}!art16_cpt_inc4000")
+    if fachada == "verificar_citacao":
+        assert r["identity"]["reason_code"] == "formato_invalido"
+    else:
+        assert r["status"] == "formato_invalido"
+
+
+@pytest.mark.parametrize("fachada", ["obter_dispositivo", "verificar_citacao", "historico_dispositivo"])
+def test_inciso_em_artigo_sem_paragrafos_nao_e_presumido(svc_lsa, fachada):
+    integral = svc_lsa.obter_dispositivo(citacao="art. 132 da Lei 6.404/76", abrangencia="integral")
+    caminhos = {s["caminho"] for s in integral["subdispositivos"]}
+    assert "art132.inc1" in caminhos
+    assert not any(p.startswith("art132.par") for p in caminhos)
+    r = getattr(svc_lsa, fachada)(citacao="art. 132, inciso I da Lei 6.404/76")
+    assert r["id_lexml"] == "art132_cpt_inc1"
+    assert r["resolucao_presumida"] is False

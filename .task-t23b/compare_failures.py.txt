@@ -1,0 +1,33 @@
+import importlib.abc
+import importlib.util
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root))
+os.environ['PYTHONUTF8'] = '1'
+os.environ['FV_OFFLINE'] = '1'
+nodes = re.findall(r'^FAILED (\S+)', (root / '.task-t23b/tests.log').read_text(encoding='utf-8'), re.M)
+nodes = [n for n in nodes if 'test_c5_sem_conteudo_projecao_exata' not in n]
+
+class Baseline(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    def find_spec(self, fullname, path, target=None):
+        if fullname in ('freoa_verifica.service', 'freoa_verifica.verify'):
+            filename = root / (fullname.replace('.', '/') + '.py')
+            return importlib.util.spec_from_file_location(fullname, filename, loader=self)
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        rel = module.__name__.replace('.', '/') + '.py'
+        source = subprocess.check_output(['git', 'show', 'HEAD:' + rel])
+        exec(compile(source, str(root / rel), 'exec'), module.__dict__)
+
+if '--baseline' in sys.argv:
+    sys.meta_path.insert(0, Baseline())
+import pytest
+raise SystemExit(pytest.main(nodes + ['-q', '-p', 'no:cacheprovider', '--tb=short']))

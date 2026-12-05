@@ -305,7 +305,9 @@ def test_c5_sem_conteudo_projecao_exata(tmp_path):
         req, res = svc.conn.execute("SELECT request_json, result_json FROM run WHERE id=?", (rid,)).fetchone()
     req, res = json.loads(req), json.loads(res)
     assert set(req) == {"registro", "citacao_sha256", "trecho_sha256", "data_sha256", "modo_sha256"}
-    assert set(res) == {"registro", "identity", "text", "temporal", "support", "algo_versions"}
+    # 0100: recibos novos retêm a marca booleana, sem conteúdo ou identificadores.
+    assert set(res) == {"registro", "identity", "text", "temporal", "support", "algo_versions", "resolucao_presumida"}
+    assert res["resolucao_presumida"] is False  # artigo sem inciso: não há presunção D4
     assert all(set(res[d]) == {"status", "reason_code"} for d in ("identity", "text", "temporal", "support"))
 
 

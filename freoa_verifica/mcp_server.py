@@ -251,7 +251,7 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
         Entrada: `citacao` aceita também URN LexML com fragmento (`urn:lex:br:federal:lei:1976-12-15;6404!art116`);
         `caminho` aceita caminho interno (`art5.inc36`), ID LexML (`art5_cpt_inc36`) ou URN. ID ou URN malformados,
         com versão (`@`) ou forma (`~`), ou de obra diferente da citada, respondem formato_invalido (`motivo`): a
-        redação em data se pede por `data`.
+        redação em data se pede por `data`. A data completa da URN deve conferir com a obra capturada.
         Saída (aditiva): `id_lexml` (identificador LexML do dispositivo, com o caput expresso; null se não houver
         correspondência exata) e `urn_lexml` (URN da obra com o fragmento; null sem data conhecida da obra), também
         em cada item de `subdispositivos`; identificam, não provam. `resolucao_presumida`: true quando a entrada
@@ -302,7 +302,8 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
         `citacao` aceita também URN LexML com fragmento; URN malformada, com versão (`@`) ou forma (`~`) não confirma.
         A resposta traz, aditivamente, `id_lexml`, `urn_lexml` (null sem data conhecida da obra) e
         `resolucao_presumida` (true se o inciso, alínea ou item sem caput expresso foi lido como do caput de artigo
-        com parágrafo); identificam, não provam, e não entram no critério de verified.
+        com parágrafo); identificam, não provam, e não entram no critério de verified. A marca de presunção
+        acompanha também a negativa do dispositivo e os recibos novos, inclusive sem conteúdo.
         """
         return svc_().verificar_citacao(
             citacao, trecho=trecho, data=data, modo=modo, proposicao=proposicao
