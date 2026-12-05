@@ -32,12 +32,21 @@ Convenções (leitura do texto da D12 onde ele é silencioso):
   abrem; mais de 5% abrem.
 - Ao abrir, o disjuntor esvazia a janela; assim, ao fim das 24 h a contagem recomeça
   sem resíduo. Abertura nova com o disjuntor aberto renova as 24 h.
-- Resposta não consolidada: se a gravação do estado falha em `registrar` e a
-  resposta abre o disjuntor, grava-se um marcador `<estado>.disjuntor` (escrita
-  direta, sem `os.replace`; marcador truncado nega como `estado_ilegivel`) e o
-  objeto trava na memória. `permitir` incorpora o marcador ao estado e o remove na
-  próxima gravação bem-sucedida. Se o disco recusar também o marcador, só vale a
-  trava do processo: sem disco, `permitir` também não consegue reservar.
+- Antes de autorizar, `permitir` persiste uma reserva pendente no próprio JSON.
+  Só `registrar` no objeto que reservou pode concluí-la. Uma pendência impede
+  novas chamadas, inclusive após reinício ou 24 h; resposta perdida não é sucesso.
+  A tentativa de registrar consome a reserva em memória antes de ler ou gravar:
+  outra resposta não pode substituir uma tentativa que falhou.
+- Abertura do disjuntor grava `<estado>.disjuntor` antes do replace final, com
+  prazo, motivo e identificador da reserva. Só o marcador correspondente resolve
+  a pendência; um marcador antigo não resolve reserva nova. Escrita direta com
+  fsync; marcador truncado nega como `estado_ilegivel`. Sem armazenamento durante
+  o registro, a reserva anterior continua bloqueando. Uso direto de `registrar`
+  sem reserva escreve marcador preventivo, mas não protege contra indisponibilidade
+  total antes dessa escrita: toda requisição deve ser precedida por `permitir`.
+- Estado versão 3: versões anteriores são recusadas, sem migração que presuma
+  inexistência de respostas perdidas. Pendência desconhecida requer reconciliação
+  pelo supervisor; não há liberação automática nem API de apagar a pendência.
 - Estado ilegível, estruturalmente inválido ou de versão desconhecida: `permitir` nega (`estado_ilegivel`) e
   `registrar` levanta `ValueError`. O arquivo não é apagado nem recriado: zerar o
   orçamento por engano excederia o que a fonte tolera. Quem opera decide.
@@ -55,12 +64,13 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Literal
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 Categoria = Literal["carga", "renovacao", "demanda"]
 
 _TZ = ZoneInfo("America/Sao_Paulo")
-_VERSAO = 2
+_VERSAO = 3
 _INICIO_NOITE = 20
 _FIM_NOITE = 7
 _JANELA = 100
@@ -89,6 +99,7 @@ def _agora_sp() -> datetime:
 def _vazio() -> dict[str, Any]:
     return {
         "versao": _VERSAO,
+        "pendente": None,
         "disjuntor_ate": None,
         "disjuntor_motivo": None,
         "janela": [],
@@ -140,6 +151,9 @@ def _validar(dados: Any) -> None:
     """Levanta ValueError/KeyError/TypeError se `dados` não for um estado utilizável."""
     if not isinstance(dados, dict) or dados.get("versao") != _VERSAO:
         raise ValueError("versão desconhecida")
+    pendente = dados["pendente"]
+    if pendente is not None and (not isinstance(pendente, str) or not pendente):
+        raise ValueError("pendência inválida")
     if dados["disjuntor_ate"] is not None:
         _prazo(dados["disjuntor_ate"])
     motivo = dados.get("disjuntor_motivo")
@@ -180,6 +194,7 @@ class Orcamento:
         self._caminho = Path(estado)
         self._relogio = relogio
         self._trava: datetime | None = None  # abertura do disjuntor que a gravação perdeu
+        self._reserva: str | None = None
 
     # --- relógio e estado -------------------------------------------------
 
@@ -231,13 +246,17 @@ class Orcamento:
             dados["disjuntor_ate"] = ate.isoformat()
             dados["disjuntor_motivo"] = motivo
             dados["janela"] = []
+        # Um marcador antigo remanescente não pode resolver uma reserva nova.
+        if m.get("pendente") is not None and m.get("pendente") == dados.get("pendente"):
+            dados["pendente"] = None
 
-    def _gravar_marcador(self, ate: datetime, motivo: str) -> None:
+    def _gravar_marcador(self, ate: datetime | None, motivo: str, pendente: str | None) -> None:
         """Escrita direta (sem `os.replace`): truncada, o marcador nega por ilegível."""
         fd = os.open(self._marcador, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             json.dump(
-                {"versao": _VERSAO, "disjuntor_ate": ate.isoformat(), "disjuntor_motivo": motivo},
+                {"versao": _VERSAO, "disjuntor_ate": ate.isoformat() if ate else None,
+                 "disjuntor_motivo": motivo, "pendente": pendente},
                 f,
                 ensure_ascii=False,
             )
@@ -281,6 +300,8 @@ class Orcamento:
         fim = max(fins, default=None)
         if fim is not None and agora < fim:
             return Permissao(False, (fim - agora).total_seconds(), "disjuntor")
+        if dados.get("pendente") is not None:
+            return Permissao(False, 3600.0, "resposta_pendente")
 
         c = dados["contadores"]
         chave, intervalo, teto = _periodo(agora)
@@ -300,12 +321,20 @@ class Orcamento:
         c[chave] += 1
         if teto_cat is not None:
             c[categoria] += 1
+        reserva = uuid4().hex
+        dados["pendente"] = reserva
         self._gravar(dados)
+        self._reserva = reserva
         return Permissao(True, intervalo, None)
 
     def registrar(self, status: int | None, desafio: bool) -> None:
         agora = self._agora()
+        reserva = self._reserva
+        self._reserva = None
         dados = self._ler()  # ValueError se ilegível: não perder 403 em silêncio
+        pendente = dados.get("pendente")
+        if pendente is not None and pendente != reserva:
+            raise ValueError("resposta pendente de consolidação; não substituir por outra")
         janela: list[int] = dados["janela"]
         janela.append(1 if _eh_erro(status) else 0)
         del janela[:-_JANELA]
@@ -324,16 +353,13 @@ class Orcamento:
             dados["disjuntor_ate"] = (agora + _DISJUNTOR).isoformat()
             dados["disjuntor_motivo"] = motivo
             dados["janela"] = []
-        try:
-            self._gravar(dados)
-        except OSError:
-            if motivo is not None:
-                # resposta não consolidada: o estado em disco ainda autoriza; deixa
-                # condição durável (marcador) e trava o processo antes de propagar
-                ate = agora + _DISJUNTOR
-                self._trava = ate
-                try:
-                    self._gravar_marcador(ate, motivo)
-                except OSError:
-                    pass
-            raise
+            self._trava = agora + _DISJUNTOR
+            # Antes do replace: uma interrupção abrupta também deixa evidência.
+            self._caminho.parent.mkdir(parents=True, exist_ok=True)
+            self._gravar_marcador(self._trava, motivo, pendente)
+        elif pendente is None:
+            # Uso sem reserva: marcador sem prazo nega como ilegível até consolidar.
+            self._caminho.parent.mkdir(parents=True, exist_ok=True)
+            self._gravar_marcador(None, "resposta_pendente", None)
+        dados["pendente"] = None
+        self._gravar(dados)

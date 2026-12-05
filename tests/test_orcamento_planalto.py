@@ -46,6 +46,7 @@ def test_noite_2s_e_teto_15000(tmp_path):
     o = Orcamento(caminho, relogio=fixo(NOITE))
     p = o.permitir("carga")
     assert p == Permissao(ok=True, espera_s=2.0, motivo=None)
+    o.registrar(200, False)
     semear(caminho, periodo_noite=14998)
     o = Orcamento(caminho, relogio=fixo(NOITE))
     consumir(o, 2)  # 14.999 e 15.000
@@ -59,9 +60,11 @@ def test_dia_5s_e_teto_4000(tmp_path):
     caminho = tmp_path / "o.json"
     o = Orcamento(caminho, relogio=fixo(DIA))
     assert o.permitir("carga").espera_s == 5.0
+    o.registrar(200, False)
     semear(caminho, periodo_dia=3999)
     o = Orcamento(caminho, relogio=fixo(DIA))
     assert o.permitir("carga").ok  # 4.000ª
+    o.registrar(200, False)
     assert not o.permitir("carga").ok
 
 
@@ -91,11 +94,14 @@ def test_teto_noturno_e_do_dia_civil_nos_dois_trechos(tmp_path):
     relogio = Relogio("2026-12-11T00:00-03:00")
     o = Orcamento(caminho, relogio=relogio)
     assert o.permitir("carga").ok  # 1ª da madrugada
+    o.registrar(200, False)
     semear(caminho, periodo_noite=14_998)  # madrugada quase no teto (cenário 12.600 + 7.200)
     relogio.agora = datetime.fromisoformat("2026-12-11T20:00-03:00")
     o = Orcamento(caminho, relogio=relogio)
     assert o.permitir("carga").ok  # 14.999
+    o.registrar(200, False)
     assert o.permitir("carga").ok  # 15.000
+    o.registrar(200, False)
     negada = o.permitir("carga")
     assert not negada.ok and negada.motivo == "teto_periodo"
     assert json.loads(caminho.read_text(encoding="utf-8"))["contadores"]["periodo_noite"] == 15_000
@@ -109,9 +115,12 @@ def test_teto_noturno_sobrevive_a_manha_e_tarde_do_mesmo_dia(tmp_path):
     relogio = Relogio("2026-12-11T03:00-03:00")
     o = Orcamento(caminho, relogio=relogio)
     assert o.permitir("carga").ok
+    o.registrar(200, False)
     semear(caminho, periodo_noite=15_000)
     relogio.agora = datetime.fromisoformat("2026-12-11T12:00-03:00")
-    assert Orcamento(caminho, relogio=relogio).permitir("carga").ok  # dia tem teto próprio
+    o = Orcamento(caminho, relogio=relogio)
+    assert o.permitir("carga").ok  # dia tem teto próprio
+    o.registrar(200, False)
     relogio.agora = datetime.fromisoformat("2026-12-11T21:00-03:00")
     negada = Orcamento(caminho, relogio=relogio).permitir("carga")
     assert not negada.ok and negada.motivo == "teto_periodo"
@@ -123,6 +132,7 @@ def test_teto_do_dia_zera_na_noite_e_vice_versa(tmp_path):
     relogio = Relogio(DIA)
     o = Orcamento(caminho, relogio=relogio)
     o.permitir("carga")
+    o.registrar(200, False)
     semear(caminho, periodo_dia=4000)
     assert not Orcamento(caminho, relogio=relogio).permitir("carga").ok
     relogio.agora = datetime.fromisoformat(NOITE)
@@ -134,11 +144,13 @@ def test_renovacao_2000_por_dia_civil(tmp_path):
     relogio = Relogio(DIA)
     o = Orcamento(caminho, relogio=relogio)
     assert o.permitir("renovacao").ok
+    o.registrar(200, False)
     semear(caminho, renovacao=2000)
     o = Orcamento(caminho, relogio=relogio)
     negada = o.permitir("renovacao")
     assert not negada.ok and negada.motivo == "teto_renovacao"
     assert o.permitir("demanda").ok  # outra categoria segue
+    o.registrar(200, False)
     # dia civil seguinte (00:30 do dia 11, ainda noite da véspera) zera a categoria
     relogio.agora = datetime.fromisoformat("2026-12-11T00:30-03:00")
     assert Orcamento(caminho, relogio=relogio).permitir("renovacao").ok
@@ -160,6 +172,7 @@ def test_todas_as_categorias_contam_no_teto_do_periodo(tmp_path):
     caminho = tmp_path / "o.json"
     o = Orcamento(caminho, relogio=fixo(DIA))
     assert o.permitir("demanda").ok
+    o.registrar(200, False)
     semear(caminho, periodo_dia=4000)
     assert not Orcamento(caminho, relogio=fixo(DIA)).permitir("renovacao").ok
 
@@ -168,6 +181,7 @@ def test_permissao_negada_nao_consome(tmp_path):
     caminho = tmp_path / "o.json"
     o = Orcamento(caminho, relogio=fixo(DIA))
     o.permitir("carga")
+    o.registrar(200, False)
     semear(caminho, periodo_dia=4000)
     o = Orcamento(caminho, relogio=fixo(DIA))
     for _ in range(3):
@@ -305,6 +319,7 @@ def test_falha_na_gravacao_preserva_estado_anterior(tmp_path, monkeypatch):
     caminho = tmp_path / "o.json"
     o = Orcamento(caminho, relogio=fixo(DIA))
     o.permitir("carga")
+    o.registrar(200, False)
     antes = caminho.read_bytes()
 
     def falha(*a, **k):
@@ -399,12 +414,15 @@ def test_categoria_conta_persiste_e_teto_exato(tmp_path, categoria, teto):
     relogio = Relogio(DIA)
     o = Orcamento(caminho, relogio=relogio)
     assert o.permitir(categoria).ok
+    o.registrar(200, False)
     semear(caminho, **{categoria: teto - 2})
     o = Orcamento(caminho, relogio=relogio)
     assert o.permitir(categoria).ok  # teto-1
+    o.registrar(200, False)
     assert json.loads(caminho.read_text(encoding="utf-8"))["contadores"][categoria] == teto - 1
     o = Orcamento(caminho, relogio=relogio)  # reinício
     assert o.permitir(categoria).ok  # a do teto, aceita
+    o.registrar(200, False)
     assert json.loads(caminho.read_text(encoding="utf-8"))["contadores"][categoria] == teto
     negada = Orcamento(caminho, relogio=relogio).permitir(categoria)  # teto+1, após reinício
     assert not negada.ok and negada.motivo == f"teto_{categoria}"
@@ -441,6 +459,9 @@ def _set(k, v):
 
 
 CORROMPIDOS = {
+    "sem_pendente": _muda(lambda d: d.pop("pendente")),
+    "pendente_bool": _set("pendente", True),
+    "pendente_vazia": _set("pendente", ""),
     "sem_disjuntor_ate": _muda(lambda d: d.pop("disjuntor_ate")),
     "disjuntor_ate_sem_fuso": _set("disjuntor_ate", "2026-12-11T10:00:00"),
     "disjuntor_ate_nao_texto": _set("disjuntor_ate", 123),
@@ -485,9 +506,156 @@ def test_estado_valido_com_disjuntor_ate_com_fuso_e_janela_cheia_e_aceito(tmp_pa
     caminho = tmp_path / "o.json"
     o = Orcamento(caminho, relogio=fixo(NOITE))
     assert o.permitir("carga").ok
+    o.registrar(200, False)
     dados = json.loads(caminho.read_text(encoding="utf-8"))
     dados["janela"] = [0] * 95 + [1] * 5
     dados["disjuntor_ate"] = "2026-12-10T10:00:00-03:00"
     dados["disjuntor_motivo"] = "403"
     caminho.write_text(json.dumps(dados), encoding="utf-8")
     assert Orcamento(caminho, relogio=fixo(NOITE)).permitir("carga").ok
+
+
+class Interrupcao(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("status,desafio", [(403, False), (429, False), (200, True), (500, False)])
+def test_interrupcao_no_replace_nao_perde_disjuntor(tmp_path, monkeypatch, status, desafio):
+    caminho = tmp_path / "o.json"
+    o = Orcamento(caminho, relogio=fixo(NOITE))
+    for _ in range(94):
+        o.registrar(200, False)
+    for _ in range(5):
+        o.registrar(500, False)
+    assert o.permitir("carga").ok
+
+    def interromper(*a, **k):
+        raise Interrupcao()
+
+    with monkeypatch.context() as m:
+        m.setattr("freoa_verifica.orcamento_planalto.os.replace", interromper)
+        with pytest.raises(Interrupcao):
+            o.registrar(status, desafio)
+    assert not Orcamento(caminho, relogio=fixo(NOITE)).permitir("carga").ok
+
+
+@pytest.mark.parametrize("status,desafio", [(403, False), (429, False), (200, True), (500, False), (None, False), (400, False)])
+def test_indisponibilidade_total_apos_reserva_nega_no_reinicio(tmp_path, monkeypatch, status, desafio):
+    caminho = tmp_path / "o.json"
+    o = Orcamento(caminho, relogio=fixo(NOITE))
+    assert o.permitir("carga").ok
+    with monkeypatch.context() as m:
+        m.setattr("freoa_verifica.orcamento_planalto.os.open", _falha)
+        with pytest.raises(OSError):
+            o.registrar(status, desafio)
+    assert not Orcamento(caminho, relogio=fixo(NOITE)).permitir("carga").ok
+
+
+@pytest.mark.parametrize("status", [None, 400, 401, 408, 500, 503, 599])
+def test_erro_antes_do_limiar_nao_se_perde_apos_falha(tmp_path, monkeypatch, status):
+    caminho = tmp_path / "o.json"
+    o = Orcamento(caminho, relogio=fixo(NOITE))
+    for _ in range(95):
+        o.registrar(200, False)
+    for _ in range(5):
+        assert o.permitir("carga").ok
+        with monkeypatch.context() as m:
+            m.setattr("freoa_verifica.orcamento_planalto.os.replace", _falha)
+            with pytest.raises(OSError):
+                o.registrar(status, False)
+        o = Orcamento(caminho, relogio=fixo(NOITE))
+        if not o.permitir("carga").ok:
+            # Perda incerta deve bloquear inclusive depois de 24 h e de outra resposta.
+            with pytest.raises(ValueError):
+                o.registrar(200, False)
+            futuro = Orcamento(caminho, relogio=fixo("2026-12-13T23:00-03:00"))
+            assert not futuro.permitir("carga").ok
+            return
+    o.registrar(status, False)
+    assert not o.permitir("carga").ok
+
+
+def test_falha_de_leitura_nao_deixa_substituir_resposta(tmp_path, monkeypatch):
+    caminho = tmp_path / "o.json"
+    o = Orcamento(caminho, relogio=fixo(NOITE))
+    assert o.permitir("carga").ok
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", _falha)
+        with pytest.raises(ValueError):
+            o.registrar(403, False)
+    with pytest.raises(ValueError):
+        o.registrar(200, False)
+    assert not Orcamento(caminho, relogio=fixo(NOITE)).permitir("carga").ok
+
+
+def test_reserva_sem_resultado_bloqueia_antes_e_depois_do_reinicio(tmp_path):
+    caminho = tmp_path / "o.json"
+    o = Orcamento(caminho, relogio=fixo(NOITE))
+    assert o.permitir("carga").ok
+    antes = caminho.read_bytes()
+    for categoria in ("carga", "renovacao", "demanda"):
+        assert o.permitir(categoria).motivo == "resposta_pendente"
+        novo = Orcamento(caminho, relogio=fixo("2026-12-13T23:00-03:00"))
+        assert novo.permitir(categoria).motivo == "resposta_pendente"
+    assert caminho.read_bytes() == antes
+    o.registrar(200, False)
+    assert Orcamento(caminho, relogio=fixo(NOITE)).permitir("carga").ok
+
+
+@pytest.mark.parametrize("status", [None, 400, 500])
+def test_falha_de_erro_nao_pode_ser_substituida_no_mesmo_objeto(tmp_path, monkeypatch, status):
+    o = Orcamento(tmp_path / "o.json", relogio=fixo(NOITE))
+    assert o.permitir("carga").ok
+    with monkeypatch.context() as m:
+        m.setattr("freoa_verifica.orcamento_planalto.os.replace", _falha)
+        with pytest.raises(OSError):
+            o.registrar(status, False)
+    with pytest.raises(ValueError):
+        o.registrar(200, False)
+    assert o.permitir("carga").motivo == "resposta_pendente"
+
+
+def test_marcador_antigo_nao_resolve_reserva_nova(tmp_path, monkeypatch):
+    caminho = tmp_path / "o.json"
+    relogio = Relogio(NOITE)
+    o = Orcamento(caminho, relogio=relogio)
+    assert o.permitir("carga").ok
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", _falha)
+        o.registrar(403, False)
+        relogio.agora += timedelta(hours=25)
+        o = Orcamento(caminho, relogio=relogio)
+        assert o.permitir("carga").ok
+    assert (tmp_path / "o.json.disjuntor").exists()
+    with monkeypatch.context() as m:
+        m.setattr("freoa_verifica.orcamento_planalto.os.open", _falha)
+        with pytest.raises(OSError):
+            o.registrar(500, False)
+    novo = Orcamento(caminho, relogio=relogio)
+    assert novo.permitir("carga").motivo == "resposta_pendente"
+
+
+@pytest.mark.parametrize("status", [200, 400, 403, 429, 500, None])
+def test_registro_direto_interrompido_nao_autoriza(tmp_path, monkeypatch, status):
+    caminho = tmp_path / "o.json"
+    o = Orcamento(caminho, relogio=fixo(NOITE))
+
+    def interromper(*a, **k):
+        raise Interrupcao()
+
+    with monkeypatch.context() as m:
+        m.setattr("freoa_verifica.orcamento_planalto.os.replace", interromper)
+        with pytest.raises(Interrupcao):
+            o.registrar(status, False)
+    assert not Orcamento(caminho, relogio=fixo(NOITE)).permitir("carga").ok
+
+
+def test_estado_v2_nao_presume_ausencia_de_resposta_perdida(tmp_path):
+    caminho = tmp_path / "o.json"
+    o = Orcamento(caminho, relogio=fixo(NOITE))
+    assert o.permitir("carga").ok
+    dados = json.loads(caminho.read_text(encoding="utf-8"))
+    dados["versao"] = 2
+    dados.pop("pendente")
+    caminho.write_text(json.dumps(dados), encoding="utf-8")
+    assert Orcamento(caminho, relogio=fixo(NOITE)).permitir("carga").motivo == "estado_ilegivel"
