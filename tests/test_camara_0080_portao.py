@@ -11,6 +11,9 @@ from pathlib import Path
 
 import pytest
 
+# serial: Processos disputam o mesmo home e verificam intervalo de relogio real.
+pytestmark = pytest.mark.serial
+
 from freoa_verifica.connectors import camara_portao as cp
 from freoa_verifica.connectors.base import Unavailable
 from freoa_verifica.connectors.camara_estado import Estado

@@ -6,6 +6,9 @@ import time
 
 import pytest
 
+# serial: Arvore de processos e prazo real de encerramento (setsid).
+pytestmark = pytest.mark.serial
+
 from freoa_verifica.parsers import isolated
 
 

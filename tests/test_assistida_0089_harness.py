@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
+# serial: Harness de navegador com perfis e limpeza de processos.
+pytestmark = pytest.mark.serial
+
 from tests.gerar_0089_wire import BODY, gerar
 from tests.harness_assistida_0089 import responder_condicao_item1
 from tests.harness_assistida_0089_cenarios import (

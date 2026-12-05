@@ -1,9 +1,12 @@
-﻿"""Regressões A6: processos reais; nenhum perfil/env hostil no produto."""
+"""Regressões A6: processos reais; nenhum perfil/env hostil no produto."""
 import os
 import subprocess
 import sys
 
 import pytest
+
+# serial: Processos hostis esgotam CPU/memoria e validam limites reais.
+pytestmark = pytest.mark.serial
 
 from freoa_verifica.parsers import isolated
 

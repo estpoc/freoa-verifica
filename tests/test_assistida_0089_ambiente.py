@@ -11,6 +11,9 @@ import threading
 import time
 
 import pytest
+
+# serial: Ciclo de vida de perfis e enumeracao/encerramento de processos.
+pytestmark = pytest.mark.serial
 from tests.assistida_0089_util import RegistroSintetico
 
 from freoa_verifica import transport as t

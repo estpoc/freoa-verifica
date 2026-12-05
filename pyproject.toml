@@ -20,7 +20,7 @@ dependencies = [
 [project.optional-dependencies]
 server = ["fastapi", "uvicorn"]
 pdf-fast = ["PyMuPDF"]
-test = ["pytest", "fastapi", "httpx", "uvicorn"]
+test = ["pytest", "pytest-xdist", "fastapi", "httpx", "uvicorn"]
 
 [project.scripts]
 fv = "freoa_verifica.cli:main"
@@ -35,6 +35,7 @@ freoa_verifica = ["store/migrations/*.sql", "store/migrations/*.py", "connectors
 
 [tool.pytest.ini_options]
 markers = [
+    "serial: processos, prazos ou recursos compartilhados; executar sem xdist",
     "navegador_automatizado: ensaio 0098 com Brave instalado e fontes reais; fora da CI",
     "navegador_assistido: harness HTTPS local com navegador instalado e pipe CDP (0089); sem fontes externas",
     "live: testes que acessam fontes oficiais reais",

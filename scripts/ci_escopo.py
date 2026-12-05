@@ -7,6 +7,7 @@ e a condição do job `test` em `ci.yml` roda a matriz quando este job não resp
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +15,17 @@ from pathlib import PurePosixPath
 
 PREFIXOS = ("docs/decisoes/", "docs/auditoria/")
 SUFIXOS = (".md", ".json", ".jsonl")
+
+# Fable, Task 1.2 item 3: trocar para 3.12 somente com medicao pos-lote 2:
+# job Windows <= 45 min E razao Linux 3.12/3.11 <= 1,15. Ainda nao comprovado.
+PYTHON_WINDOWS_PR = "3.14"
+
+
+def matriz_para(evento: str) -> dict:
+    pares = ([("ubuntu-latest", "3.11"), ("ubuntu-latest", "3.14"),
+              ("windows-latest", PYTHON_WINDOWS_PR)] if evento == "pull_request" else
+             [(s, v) for s in ("ubuntu-latest", "windows-latest") for v in ("3.11", "3.12", "3.13", "3.14")])
+    return {"include": [{"os": s, "python-version": v} for s, v in pares]}
 
 
 def so_registro(arquivos: list[str]) -> bool:
@@ -38,8 +50,10 @@ def decidir(evento: str, base: str, cabeca: str) -> bool:
 
 
 def main() -> int:
-    resultado = decidir(os.environ.get("EVENTO", ""), os.environ.get("BASE", ""), os.environ.get("CABECA", ""))
-    linha = f"so_registro={'true' if resultado else 'false'}"
+    evento = os.environ.get("EVENTO", "")
+    resultado = decidir(evento, os.environ.get("BASE", ""), os.environ.get("CABECA", ""))
+    linha = (f"so_registro={'true' if resultado else 'false'}\n"
+             f"matriz={json.dumps(matriz_para(evento), separators=(',', ':'))}")
     print(linha)
     destino = os.environ.get("GITHUB_OUTPUT")
     if destino:

@@ -9,6 +9,9 @@ from pathlib import Path
 
 import pytest
 
+# serial: Filhos limitados e descendentes com pipes; prazos reais.
+pytestmark = pytest.mark.serial
+
 from freoa_verifica.connectors.base import Unavailable
 from freoa_verifica.connectors.bcb import BcbConnector
 from freoa_verifica.connectors.planalto import PlanaltoConnector

@@ -13,7 +13,8 @@ from tests.harness_assistida_0089_cenarios import (
     conferir_condicao_item1,
 )
 
-pytestmark = pytest.mark.navegador_assistido
+# serial: Navegador real e harness HTTPS na porta fixa 443.
+pytestmark = [pytest.mark.navegador_assistido, pytest.mark.serial]
 
 
 def test_item8_brave_pipe_e_acl_reais(tmp_path, monkeypatch):
