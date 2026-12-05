@@ -66,3 +66,5 @@ def test_xdist_e_dependencia_com_hash_no_lock():
 
 def test_marcador_serial_registrado():
     assert "    serial:" in (ROOT / "pytest.ini").read_text(encoding="utf-8")
+    assert 'addinivalue_line("markers", "serial:' in (ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
+    assert 'cp "$REPO/pytest.ini"' not in (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
