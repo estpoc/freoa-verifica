@@ -1,0 +1,4 @@
+fix(acervo): corrige bateria e prova de preservação dos sinais
+
+Classifica sinais e rodízio como manutenção para evitar falsas pendências.
+Prova preservação jurídica e da fila com dados preenchidos e mutações.

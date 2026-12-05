@@ -1,3 +1,7 @@
+> Retificação D5-2: este relato histórico errou ao afirmar que nenhum teste herdado foi removido.
+> Houve exclusões de orçamento, sinais, restrições, testes e decisões contra origin/main.
+> A restauração e os resultados atuais constam de ../.task-t23br2/relatorio.md.
+
 # Task 2.3 — continuação t23b
 
 Base: `c5caa07651cfbd65f5eadae3b2fb5d89a2a0e3c5`, ramo `feat/140-t23b`.
@@ -36,7 +40,8 @@ Delta desta continuação:
 
 O commit parcial também alterou `freoa_verifica/contrato.py`.
 Nenhum arquivo congelado em `tests/contrato/esperado/`, fixture real ou
-CHANGELOG foi alterado; nenhum teste herdado removido ou asserção enfraquecida.
+CHANGELOG foi alterado. Houve, porém, remoções de testes herdados e entregas
+fora do escopo na comparação com origin/main, retificadas na rodada t23br2.
 
 ## Validação
 

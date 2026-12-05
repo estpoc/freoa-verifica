@@ -336,7 +336,8 @@ def _ev_from_resolved(rw: ResolvedWork, path: str | None, trecho: str | None, sp
     )
 
 
-_INCOMPLETE_CODES = frozenset({"TRUNCATED", "EXTRACAO_INCOMPLETA", "DISPOSITIVO_FORA_DA_ARVORE"})
+_INCOMPLETE_CODES = frozenset({"TRUNCATED", "EXTRACAO_INCOMPLETA", "DISPOSITIVO_FORA_DA_ARVORE",
+                              "TEXTO_DE_ATO_ALTERADO", "REGULAMENTO_ANEXO"})
 
 
 def _scope_of(path: str) -> str:

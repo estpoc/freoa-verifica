@@ -1,4 +1,4 @@
-"""Decisão 0100, seção 2 e 3.1 (Task 2.3): `id_lexml`, `urn_lexml` e `resolucao_presumida` nas fachadas de dispositivo.
+"""Decisão 0100, seções 2 e 3 (Task 2.3): `id_lexml`, `urn_lexml` e `resolucao_presumida` nas fachadas de dispositivo.
 
 Só aditivo: as chaves que as fachadas devolviam antes (conjuntos fixados abaixo, medidos no código da main antes
 desta task) continuam presentes, com o mesmo tipo. A obra é a Lei 6.404/1976 inteira (fixture real do Planalto).
@@ -40,6 +40,142 @@ CHAVES_0099_HISTORICO = frozenset({
     "regras", "situacao_obra", "status", "work_id",
 })
 NOVAS = {"id_lexml", "urn_lexml", "resolucao_presumida"}
+
+
+@pytest.fixture
+def svc_d4(tmp_path, monkeypatch):
+    """Sintética inline: colisões de inciso, alínea e item entre caput e parágrafos."""
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    body = ("<html><meta charset='utf-8'><body><p>Lei nº 9.999, de 1 de janeiro de 2000</p>"
+            "<p>Art. 1º Regras.</p><p>I - Texto do caput.</p><p>a) Alínea do caput.</p>"
+            "<p>1. Item do caput.</p><p>§ 1º Primeiro parágrafo.</p>"
+            "<p>I - Texto do parágrafo.</p><p>a) Alínea do parágrafo.</p><p>1. Item do parágrafo.</p>"
+            "<p>II - Inciso sem correspondente no caput.</p>"
+            "<p>§ 2º Segundo parágrafo.</p><p>I - Texto do parágrafo.</p>"
+            "<p>Art. 2º Outro artigo.</p><p>§ 1º Outro parágrafo.</p>"
+            "<p>I - Exclusivo de outro artigo.</p>"
+            "<p>Art. 3º Regra.</p><p>I - Caput.</p><p>Parágrafo único. Regra especial.</p>"
+            "<p>I - Regra com travessão — fim.</p>"
+            "<p>Art. 4º Regra.</p><p>I - Texto comum.</p><p>§ 1º Regra especial.</p>"
+            "<p>I - Texto comum.</p></body></html>").encode()
+    with Verifica(home=tmp_path, registro="completo") as svc:
+        svc.indexar_obra(source_id="planalto", work_key=WorkKey("federal", "lei", "9999", 2000),
+                         document=parse_planalto(body), body=body, work_date="2000-01-01",
+                         url="https://www.planalto.gov.br/ccivil_03/leis/l9999.htm",
+                         content_type="text/html; charset=utf-8")
+        yield svc
+
+
+@pytest.mark.parametrize("dispositivo,trecho,caminhos", [
+    ("inciso I", "Texto do parágrafo.", ["art1.inc1", "art1.par1.inc1", "art1.par2.inc1"]),
+    ("inciso II", "Inciso sem correspondente no caput.", ["art1.par1.inc2"]),
+    ("inciso I, alínea a", "Alínea do parágrafo.", ["art1.inc1.ali-a", "art1.par1.inc1.ali-a"]),
+    ("inciso I, alínea a, item 1", "Item do parágrafo.", ["art1.inc1.ali-a.item1", "art1.par1.inc1.ali-a.item1"]),
+])
+@pytest.mark.parametrize("modo", ["literal", "normalizado"])
+def test_d4_trecho_so_do_paragrafo_recusa_e_grava_ambiguidade(svc_d4, dispositivo, trecho, caminhos, modo):
+    r = svc_d4.verificar_citacao(f"art. 1º, {dispositivo} da Lei 9.999/2000", trecho=trecho, modo=modo)
+    assert r["identity"]["status"] == "ambiguous", r
+    assert r["identity"]["reason_code"] == "INCISO_DO_CAPUT_OU_DE_PARAGRAFO"
+    assert r["text"]["status"] == "not_assessed"
+    assert r["temporal"]["status"] == "unknown"
+    assert all(r[d]["status"] != "verified" for d in ("identity", "text", "temporal", "support"))
+    assert r["resolucao_presumida"] is True
+    assert [c["caminho"] for c in r["candidatos_dispositivo"]] == caminhos
+    assert all(isinstance(c["id_lexml"], str) for c in r["candidatos_dispositivo"])
+    saved = json.loads(svc_d4.conn.execute("SELECT result_json FROM run WHERE id=?", (r["run_id"],)).fetchone()[0])
+    assert saved["candidatos_dispositivo"] == r["candidatos_dispositivo"]
+    assert saved["identity"]["status"] == "ambiguous"
+
+
+@pytest.mark.parametrize("trecho", ["Texto do caput.", "Exclusivo de outro artigo.", "Texto inexistente."])
+def test_d4_nao_amplia_busca_e_preserva_caput(svc_d4, trecho):
+    r = svc_d4.verificar_citacao("art. 1º, inciso I da Lei 9.999/2000", trecho=trecho)
+    assert r["identity"]["status"] == "verified"
+    assert "candidatos_dispositivo" not in r
+    assert (r["text"]["status"] == "verified") == (trecho == "Texto do caput.")
+
+
+@pytest.mark.parametrize("entrada,estado_anterior", [
+    ("inciso I do caput do art. 1º da Lei 9.999/2000", "not_found"),
+    ("urn:lex:br:federal:lei:2000-01-01;9999!art1_cpt_inc1", "verified"),
+])
+def test_d4_caput_expresso_nao_reinterpreta(svc_d4, entrada, estado_anterior):
+    r = svc_d4.verificar_citacao(entrada, trecho="Texto do parágrafo.")
+    # Só aditivo: a negativa já existente para o caminho intermediário em prosa
+    # não é promovida a verified por esta task. A URN canônica já era resolvida.
+    assert r["identity"]["status"] == estado_anterior
+    assert r["text"]["status"] != "verified"
+    assert r["resolucao_presumida"] is False
+    assert "candidatos_dispositivo" not in r
+
+
+def test_urn_na_citacao_confronta_work_id_mesmo_com_obra_resolvida(svc_d4):
+    r = svc_d4.obter_dispositivo(citacao="urn:lex:br:federal:lei:2000-01-01;9999!art1", work_id="outra-obra")
+    assert r["status"] == "formato_invalido"
+    assert r["motivo"] == "urn_de_outra_obra"
+    assert not r.get("texto")
+
+
+@pytest.mark.parametrize("fachada", ["resolver_citacao", "verificar_texto"])
+def test_fachadas_projetam_identificadores_e_presuncao(svc_d4, fachada):
+    r = getattr(svc_d4, fachada)("art. 1º, inciso I da Lei 9.999/2000")
+    if fachada == "verificar_texto":
+        r = r["citacoes"][0]
+    assert r["id_lexml"] == "art1_cpt_inc1"
+    assert r["urn_lexml"] == "urn:lex:br:federal:lei:2000-01-01;9999!art1_cpt_inc1"
+    assert r["resolucao_presumida"] is True
+
+
+def test_verificar_texto_projeta_ambiguidade(svc_d4):
+    r = svc_d4.verificar_texto('art. 1º, inciso I da Lei 9.999/2000: "Texto do parágrafo."')["citacoes"][0]
+    assert r["status"] == "ambigua"
+    assert r["resolucao_presumida"] is True
+    assert r["candidatos_dispositivo"] == r["verificacao"]["candidatos_dispositivo"]
+
+
+@pytest.mark.parametrize("modo,estado", [("literal", "verified"), ("normalizado", "ambiguous")])
+def test_d4_paragrafo_unico_respeita_modo_sem_aproximacao(svc_d4, modo, estado):
+    r = svc_d4.verificar_citacao("urn:lex:br:federal:lei:2000-01-01;9999!art3_inc1",
+                                trecho="Regra com travessão - fim.", modo=modo)
+    assert r["identity"]["status"] == estado
+    assert r["text"]["status"] != "verified"
+    if estado == "ambiguous":
+        assert r["candidatos_dispositivo"] == [
+            {"caminho": "art3.inc1", "id_lexml": "art3_cpt_inc1"},
+            {"caminho": "art3.parunico.inc1", "id_lexml": "art3_par1u_inc1"}]
+
+
+def test_d4_quando_ambos_conferem_prevalece_caput(svc_d4):
+    r = svc_d4.verificar_citacao("art. 4º, inciso I da Lei 9.999/2000", trecho="Texto comum.")
+    assert r["identity"]["status"] == r["text"]["status"] == "verified"
+    assert r["resolucao_presumida"] is True
+    assert "candidatos_dispositivo" not in r
+
+
+@pytest.mark.parametrize("adaptador", ["python", "mcp", "rest"])
+def test_fachadas_d4_nos_adaptadores(svc_d4, adaptador):
+    citacao = "art. 1º, inciso I da Lei 9.999/2000"
+    texto = citacao + ': "Texto do parágrafo."'
+    if adaptador == "python":
+        resolvida = svc_d4.resolver_citacao(citacao)
+        item = svc_d4.verificar_texto(texto)["citacoes"][0]
+    elif adaptador == "mcp":
+        resolvida = _mcp(svc_d4, "resolver_citacao", {"citacao": citacao})
+        item = _mcp(svc_d4, "verificar_texto", {"texto": texto})["citacoes"][0]
+    else:
+        from fastapi.testclient import TestClient
+        from freoa_verifica.rest import create_app
+        with TestClient(create_app(home=str(svc_d4.home)), base_url="http://127.0.0.1",
+                        client=("127.0.0.1", 5000)) as cli:
+            resolvida = cli.get("/v1/citacoes/resolver", params={"citacao": citacao}).json()
+            item = cli.post("/v1/verificacoes/texto", json={"texto": texto}).json()["citacoes"][0]
+    for r in (resolvida, item):
+        assert r["id_lexml"] == "art1_cpt_inc1"
+        assert r["urn_lexml"] == "urn:lex:br:federal:lei:2000-01-01;9999!art1_cpt_inc1"
+        assert r["resolucao_presumida"] is True
+    assert item["status"] == "ambigua"
+    assert item["candidatos_dispositivo"] == item["verificacao"]["candidatos_dispositivo"]
 
 
 @pytest.fixture(scope="module")
@@ -174,6 +310,23 @@ def test_urn_de_outra_obra_que_o_work_id_e_recusada(svc_lsa):
     ref = svc_lsa.obter_dispositivo(citacao="art. 116 da Lei 6.404/76")
     r = svc_lsa.obter_dispositivo(work_id=ref["work_id"], caminho="urn:lex:br:federal:lei:1993-06-21;8666!art116")
     assert r["status"] == "formato_invalido" and r["motivo"] == "urn_de_outra_obra"
+
+
+@pytest.mark.parametrize("posicao", ["citacao", "caminho"])
+def test_urn_e_work_id_com_duas_obras_registradas(svc_d4, posicao):
+    body = ("<html><meta charset='utf-8'><body><p>Lei nº 8.888, de 2 de janeiro de 2000</p>"
+            "<p>Art. 1º Outra obra.</p></body></html>").encode()
+    outra = svc_d4.indexar_obra(source_id="planalto", work_key=WorkKey("federal", "lei", "8888", 2000),
+                               document=parse_planalto(body), body=body, work_date="2000-01-02",
+                               url="https://www.planalto.gov.br/ccivil_03/leis/l8888.htm",
+                               content_type="text/html; charset=utf-8")
+    urn = "urn:lex:br:federal:lei:2000-01-01;9999!art1"
+    r = svc_d4.obter_dispositivo(**{posicao: urn}, work_id=outra.work_id)
+    assert r["status"] == "formato_invalido" and r["motivo"] == "urn_de_outra_obra"
+    assert not r.get("texto")
+    propria = svc_d4.obter_dispositivo(citacao=urn)
+    r = svc_d4.obter_dispositivo(**{posicao: urn}, work_id=propria["work_id"])
+    assert r["status"] == "encontrada" and r["work_id"] == propria["work_id"]
 
 
 @pytest.mark.parametrize("caminho", [
@@ -374,7 +527,7 @@ def _mcp(svc, nome, args):
     from freoa_verifica import mcp_server as ms
 
     ms._servicos[str(svc.home)] = svc
-    mcp = ms.create_mcp(home=str(svc.home))
+    mcp = ms.create_mcp(home=str(svc.home), registro=svc.registro)
 
     async def _run():
         async with Client(mcp) as client:

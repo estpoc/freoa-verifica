@@ -1,0 +1,19 @@
+import json
+import os
+from pathlib import Path
+
+os.environ['PYTHONUTF8'] = '1'
+os.environ['FV_OFFLINE'] = '1'
+import pytest
+
+root = Path.cwd()
+command = json.loads((root / '.task-t23br2/consumidores.json').read_text(encoding='utf-8'))
+
+class Relatos:
+    def pytest_runtest_logreport(self, report):
+        if report.failed:
+            with (root / '.task-t23br2/falhas.jsonl').open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps({'nodeid': report.nodeid, 'when': report.when,
+                                         'erro': str(report.longrepr)}, ensure_ascii=False) + '\n')
+
+raise SystemExit(pytest.main(command[5:] + ['--durations=15'], plugins=[Relatos()]))

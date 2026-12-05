@@ -222,6 +222,7 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
 
         Cobre as obras de Planalto, CVM, BCB/CMN e Senado; captura a obra sob demanda. status: encontrada | ambigua |
         inexistente (negativa sustentada em fonte oficial) | indisponivel (não é inexistência) | formato_invalido.
+        Aceita URN LexML; dispositivo resolvido traz id_lexml, urn_lexml e resolucao_presumida.
         Use para identificar a obra antes de obter_dispositivo. Pode gravar cache local ao capturar a obra.
         """
         return svc_().resolver_citacao(citacao)
@@ -304,6 +305,8 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
         `resolucao_presumida` (true se o inciso, alínea ou item sem caput expresso foi lido como do caput de artigo
         com parágrafo); identificam, não provam, e não entram no critério de verified. A marca de presunção
         acompanha também a negativa do dispositivo e os recibos novos, inclusive sem conteúdo.
+        Sob presunção, trecho exclusivo de filho homólogo de parágrafo do mesmo artigo produz identity ambiguous,
+        text not_assessed, temporal unknown e candidatos_dispositivo; nenhuma dimensão confirma.
         """
         return svc_().verificar_citacao(
             citacao, trecho=trecho, data=data, modo=modo, proposicao=proposicao
@@ -316,6 +319,8 @@ def create_mcp(home: str | None = None, registro: str | None = None) -> FastMCP:
         Estado por citação: encontrada | ambigua | inexistente | requer_conferencia (provável, só conferível por quem
         consulta) | indisponivel (não é inexistência). Citação fora das fontes cobertas não é validada. Use para
         revisar uma minuta inteira; para uma citação só, verificar_citacao.
+        Cada citação resolvida traz id_lexml, urn_lexml e resolucao_presumida.
+        Trecho exclusivo de inciso de parágrafo sob presunção de caput sai ambigua, com candidatos_dispositivo.
         Limites: texto ≤ 100.000 caracteres; até 200 citações. Pode gravar cache local.
         """
         if len(texto) > 100_000:

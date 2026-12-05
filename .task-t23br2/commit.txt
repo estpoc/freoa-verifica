@@ -1,0 +1,5 @@
+fix(servico): corrige bloqueadores LexML e restaura entregas da main
+
+Aplica D4 desde a Task 2.3, confronta URN com work_id e completa as
+fachadas. Restaura restrições, orçamento, sinais e regressões removidas
+fora do escopo, preservando o contrato congelado e os recibos aditivos.

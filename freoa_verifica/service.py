@@ -1920,9 +1920,18 @@ class Verifica:
 
     @_authenticated_output
     def resolver_citacao(self, citacao: str) -> dict[str, Any]:
+        original = citacao
+        caput_expresso = False
+        urn = citacao if _classe_entrada_lexml(citacao) == "urn" else None
+        if urn is not None:
+            convertida = _citacao_de_urn(urn)
+            if convertida is None:
+                return {"citacao": original, "parseada": None, "work_id": None, "caminho": None,
+                        "status": "formato_invalido", "motivo": _motivo_urn_recusada(urn)}
+            citacao, caput_expresso = convertida
         cite = parse_one(citacao)
         out: dict[str, Any] = {
-            "citacao": citacao,
+            "citacao": original,
             "parseada": _citation_to_dict(cite),
             "work_id": None,
             "caminho": None,
@@ -1953,6 +1962,9 @@ class Verifica:
             out["status"] = "ambigua"
             out["candidatos"] = [r.work_id for r in resolved]
             return out
+        if urn is not None and not _urn_da_obra_confere(urn, resolved):
+            return {**out, "status": "formato_invalido", "motivo": "urn_de_outra_obra"}
+        _aditivos_lexml(out, resolved, cite.path, False if caput_expresso else None)
         if cite.path:
             if codes := _reading_blockers(resolved, cite.path):
                 return {**out, "status": "unknown", "caminho": cite.path,
@@ -2121,6 +2133,8 @@ class Verifica:
                 return erro
         if rw is None:
             return {"status": "inexistente"}
+        if obras_urn and work_id and rw.work_id != work_id:
+            return {"status": "formato_invalido", "motivo": "urn_de_outra_obra"}
         if any(not _mesma_obra(w, rw.work_key) for w in obras_urn) or any(
             not _urn_da_obra_confere(u, rw) for u in (citacao, caminho) if _classe_entrada_lexml(u) == "urn"
         ):
@@ -3091,6 +3105,9 @@ class Verifica:
             self._aditivos_lexml_da_citacao(out, work, cit["path"], com_ids=ident.get("status") != "not_found")
             if caput_expresso and "resolucao_presumida" in out:
                 out["resolucao_presumida"] = False
+        if out.get("resolucao_presumida") and trecho and cite and cite.work and cite.path:
+            self._aplicar_d4(out, cite, trecho, data, modo)
+            _normalizar_aditivos(out)
         if gravar:
             if self._read_only:
                 out["registro"] = {"gravado": False, "motivo": "somente_leitura"}  # C11: modo declarado
@@ -3098,6 +3115,49 @@ class Verifica:
                 recibo = {k: v for k, v in out.items() if k not in ("run_id", "proposicao")}
                 out["run_id"] = persistir_resultado(self.conn, citacao, trecho, data, modo, recibo)
         return out
+
+    def _aplicar_d4(self, out: dict[str, Any], cite: Citation, trecho: str,
+                    data: str | None, modo: str) -> None:
+        """0100 §3.3: confronto exato, limitado aos filhos homólogos do mesmo artigo."""
+        from freoa_verifica.textcmp import compare
+
+        path = (out.get("citation") or {}).get("path") or cite.path
+        artigo, _, filho = path.partition(".")
+        if not filho.startswith(("inc", "ali-", "item")):
+            return
+        try:
+            rw = self._resolve(cite.work, strict=True)
+            if not isinstance(rw, ResolvedWork) or not rw.capture_id:
+                return
+            self._authenticate_capture(rw.capture_id)
+        except (SourceUnavailable, IdentityMismatch):
+            return
+
+        def confere(prov):
+            if prov is None or _reading_blockers(rw, prov.path):
+                return False
+            temporal = _temporal_select(rw, prov, data, work_date=rw.work_date,
+                                        amending_act_texts=rw.amending_act_texts, fetched_at=rw.fetched_at)
+            red = _redaction_by_id(prov, temporal.redaction_id) if temporal.redaction_id else None
+            if red is None:
+                return False
+            return compare(trecho, red.text, modo, exact_only=True).status == "match"
+
+        caput = _find_provision(rw.document, path)
+        if confere(caput):
+            return
+        padrao = re.compile(re.escape(artigo) + r"\.par(?:unico|[1-9][0-9]*(?:-[A-Z])?)\." + re.escape(filho))
+        candidatos = [p for p in rw.document.provisions if padrao.fullmatch(p.path) and confere(p)]
+        if not candidatos:
+            return
+        if caput is not None:
+            candidatos.insert(0, caput)
+        motivo = "INCISO_DO_CAPUT_OU_DE_PARAGRAFO"
+        out["identity"] = {"status": "ambiguous", "reason_code": motivo, "evidence": []}
+        out["text"] = {"status": "not_assessed", "reason_code": motivo, "evidence": []}
+        out["temporal"] = {"status": "unknown", "reason_code": motivo, "evidence": []}
+        out["candidatos_dispositivo"] = [{"caminho": p.path, "id_lexml": _ids_lexml(rw, p.path)[0]}
+                                         for p in candidatos]
 
     def _authenticate_capture(self, capture_id):
         cap = repo.get_capture(self.conn, capture_id)
@@ -3245,6 +3305,8 @@ class Verifica:
                     "aspas_nao_associadas": trecho is None and any(ch in texto[cite.span[1]:next_start] for ch in ('"', "'", '“', '«', '‘')),
                     "trecho_conferido": trecho,
                     "verificacao": verif,
+                    **{k: verif[k] for k in ("id_lexml", "urn_lexml", "resolucao_presumida", "candidatos_dispositivo")
+                       if verif is not None and k in verif},
                     "fundamento_temporal": None,
                     "correspondencia_textual": (verif or {}).get("correspondencia_textual"),
                     "ultima_versao_oficial_anterior": (verif or {}).get("ultima_versao_oficial_anterior"),

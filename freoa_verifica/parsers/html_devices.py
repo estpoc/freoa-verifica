@@ -11,6 +11,7 @@ from lxml import html as lhtml
 
 from freoa_verifica.texto_resposta import codec_html_declarado
 from freoa_verifica.parsers.html_paridade import normalizar_para_lxml
+from freoa_verifica.parsers.planalto_restricoes import RestricoesPlanalto
 from freoa_verifica.parsers.model import (
     Annotation,
     EditorialBlock,
@@ -27,8 +28,8 @@ from freoa_verifica.parsers.paths import (
     supplement_scope_from_heading,
 )
 
-PARSER_VERSION = "1.2.6"  # 1.2.6: leitura idêntica em qualquer libxml2 (decisão 0096). 1.2.5: marcas defensivas da decisão 0094 (artigo em link de outro ato, redação viva vazia
-# depois de riscada, nota editorial truncada); 1.2.4: fonte órfã sob o body (decisão 0091)
+PARSER_VERSION = "1.2.8"  # 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
+# 1.2.5: marcas defensivas (0094); 1.2.4: fonte órfã sob o body (0091).
 
 DEFAULT_MAX_INPUT_BYTES = 30 * 1024 * 1024
 DEFAULT_MAX_NESTING = 200
@@ -382,6 +383,7 @@ class _Ctx:
     quote_chunks: list[str] = field(default_factory=list)
     last_amend_host: str | None = None
     pending_rubrica: str | None = None
+    restricoes: tuple[str, ...] = ()
 
 
 def _is_rubrica(el, texto: str) -> bool:
@@ -408,6 +410,12 @@ def _ensure_prov(ctx: _Ctx, path: str, label: str) -> Provision:
     return ctx.provisions[path]
 
 
+def _marcar_texto_alheio(ctx: _Ctx, path: str, trecho: str) -> None:
+    for codigo in ctx.restricoes:
+        if not any(i.code == codigo and i.path == path for i in ctx.issues):
+            ctx.issues.append(Issue(codigo, path, trecho[:160], blocking_scope="provision"))
+
+
 def _append_redaction(
     ctx: _Ctx,
     path: str,
@@ -417,6 +425,7 @@ def _append_redaction(
     annotations: list[Annotation],
     full_chunk: str,
 ) -> None:
+    _marcar_texto_alheio(ctx, path, full_chunk)
     start = ctx.doc_len
     ctx.doc_parts.append(full_chunk)
     ctx.doc_len += len(full_chunk)
@@ -1040,6 +1049,7 @@ def _append_continuation(ctx: _Ctx, text: str, full_chunk: str) -> bool:
             break
     if target is None:
         target = prov.redactions[-1]
+    _marcar_texto_alheio(ctx, prov.path, full_chunk)
     start = ctx.doc_len
     ctx.doc_parts.append(full_chunk)
     ctx.doc_len += len(full_chunk)
@@ -1058,6 +1068,7 @@ def parse_html_devices(
     *,
     base_url: str | None = None,
     collect_orphans: bool = True,
+    restricoes_planalto: bool = False,
     max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
     max_nesting: int = DEFAULT_MAX_NESTING,
 ) -> tuple[
@@ -1111,6 +1122,7 @@ def parse_html_devices(
     ctx = _Ctx()
     ctx.issues.extend(early_issues)
     prev_in_bq = False
+    restricoes = RestricoesPlanalto() if restricoes_planalto else None
 
     for el in blocks:
         if id(el) in fronteira_ids:
@@ -1128,6 +1140,11 @@ def parse_html_devices(
         full_plain = merged or paragraph_plain_text(el)
         if not full_plain:
             continue
+        if restricoes:
+            # Nota depois dos dois-pontos (ex.: Produção de efeitos) não é
+            # transcrição inline. Só a análise defensiva usa o texto sem notas.
+            texto_restricoes, _ = extract_annotations_from_text(full_plain)
+            ctx.restricoes = restricoes.ler(el, texto_restricoes or full_plain)
 
         in_bq = _in_blockquote(el)
         # Fim estrutural do bloco de emenda: saiu do </blockquote>

@@ -1,0 +1,143 @@
+{
+  "origin_main": "31adcd1367d3f319b548fa7815ca9032f24a61ea",
+  "arquivos": [
+    {
+      "arquivo": "docs/decisoes/XXXX-orcamento-planalto-dia-civil-e-marcador.md",
+      "status_herdado": "D",
+      "sha256": "eada9ba00d588fd9eb985cce35f8c0d06212e35f8b0f1f23d76db655cfb37a2c",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "docs/decisoes/XXXX-planalto-texto-alheio-restritivo.md",
+      "status_herdado": "D",
+      "sha256": "4ba5feb567173b0f9d00ca1ff6176b2a981d3453de3157413fce4ca8b171f392",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "docs/decisoes/XXXX-sinais-e-rodizio.md",
+      "status_herdado": "D",
+      "sha256": "a2a328fc6aa1c6f2d00971800b050b81bbc51a6cd72572398943e428c935ca51",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "docs/decisoes/XXXX-sinais-rodizio-bateria.md",
+      "status_herdado": "D",
+      "sha256": "39f3cca548c71f840ec255657a9e9ece5c73820c29751e5a4e9f919d28b2c44c",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "entregaveis/t41r2/commit.txt",
+      "status_herdado": "D",
+      "sha256": "3424a77f536e47ec89a8d6b9cfa4198f40cc9e6547fd4d3be1e6e3f85f3ea571",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "entregaveis/t41r2/pr_corpo.md",
+      "status_herdado": "D",
+      "sha256": "c211090b6044cdfd45e0c05cdc62bb4304ccf161ff2abd2effc53db3ef41310c",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "entregaveis/t41r2/relatorio.md",
+      "status_herdado": "D",
+      "sha256": "74aa4d7feed01e9b16fe522cdb09c0da7bc72a5b5876042d5354bd7bd6d616ba",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/acervo_manutencao.py",
+      "status_herdado": "M",
+      "sha256": "68213d5d9e3fc3f392df4ad28361220e81004df2600abdaeab907fc9a29b011b",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/bateria.py",
+      "status_herdado": "M",
+      "sha256": "141fcebcaba4b3292ecc7e00d1f86de9d500d6114cb42cf9307166c3258c6f04",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/derivados.py",
+      "status_herdado": "M",
+      "sha256": "21319c30f53f515830524e338aabee3d21ef0136da9be918604ae744c8f9216c",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/orcamento_planalto.py",
+      "status_herdado": "D",
+      "sha256": "d95cbb317c120db0b0d8be5325a1cda89273987f7ffac864e1d382490e7c10ff",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/parsers/html_devices.py",
+      "status_herdado": "M",
+      "sha256": "a356d6b968daefb6a1f50b829f42e22aff15a7c40ee78f3e79b4f07431899422",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/parsers/planalto.py",
+      "status_herdado": "M",
+      "sha256": "fd56817aba0825262ad09974290a13bfc76fe94623e58120b6d171dd9d1d828a",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/parsers/planalto_restricoes.py",
+      "status_herdado": "D",
+      "sha256": "ab9d53612c6b43e4172d868b9a222f29b70057bb20df8d1f2a57f2161a369617",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "freoa_verifica/sinais.py",
+      "status_herdado": "D",
+      "sha256": "84e82c8514cf22e927fa5695271662c8b2a405369467f7fc89cf088f755ce609",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/fixtures/FIXTURES.json",
+      "status_herdado": "M",
+      "sha256": "720b451d66ceb7571e0d533b5d5e9d235b3e43279da32dcf3eb660be2d07a16a",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/fixtures/t38_decreto_regulamento_sintetico.html",
+      "status_herdado": "D",
+      "sha256": "43bc883ca86379d213da8a2091d9d57ad5f268d5dc9e82035e6331af9044133d",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/gerar_t38_regulamento.py",
+      "status_herdado": "D",
+      "sha256": "f6205791cd69a50eb6aba71c0231e4aef77ccba353542f8d9fa5f98d71ba1950",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/test_c6_derivados.py",
+      "status_herdado": "M",
+      "sha256": "39355f6c79739c924adc231e3039e1f6e36164b35224d1c53ad1266858063868",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/test_fix19_f24_legado.py",
+      "status_herdado": "M",
+      "sha256": "d2f941f35b8be9e916b143df676d379ab9f4897c5ceb71823d3cfcb18e68feee",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/test_orcamento_planalto.py",
+      "status_herdado": "D",
+      "sha256": "577ee80a1b2f7dc10b4b9a867b0846636cab163d91e495a3a7c38e583a0089b2",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/test_sinais.py",
+      "status_herdado": "D",
+      "sha256": "84d5e0bf39c404582163f99edff4c2f168be18a2570a78debee5a68b819788b8",
+      "igual_a_origin_main": true
+    },
+    {
+      "arquivo": "tests/test_t38_marcas_restritivas.py",
+      "status_herdado": "D",
+      "sha256": "dd4145086e7ac12d34f924be4cd99992aa0252fffcccfdea617308699e39ef4b",
+      "igual_a_origin_main": true
+    }
+  ]
+}

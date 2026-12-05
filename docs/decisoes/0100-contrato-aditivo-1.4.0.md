@@ -261,6 +261,12 @@ como campo interno. Nenhum modelo generativo em caminho algum (regra 7).
 
 ## Precisões de implementação da Task 2.3
 
+- Rodada D5-2: a regra D4 do §3.3 integra esta task, sem adiamento para a 5.6.
+  O confronto usa o modo solicitado e a redação selecionada para a data, sem
+  aproximação, limitado aos filhos homólogos dos parágrafos do artigo.
+  `resolver_citacao` e os itens de `verificar_texto` recebem os aditivos do §2.2.
+  URN e `work_id` simultâneos precisam identificar a mesma obra.
+
 - A comparação da URN de entrada com a obra capturada conserva a data completa,
   inclusive mês e dia. Reduzi-la ao ano do `WorkKey` não autoriza confirmar uma
   URN de outra data. Sem correspondência, obtenção e histórico recusam a entrada;

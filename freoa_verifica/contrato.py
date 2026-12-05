@@ -43,7 +43,7 @@ EXPERIMENTAL: frozenset[str] = frozenset({
     "obter_dispositivo:subdispositivos_truncado",
     "obter_dispositivo:texto_integral",
     "obter_dispositivo:capturas_recentes_nao_canonicas",
-    # Decisão 0100, seções 2 e 3.1 (Task 2.3): identificador LexML, URN e leitura presumida do caput (aditivos).
+    # Decisão 0100, seções 2 e 3 (Task 2.3): identificador LexML, URN e leitura presumida do caput (aditivos).
     "obter_dispositivo:id_lexml",
     "obter_dispositivo:urn_lexml",
     "obter_dispositivo:resolucao_presumida",
@@ -53,4 +53,13 @@ EXPERIMENTAL: frozenset[str] = frozenset({
     "historico_dispositivo:id_lexml",
     "historico_dispositivo:urn_lexml",
     "historico_dispositivo:resolucao_presumida",
+    "resolver_citacao:id_lexml",
+    "resolver_citacao:urn_lexml",
+    "resolver_citacao:resolucao_presumida",
+    "resolver_citacao:candidatos_dispositivo",
+    "verificar_texto:citacoes[].id_lexml",
+    "verificar_texto:citacoes[].urn_lexml",
+    "verificar_texto:citacoes[].resolucao_presumida",
+    "verificar_texto:citacoes[].candidatos_dispositivo",
+    "verificar_citacao:candidatos_dispositivo",
 })

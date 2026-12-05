@@ -1,0 +1,197 @@
+exit_code: 1
+........                                [100%]
+================================== FAILURES ===================================
+_________________ test_agendar_monta_comando_windows_e_linux __________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0091a_revalidacao.py:252: in test_agendar_monta_comando_windows_e_linux
+    assert (tmp_path / ".config" / "systemd" / "user" / "fv-manter.timer").is_file()
+E   AssertionError: assert False
+E    +  where False = is_file()
+E    +    where is_file = ((((WindowsPath('C:/dev/w/t23br2/.tmp/pytest-ac8ce744f4694359/popen-gw0/pytest-371ec6646a6d4202/test_agendar_monc0c51901680145e7') / '.config') / 'systemd') / 'user') / 'fv-manter.timer').is_file
+_______ test_macos_launchagent_valido_e_carregado_no_dominio_do_usuario _______
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_agendamento.py:41: in test_macos_launchagent_valido_e_carregado_no_dominio_do_usuario
+    assert r["status"] == "ok" and r["mecanismo"] == "launchd"
+E   AssertionError: assert ('erro' == 'ok'
+E     
+E     - ok
+E     + erro)
+_ test_linux_sem_systemd_de_usuario_cai_no_crontab_preservando_linhas_alheias _
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_agendamento.py:69: in test_linux_sem_systemd_de_usuario_cai_no_crontab_preservando_linhas_alheias
+    assert r["status"] == "ok" and r["mecanismo"] == "cron" and "bus" in r["erro_systemd"]
+E   AssertionError: assert ('erro' == 'ok'
+E     
+E     - ok
+E     + erro)
+_________________ test_linux_com_systemd_nao_toca_no_crontab __________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_agendamento.py:82: in test_linux_com_systemd_nao_toca_no_crontab
+    assert r["mecanismo"] == "systemd"
+           ^^^^^^^^^^^^^^
+E   KeyError: 'mecanismo'
+_________________ test_sem_crontab_comprovado_e_tabela_vazia __________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_agendamento.py:116: in test_sem_crontab_comprovado_e_tabela_vazia
+    assert agenda.agendar_instalar(tmp_path / "h", "05:43")["status"] == "ok"
+E   AssertionError: assert 'erro' == 'ok'
+E     
+E     - ok
+E     + erro
+____ test_remover_com_unidade_presente_e_disable_falho_nao_declara_sucesso ____
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_agendamento.py:209: in test_remover_com_unidade_presente_e_disable_falho_nao_declara_sucesso
+    assert r["status"] == "erro" and r["systemd"] is True
+E   AssertionError: assert ('ok' == 'erro'
+E     
+E     - erro
+E     + ok)
+________________ test_stderr_informativo_do_systemd_nao_e_erro ________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_manutencao.py:77: in test_stderr_informativo_do_systemd_nao_e_erro
+    assert r["status"] == "ok" and r["erro"] == "" and "Created symlink" in r["detalhe"]
+E   AssertionError: assert ('erro' == 'ok'
+E     
+E     - ok
+E     + erro)
+_____________________ test_linger_ligado_quando_permitido _____________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_manutencao.py:84: in test_linger_ligado_quando_permitido
+    assert r["linger"] is True and "aviso" not in r
+           ^^^^^^^^^^^
+E   KeyError: 'linger'
+_________________ test_linger_recusado_vira_aviso_sem_falhar __________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_manutencao.py:93: in test_linger_recusado_vira_aviso_sem_falhar
+    assert r["status"] == "ok" and r["linger"] is False
+E   AssertionError: assert ('erro' == 'ok'
+E     
+E     - ok
+E     + erro)
+___________________ test_linger_ja_ligado_nao_tenta_de_novo ___________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_manutencao.py:100: in test_linger_ja_ligado_nao_tenta_de_novo
+    assert agenda.agendar_instalar(tmp_path / "h", "05:43")["linger"] is True
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'linger'
+___________ test_excecao_no_loginctl_vira_aviso_e_preserva_o_timer ____________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_0092_manutencao.py:243: in test_excecao_no_loginctl_vira_aviso_e_preserva_o_timer
+    assert r["status"] == "ok" and r["linger"] is False and "PermissionError" in r["aviso"]
+E   AssertionError: assert ('erro' == 'ok'
+E     
+E     - ok
+E     + erro)
+_____ test_captura_persistencia_reprocessamento_preserva_a_interpretacao ______
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_fix18_f22_recibo_interpretacao.py:50: in test_captura_persistencia_reprocessamento_preserva_a_interpretacao
+    response = con.fetch(con.resolve({"tipo": "lei", "numero": 1, "ano": 2000}))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+freoa_verifica\connectors\base.py:184: in interno
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+freoa_verifica\connectors\planalto.py:298: in fetch
+    resp = guarda.executar(
+freoa_verifica\connectors\guarda.py:148: in executar
+    resp = baixar()
+           ^^^^^^^^
+freoa_verifica\connectors\planalto.py:300: in <lambda>
+    baixar=lambda: transport.capturar_navegador(candidate.url, home=self.home),
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+freoa_verifica\transport.py:549: in capturar_navegador
+    raise Unavailable(motivo, categoria, {"modo": "navegador_automatizado"}) from None
+E   freoa_verifica.connectors.base.Unavailable: ACL_ASSISTIDA_SetFileSecurityW_WINERROR_5
+_____________________ test_c5_sem_conteudo_projecao_exata _____________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_fronteiras_103.py:309: in test_c5_sem_conteudo_projecao_exata
+    assert set(res) == {"registro", "identity", "text", "temporal", "support", "algo_versions", "resolucao_presumida"}
+E   AssertionError: assert {'algo_versio...oral', 'text'} == {'algo_versio...emporal', ...}
+E     
+E     Extra items in the right set:
+E     'resolucao_presumida'
+E     Use -v to get more diff
+_____________ test_instrumento_passando_pelo_mesmo_portao[False] ______________
+[gw1] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_normas_leg_0085.py:290: in test_instrumento_passando_pelo_mesmo_portao
+    rec = captura.capturar(None if fonte_sonda else "normas_leg", url=api(), destino=tmp_path / "capture",
+freoa_verifica\captura.py:389: in capturar
+    recusar_destino_no_repositorio(destino)
+freoa_verifica\captura.py:94: in recusar_destino_no_repositorio
+    raise ValueError("destino da sonda deve ficar fora do repositório")
+E   ValueError: destino da sonda deve ficar fora do repositório
+______________ test_instrumento_passando_pelo_mesmo_portao[True] ______________
+[gw1] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_normas_leg_0085.py:290: in test_instrumento_passando_pelo_mesmo_portao
+    rec = captura.capturar(None if fonte_sonda else "normas_leg", url=api(), destino=tmp_path / "capture",
+freoa_verifica\captura.py:389: in capturar
+    recusar_destino_no_repositorio(destino)
+freoa_verifica\captura.py:94: in recusar_destino_no_repositorio
+    raise ValueError("destino da sonda deve ficar fora do repositório")
+E   ValueError: destino da sonda deve ficar fora do repositório
+___________________ test_f5_instrumento_nao_captura_legado ____________________
+[gw0] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_il2c_r1.py:328: in test_f5_instrumento_nao_captura_legado
+    assert cli.main(["--conector", "planalto", "--sonda", "--saida", str(tmp_path / "captura"),
+scripts\capturar_fixture.py:86: in main
+    ap.error("--saida deve ficar fora do repositório")
+C:\Users\rfreoa\AppData\Local\Python\pythoncore-3.14-64\Lib\argparse.py:2782: in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+C:\Users\rfreoa\AppData\Local\Python\pythoncore-3.14-64\Lib\argparse.py:2769: in exit
+    _sys.exit(status)
+E   SystemExit: 2
+---------------------------- Captured stderr call -----------------------------
+usage: -c [-h]
+          (--conector {bcb,camara_legin,cvm_colegiado,cvm_normas,datajud,normas_leg,planalto,senado,stf,stj,tcu,tjdft,tjsp} |
+          --fonte-sonda {bnp,camara_legislacao,cjf_unificada,djen,lexml,normas_leg,stf_acordaos,tjac,tjal,tjam,tjmg,tjms,tjpr,tjrj,tjrs,trf1,trf2,trf3,tst})
+          (--consulta CONSULTA | --url URL) [--chave CHAVE] [--sonda]
+          [--saida SAIDA] [--user-agent {identificado,conector}]
+          [--confirmado-por-titular]
+-c: error: --saida deve ficar fora do repositório
+_________________ test_planalto_nao_repete_por_conta_propria __________________
+[gw3] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_r4.py:130: in test_planalto_nao_repete_por_conta_propria
+    assert len(calls)==1
+E   assert 0 == 1
+E    +  where 0 = len([])
+_____________________ test_planalto_challenge_not_retried _____________________
+[gw3] win32 -- Python 3.14.6 C:\dev\w\t23br2\.venv\Scripts\python.exe
+tests\test_r4.py:142: in test_planalto_challenge_not_retried
+    assert len(calls)==1
+E   assert 0 == 1
+E    +  where 0 = len([])
+============================ slowest 15 durations =============================
+2815.94s call     tests/test_il2c_r3.py::test_classe_todos_dispositivos_atualizados[lsa]
+2024.54s call     tests/test_il2c_r3.py::test_classe_todos_dispositivos_atualizados[lc]
+172.28s call     tests/test_il2c_r3.py::test_classe_todos_dispositivos_atualizados[lib]
+60.93s call     tests/test_il2c_r1.py::test_f3_revogacao_parcial_preserva_alvo[rest]
+52.09s call     tests/test_il2c_r1.py::test_f3_revogacao_parcial_preserva_alvo[mcp]
+50.47s call     tests/test_il2c_r1.py::test_f1_notas_reais_nao_sao_texto_normativo[rest]
+47.57s call     tests/test_il2c_r1.py::test_f1_notas_reais_nao_sao_texto_normativo[mcp]
+44.91s call     tests/test_il2c_r1.py::test_f1_notas_reais_nao_sao_texto_normativo[python]
+40.04s call     tests/test_c6_derivados.py::test_snapshot_v102_instala_reconstroi_e_reinstala
+39.96s call     tests/test_il2c_r2.py::test_f13_busca_local_nao_reconstroi_vigencia[lc-art13.par1.inc12]
+39.81s call     tests/test_c6_derivados.py::test_sem_privilegio_de_symlink_snapshot_v102_reinstala_e_reconstroi
+31.51s setup    tests/test_il2c_r2.py::test_f10_todos_caputs_publicos[lsa-vigente-art236]
+31.32s call     tests/test_r3_regressions.py::test_estabilidade_fixture_normativa[planalto_lei_10406_2002]
+30.35s setup    tests/test_il2c_r2.py::test_f10_todos_caputs_publicos[lsa-vigente-art2]
+28.22s call     tests/test_il2c_r2.py::test_f13_busca_local_nao_reconstroi_vigencia[lsa-art59.par1]
+=========================== short test summary info ===========================
+FAILED tests/test_0091a_revalidacao.py::test_agendar_monta_comando_windows_e_linux
+FAILED tests/test_0092_agendamento.py::test_macos_launchagent_valido_e_carregado_no_dominio_do_usuario
+FAILED tests/test_0092_agendamento.py::test_linux_sem_systemd_de_usuario_cai_no_crontab_preservando_linhas_alheias
+FAILED tests/test_0092_agendamento.py::test_linux_com_systemd_nao_toca_no_crontab
+FAILED tests/test_0092_agendamento.py::test_sem_crontab_comprovado_e_tabela_vazia
+FAILED tests/test_0092_agendamento.py::test_remover_com_unidade_presente_e_disable_falho_nao_declara_sucesso
+FAILED tests/test_0092_manutencao.py::test_stderr_informativo_do_systemd_nao_e_erro
+FAILED tests/test_0092_manutencao.py::test_linger_ligado_quando_permitido - K...
+FAILED tests/test_0092_manutencao.py::test_linger_recusado_vira_aviso_sem_falhar
+FAILED tests/test_0092_manutencao.py::test_linger_ja_ligado_nao_tenta_de_novo
+FAILED tests/test_0092_manutencao.py::test_excecao_no_loginctl_vira_aviso_e_preserva_o_timer
+FAILED tests/test_fix18_f22_recibo_interpretacao.py::test_captura_persistencia_reprocessamento_preserva_a_interpretacao
+FAILED tests/test_fronteiras_103.py::test_c5_sem_conteudo_projecao_exata - As...
+FAILED tests/test_normas_leg_0085.py::test_instrumento_passando_pelo_mesmo_portao[False]
+FAILED tests/test_normas_leg_0085.py::test_instrumento_passando_pelo_mesmo_portao[True]
+FAILED tests/test_il2c_r1.py::test_f5_instrumento_nao_captura_legado - System...
+FAILED tests/test_r4.py::test_planalto_nao_repete_por_conta_propria - assert ...
+FAILED tests/test_r4.py::test_planalto_challenge_not_retried - assert 0 == 1
+18 failed, 10899 passed, 25 skipped, 43 xfailed in 7518.71s (2:05:18)
