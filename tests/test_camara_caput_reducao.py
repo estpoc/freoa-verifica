@@ -111,10 +111,20 @@ def _compartilhar_modelos(mp, home):
 
 
 @pytest.fixture(scope="module")
-def acervo_red(tmp_path_factory):
-    # Replay dos corpos/recibos reais existentes; não gera nem altera fixtures.
+def servidor_modulo():
+    # Um único replay por módulo, compartilhado por acervo_red e acervo_sem_cache. Aplicado uma
+    # vez por fixture, o segundo servidor.__wrapped__ capturaria como "original" o __init__ já
+    # substituído pelo primeiro (lambda de um só argumento) e o conector falharia com TypeError
+    # sempre que as duas fixtures coexistissem no módulo.
     with pytest.MonkeyPatch.context() as mp:
         servidor.__wrapped__(mp, None)
+        yield
+
+
+@pytest.fixture(scope="module")
+def acervo_red(tmp_path_factory, servidor_modulo):
+    # Replay dos corpos/recibos reais existentes; não gera nem altera fixtures.
+    with pytest.MonkeyPatch.context() as mp:
         svc = Verifica(home=tmp_path_factory.mktemp("caput-red") / "home")
         mp.setattr(svc, "_offline", lambda: False)
         for key, _ in NORMAS.values():
@@ -218,9 +228,8 @@ AMOSTRA = _amostra_testemunha()
 
 
 @pytest.fixture(scope="module")
-def acervo_sem_cache(tmp_path_factory):
+def acervo_sem_cache(tmp_path_factory, servidor_modulo):
     with pytest.MonkeyPatch.context() as mp:
-        servidor.__wrapped__(mp, None)
         svc = Verifica(home=tmp_path_factory.mktemp("caput-red-sc") / "home")
         mp.setattr(svc, "_offline", lambda: False)
         for key, _ in NORMAS.values():
