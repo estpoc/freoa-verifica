@@ -12,7 +12,11 @@ Regras da conversão:
 - alínea: letra <-> número (`ali-b` <-> `ali2`);
 - parágrafo único: `parunico` <-> `par1u`; artigo único: `art1u` nos dois formatos;
 - inciso, alínea ou item direto do artigo ganha `cpt` na saída (`art5.inc3` -> `art5_cpt_inc3`);
-- escopos (`adct`, `anexo-x`, `suplemento-x`) viram prefixos separados por `_`.
+- escopos (`adct`, `anexo-x`, `suplemento-x`) viram prefixos separados por `_`: convenção
+  interna estendida (decisão XXXX), sem correspondência LexML verificada; por isso nunca vão
+  para URN (`urn_lexml` recusa, `parse_urn_lexml` devolve `None`);
+- números sem zero à esquerda e só em ASCII; `u` só em `art1u`;
+- número da obra na URN: dígitos (medida provisória aceita sufixo de reedição `2200-2`).
 
 Entrada ambígua: `art5_inc3` (sem `cpt`) em artigo que tenha parágrafos só se lê
 como inciso do caput; resolve para o caput com `presumida=True`. Se o chamador
@@ -59,11 +63,10 @@ def _num_para_letra(num: str) -> str:
     return _LETRAS[n - 1]
 
 
-def _positivo(texto: str, rotulo: str) -> int:
-    n = int(texto)
-    if n <= 0:
-        raise ValueError(f"{rotulo} deve ser positivo: {texto!r}")
-    return n
+def _checar_unico(numero: str, marcador: str | None, origem: str) -> None:
+    """Artigo único é `art1u`; o marcador não vale para outro número."""
+    if marcador and numero != "1":
+        raise ValueError(f"artigo único só existe como art1u: {origem!r}")
 
 
 @dataclass
@@ -104,26 +107,23 @@ def _parse_caminho(caminho: str) -> _Dispositivo:
             raise ValueError(f"escopo inválido: {esc!r}")
     partes = resto.split(".")
     _sem_vazios(partes, caminho)
-    m = re.fullmatch(r"art(\d+)(?:-([A-Z])|(u))?", partes[0])
+    m = re.fullmatch(r"art([1-9][0-9]*)(?:-([A-Z])|(u))?", partes[0])
     if not m:
         raise ValueError(f"caminho sem artigo: {caminho!r}")
-    _positivo(m.group(1), "artigo")
+    _checar_unico(m.group(1), m.group(3), caminho)
     nivel: list[tuple[str, str]] = []
     for parte in partes[1:]:
         if parte == "caput":
             nivel.append(("cpt", ""))
         elif parte == "parunico":
             nivel.append(("parunico", ""))
-        elif (mm := re.fullmatch(r"par(\d+)(?:-([A-Z]))?", parte)):
-            _positivo(mm.group(1), "parágrafo")
+        elif (mm := re.fullmatch(r"par([1-9][0-9]*)(?:-([A-Z]))?", parte)):
             nivel.append(("par", mm.group(1) + (f"-{mm.group(2)}" if mm.group(2) else "")))
-        elif (mm := re.fullmatch(r"inc(\d+)(?:-([A-Z]))?", parte)):
-            _positivo(mm.group(1), "inciso")
+        elif (mm := re.fullmatch(r"inc([1-9][0-9]*)(?:-([A-Z]))?", parte)):
             nivel.append(("inc", mm.group(1) + (f"-{mm.group(2)}" if mm.group(2) else "")))
         elif (mm := re.fullmatch(r"ali-([a-z])", parte)):
             nivel.append(("ali", mm.group(1)))
-        elif (mm := re.fullmatch(r"item(\d+)", parte)):
-            _positivo(mm.group(1), "item")
+        elif (mm := re.fullmatch(r"item([1-9][0-9]*)", parte)):
             nivel.append(("item", mm.group(1)))
         else:
             raise ValueError(f"segmento não reconhecido: {parte!r} em {caminho!r}")
@@ -202,10 +202,10 @@ def _parse_lexml(id_lexml: str) -> _Dispositivo:
         i += 1
     if i >= len(partes):
         raise ValueError(f"ID LexML sem artigo: {id_lexml!r}")
-    m = re.fullmatch(r"art(\d+)(?:-(\d+)|(u))?", partes[i])
+    m = re.fullmatch(r"art([1-9][0-9]*)(?:-([1-9][0-9]*)|(u))?", partes[i])
     if not m:
         raise ValueError(f"ID LexML sem artigo: {id_lexml!r}")
-    _positivo(m.group(1), "artigo")
+    _checar_unico(m.group(1), m.group(3), id_lexml)
     sufixo = _num_para_letra(m.group(2)) if m.group(2) else None
     nivel: list[tuple[str, str]] = []
     for parte in partes[i + 1 :]:
@@ -213,16 +213,13 @@ def _parse_lexml(id_lexml: str) -> _Dispositivo:
             nivel.append(("cpt", ""))
         elif parte == "par1u":
             nivel.append(("parunico", ""))
-        elif (mm := re.fullmatch(r"par(\d+)(?:-(\d+))?", parte)):
-            _positivo(mm.group(1), "parágrafo")
+        elif (mm := re.fullmatch(r"par([1-9][0-9]*)(?:-([1-9][0-9]*))?", parte)):
             nivel.append(("par", mm.group(1) + (f"-{_num_para_letra(mm.group(2))}" if mm.group(2) else "")))
-        elif (mm := re.fullmatch(r"inc(\d+)(?:-(\d+))?", parte)):
-            _positivo(mm.group(1), "inciso")
+        elif (mm := re.fullmatch(r"inc([1-9][0-9]*)(?:-([1-9][0-9]*))?", parte)):
             nivel.append(("inc", mm.group(1) + (f"-{_num_para_letra(mm.group(2))}" if mm.group(2) else "")))
-        elif (mm := re.fullmatch(r"ali(\d+)", parte)):
+        elif (mm := re.fullmatch(r"ali([1-9][0-9]*)", parte)):
             nivel.append(("ali", _num_para_letra(mm.group(1)).lower()))
-        elif (mm := re.fullmatch(r"ite(\d+)", parte)):
-            _positivo(mm.group(1), "item")
+        elif (mm := re.fullmatch(r"ite([1-9][0-9]*)", parte)):
             nivel.append(("item", mm.group(1)))
         else:
             raise ValueError(f"segmento LexML não reconhecido: {parte!r} em {id_lexml!r}")
@@ -270,7 +267,7 @@ def resolver_entrada(entrada: str, tem_paragrafos: Callable[[str], bool]) -> Res
     if "." in texto or "/" in texto:
         d = _parse_caminho(texto)
         caput_explicito = any(t == "cpt" for t, _ in d.nivel)
-    elif "_" in texto or re.fullmatch(r"art\d+(?:-\d+)?u?", texto) or _ESCOPO_RE.match(texto):
+    elif "_" in texto or re.fullmatch(r"art[0-9]+(?:-[0-9]+)?u?", texto) or _ESCOPO_RE.match(texto):
         d = _parse_lexml(texto)
         caput_explicito = any(t == "cpt" for t, _ in d.nivel)
     else:
@@ -300,9 +297,20 @@ _KIND_URN = {
     "decreto_legislativo": "decreto.legislativo",
 }
 _URN_KIND = {v: k for k, v in _KIND_URN.items()}
-_URN_RE = re.compile(
-    r"urn:lex:br:federal:([a-z.]+):(\d{4}-\d{2}-\d{2});([0-9A-Za-z.\-]+)(?:!(.*))?"
-)
+_URN_RE = re.compile(r"urn:lex:br:federal:([a-z.]+):([0-9]{4}-[0-9]{2}-[0-9]{2});([^;!]+)(?:!(.*))?")
+_NUM = r"[1-9][0-9]*"
+# Gramática do número da obra por espécie: só dígitos sem zero à esquerda; a medida provisória
+# admite o sufixo de reedição (`2200-2`).
+_NUMERO_OBRA = {
+    kind: re.compile(rf"{_NUM}(?:-{_NUM})?" if kind == "medida_provisoria" else _NUM)
+    for kind in _KIND_URN
+}
+
+
+def _numero_valido(kind: str, numero: str) -> bool:
+    gramatica = _NUMERO_OBRA.get(kind)
+    return gramatica is not None and gramatica.fullmatch(numero) is not None
+
 
 
 def _data_valida(data: str | None) -> date | None:
@@ -323,12 +331,14 @@ def urn_lexml(obra: WorkKey, caminho: str | None = None, data: str | None = None
     `ValueError`.
     """
     fragmento = caminho_para_lexml(caminho) if caminho is not None else None
+    if caminho is not None and _parse_caminho(caminho).escopos:
+        raise ValueError(f"escopo sem correspondência LexML verificada (0088 §2.3.1): {caminho!r}")
     dt = _data_valida(data)
     if dt is None or dt.year != obra.year:
         return None
     if obra.authority != "federal" or obra.kind not in _KIND_URN:
         return None
-    if not re.fullmatch(r"[0-9A-Za-z.\-]+", obra.number):
+    if not _numero_valido(obra.kind, obra.number):
         return None
     urn = f"urn:lex:br:federal:{_KIND_URN[obra.kind]}:{dt.isoformat()};{obra.number}"
     return f"{urn}!{fragmento}" if fragmento is not None else urn
@@ -341,12 +351,14 @@ def _parse_urn(urn: str) -> tuple[WorkKey, str | None, date, str] | None:
         return None
     kind = _URN_KIND.get(m.group(1))
     dt = _data_valida(m.group(2))
-    if kind is None or dt is None:
+    if kind is None or dt is None or not _numero_valido(kind, m.group(3)):
         return None
     caminho = None
     fragmento = m.group(4)
     if fragmento is not None:
         try:
+            if _parse_lexml(fragmento).escopos:
+                return None
             caminho = lexml_para_caminho(fragmento)
         except ValueError:
             return None
