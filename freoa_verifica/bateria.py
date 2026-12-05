@@ -87,7 +87,10 @@ def _recursos_ckan(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return out
 
 
-_MANUTENCAO_SYNC = frozenset({"normas_leg_meta", "renovacao_pendente", "manutencao_cursor", "renovacao_cursor"})
+_MANUTENCAO_SYNC = frozenset({
+    "normas_leg_meta", "renovacao_pendente", "manutencao_cursor", "renovacao_cursor",
+    "sinais:senado", "sinais:normas_leg", "sinais:cvm_normas", "rodizio",
+})
 
 
 def _sync_state_linhas(conn: sqlite3.Connection) -> int:
