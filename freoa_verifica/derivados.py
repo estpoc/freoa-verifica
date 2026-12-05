@@ -29,7 +29,8 @@ _log = logging.getLogger(__name__)
 #     travessão, artigo de outro ato em link, redação viva vazia depois de riscada, nota editorial truncada; 0094).
 # 8 = 1.4.0a10 (parser Planalto 1.2.6: leitura idêntica em qualquer libxml2; referências de 128 a 159 e
 #     fechamentos de body/html soltos normalizados antes da lxml; 0096).
-DERIVED_VERSION = 8
+# 9 = 1.4.0 final, Task 3.8: marcas restritivas N5, parser 1.2.8 (XXXX).
+DERIVED_VERSION = 9
 
 # Captura reprocessável com modelo e sem decisão de interpretação no recibo (0064) nem no derivado (0065), com ou
 # sem Content-Type (F-26, 0066). Decisão = origem e codec, salvo binário: o mesmo de `repo.decisao_registrada`.
