@@ -59,6 +59,7 @@ def parse_planalto(
     ) = parse_html_devices(
         text,
         base_url=base_url,
+        restricoes_planalto=True,
         max_input_bytes=max_input_bytes,
         max_nesting=max_nesting,
     )
