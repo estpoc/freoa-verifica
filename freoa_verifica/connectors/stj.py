@@ -12,7 +12,6 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
 from freoa_verifica.connectors.base import (
     Candidate,
