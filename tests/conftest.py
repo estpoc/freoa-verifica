@@ -264,7 +264,9 @@ def planalto_offline(monkeypatch, proibir_rede):
                 if url not in captures:
                     raise Unavailable("http_404")
                 return captures[url]
-            con = CamaraLeginConnector(transporte_offline=offline_get)
+            from tests._camara_util import RelogioFalso
+            # Relógio falso por conector: o portão da Câmara dorme no relógio simulado, não em tempo real.
+            con = CamaraLeginConnector(transporte_offline=offline_get, relogio=RelogioFalso())
             self._connectors[connector_id] = con
         if connector_id == "planalto" and not isinstance(self._connectors.get("planalto"), _PlanaltoOffline):
             self._connectors["planalto"] = _PlanaltoOffline()
