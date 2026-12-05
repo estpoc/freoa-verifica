@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       so_registro: ${{ steps.escopo.outputs.so_registro }}
+      matriz: ${{ steps.escopo.outputs.matriz }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -32,9 +33,8 @@ jobs:
     if: ${{ !cancelled() && !(needs.escopo.result == 'success' && needs.escopo.outputs.so_registro == 'true') }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+      # Escopo sem saida (falha/cancelamento isolado) exige a matriz completa.
+      matrix: ${{ fromJSON(needs.escopo.outputs.matriz || '{"os":["ubuntu-latest","windows-latest"],"python-version":["3.11","3.12","3.13","3.14"]}') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -48,6 +48,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/build.lock
           python -m build --no-isolation
       - name: Install locked deps and wheel
+        id: instalar
         shell: bash
         run: |
           python -m pip install --require-hashes -r requirements/ci.lock
@@ -64,7 +65,21 @@ jobs:
           mkdir -p "$TMPDIR/scripts"
           cp "$REPO/scripts/instalar-freoa-verifica.ps1" "$TMPDIR/scripts/"
           cd "$TMPDIR"
-          python -m pytest tests -q -m "not live and not repositorio and not navegador_assistido and not navegador_automatizado" -p no:cacheprovider
+          python -m pytest tests -q -n auto --dist loadfile -m "not serial and not live and not repositorio and not navegador_assistido and not navegador_automatizado" -p no:cacheprovider
+      - name: Test installed package (serial)
+        if: ${{ !cancelled() && steps.instalar.outcome == 'success' }}
+        shell: bash
+        env:
+          PYTHONSAFEPATH: "1"
+          FV_TEST_INSTALLED: "1"
+        run: |
+          REPO="$PWD"
+          TMPDIR="$(mktemp -d)"
+          cp -r "$REPO/tests" "$TMPDIR/tests"
+          mkdir -p "$TMPDIR/scripts"
+          cp "$REPO/scripts/instalar-freoa-verifica.ps1" "$TMPDIR/scripts/"
+          cd "$TMPDIR"
+          python -m pytest tests -q -m "serial and not live and not repositorio and not navegador_assistido and not navegador_automatizado" -p no:cacheprovider
 
   # Testes que leem o checkout (workflows, AST, manifesto de fixtures): não rodam na wheel instalada.
   repositorio:

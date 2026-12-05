@@ -1369,8 +1369,16 @@ def test_r2_b1_jobs_exigidos_sao_lint_repositorio_e_oito_test():
 
 def test_r2_b1_jobs_conferem_com_o_workflow_ci():
     ci = (RAIZ / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "os: [ubuntu-latest, windows-latest]" in ci
-    assert 'python-version: ["3.11", "3.12", "3.13", "3.14"]' in ci
+    # Task 1.5: a matriz vem do job `escopo` (scripts/ci_escopo.py); a completa (push, release, fallback) segue
+    # sendo 2 SO x 4 Python, que é o que o manifesto de aceite exige.
+    assert '"os":["ubuntu-latest","windows-latest"],"python-version":["3.11","3.12","3.13","3.14"]' in ci
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ci_escopo", RAIZ / "scripts" / "ci_escopo.py")
+    escopo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(escopo)
+    for evento in ("push", "workflow_call", "release"):
+        pares = {(i["os"], i["python-version"]) for i in escopo.matriz_para(evento)["include"]}
+        assert pares == {(s, v) for s in ("ubuntu-latest", "windows-latest") for v in ("3.11", "3.12", "3.13", "3.14")}
     for job in ("  test:", "  repositorio:", "  lint:"):
         assert job in ci
 

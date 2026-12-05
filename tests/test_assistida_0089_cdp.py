@@ -16,6 +16,9 @@ from pathlib import Path
 
 import pytest
 
+# serial: Fronteiras de CDP, porta de depuracao e perfis de navegador.
+pytestmark = pytest.mark.serial
+
 from freoa_verifica import transport as t
 
 from freoa_verifica.assistida import ambiente as a

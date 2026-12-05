@@ -37,7 +37,8 @@ from tests.harness_assistida_0089_cenarios import (
     varrer_artefatos,
 )
 
-pytestmark = pytest.mark.navegador_assistido
+# serial: Navegador real e harness HTTPS na porta fixa 443.
+pytestmark = [pytest.mark.navegador_assistido, pytest.mark.serial]
 
 
 @pytest.mark.parametrize("caso", ["br", "zstd", *FRAMING])

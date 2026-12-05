@@ -164,6 +164,8 @@ def pytest_configure(config):
         config._tmp_path_factory = _InheritedTempPathFactory.from_config(config, _ispytest=True)
     # O teste do pacote instalado roda sem pytest.ini; registra o marcador aqui.
     config.addinivalue_line("markers", "live: testes que acessam fontes oficiais reais")
+    # Registrado aqui (e não só no pytest.ini) porque o CI roda a cópia instalada dos testes sem o pytest.ini.
+    config.addinivalue_line("markers", "serial: processos, prazos ou recursos compartilhados; executar sem xdist")
 
 
 @pytest.fixture
