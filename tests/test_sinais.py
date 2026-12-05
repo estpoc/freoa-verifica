@@ -65,6 +65,53 @@ class Fonte:
         return resposta(self.payload)
 
 
+@pytest.mark.parametrize("fonte", ["senado", "normas_leg", "cvm_normas"])
+def test_coleta_compartilha_guarda_e_libera_ao_terminar(conn, monkeypatch, fonte):
+    from freoa_verifica import sinais
+    from freoa_verifica.connectors.guarda import ativa
+
+    if fonte == "cvm_normas":
+        conn.execute("UPDATE work SET authority='cvm', kind='resolucao'")
+        conn.commit()
+    d = Fonte(fonte)
+    guardas = []
+    resolver = d.resolve
+
+    def resolve(key):
+        guardas.append(ativa())
+        return resolver(key)
+
+    monkeypatch.setattr(d, "resolve", resolve)
+    monkeypatch.setattr(sinais, "_conector", lambda *args: d)
+    sinais.coletar_sinais(conn, [fonte])
+    assert len(guardas) == 100
+    assert guardas[0] is not None
+    assert all(g is guardas[0] for g in guardas)
+    assert ativa() is None
+
+
+@pytest.mark.parametrize("fonte", ["senado", "normas_leg"])
+def test_sinal_respeita_charset_da_resposta(conn, monkeypatch, fonte):
+    from freoa_verifica import sinais
+
+    d = Fonte(fonte)
+    payload = ({"documentos": {"documento": {"vides": [{"id": "alteração"}]}}}
+               if fonte == "senado" else {"legislationAmends": [{"@id": "alteração"}]})
+    resp = SimpleNamespace(body=json.dumps(payload, ensure_ascii=False).encode("cp1252"),
+                           content_type="text/plain; charset=windows-1252")
+
+    def resolve(key):
+        d.paginas = {"meta": resp}
+        return SimpleNamespace(url="meta")
+
+    monkeypatch.setattr(d, "resolve", resolve)
+    monkeypatch.setattr(d, "fetch", lambda candidate: resp)
+    monkeypatch.setattr(sinais, "_conector", lambda *args: d)
+    coletados = sinais.coletar_sinais(conn, [fonte])
+    assert len(coletados) == 100
+    assert all("alteração" in s.valor for s in coletados)
+
+
 @pytest.mark.parametrize("fonte,tipo", [("senado", "vides"), ("normas_leg", "relacao_npl"),
                                       ("cvm_normas", "hash_ficha")])
 def test_sinal_nunca_confirma(conn, monkeypatch, fonte, tipo):

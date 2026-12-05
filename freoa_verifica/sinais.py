@@ -8,8 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from freoa_verifica.connectors.base import Unavailable
+from freoa_verifica.connectors.base import Unavailable, sob_guarda
 from freoa_verifica.revalidacao import FONTE_PENDENTE
+from freoa_verifica.texto_resposta import texto_do_response
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,7 @@ _RELACOES = ("legislationAmends", "legislationRepeals", "legislationApplies", "l
              "isBasedOn", "hasPart")
 
 
+@sob_guarda
 def _ler(conector, fonte, obra):
     from freoa_verifica.connectors.senado import _docs_from_payload
 
@@ -73,14 +75,14 @@ def _ler(conector, fonte, obra):
             raise Unavailable("sinais_ficha_vazia")
         return "hash_ficha", hashlib.sha256(resp.body).hexdigest()
     if fonte == "senado":
-        docs = _docs_from_payload(json.loads(conector.fetch(candidato).body))
+        docs = _docs_from_payload(json.loads(texto_do_response(conector.fetch(candidato))))
         if len(docs) != 1 or not isinstance(docs[0].get("vides"), (list, dict)):
             raise Unavailable("sinais_vides_ausentes_ou_ambiguos")
         valor = docs[0]["vides"]
         tipo = "vides"
     else:
         # resolve conserva a resposta de metadados; não buscar o texto da norma.
-        meta = json.loads(conector.paginas[candidato.url].body)
+        meta = json.loads(texto_do_response(conector.paginas[candidato.url]))
         if not isinstance(meta, dict):
             raise Unavailable("sinais_relacao_ilegivel")
         reversas = meta.get("@reverse", {})
@@ -97,6 +99,7 @@ def _ler(conector, fonte, obra):
     return tipo, json.dumps(valor, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+@sob_guarda
 def coletar_sinais(conn, fontes: list[str]) -> list[Sinal]:
     """Lê conectores existentes e marca primeira observação, mudança ou falha.
 
