@@ -1,0 +1,131 @@
+"""Task 6.1: catálogo CVM conferido (contador × enumerado, laço de paginação).
+
+Fixtures SINTÉTICAS (geradas por `_pagina`, propósito: contador e paginação do índice por GET/POST paginado).
+O índice real capturado (`cvm_index_resolucoes`) é a página estática sem `<article>` nem contador; uma captura
+real da página paginada deve ser feita pelo instrumento (`scripts/capturar_fixture.py`) e relatada.
+"""
+
+from __future__ import annotations
+
+
+from freoa_verifica.connectors import cvm_normas
+from freoa_verifica.connectors.base import CandidateList
+
+
+def _pagina(numeros, total) -> bytes:
+    """Página do índice: contador `total` e um `<article>` por número de resolução."""
+    arts = "".join(
+        f'<article><h3><a href="/legislacao/resolucoes/resol{n:03d}.html">Resolução CVM {n}</a></h3>'
+        f'<div class="contentDesc">Ementa {n}</div><b>01/01/2022</b></article>' for n in numeros)
+    html = f'<html><body><div class="orderResults"><span>{total} resultados encontrados</span></div>{arts}</body></html>'
+    return html.encode("utf-8")
+
+
+def _ler(body, **kw):
+    return cvm_normas._parse_list_html(body, source_id="cvm_normas", tipo="resolucoes", limite=kw.pop("limite", 20),
+                                       q="", **kw)
+
+
+def test_contador_maior_que_enumerado_e_parcial_contador_divergente():
+    out = _ler(_pagina([10, 11], 3), itens_pagina=20, pagina=1)
+    assert out.parcial_motivo == "contador_divergente"
+
+
+def test_contador_menor_que_enumerado_tambem_diverge():
+    out = _ler(_pagina([10, 11, 12], 2), itens_pagina=20, pagina=1)
+    assert out.parcial_motivo == "contador_divergente"
+
+
+def test_contador_coerente_nao_marca_parcial():
+    out = _ler(_pagina([10, 11], 2), itens_pagina=20, pagina=1)
+    assert out.parcial_motivo is None
+
+
+def test_pagina_cheia_de_um_total_maior_nao_diverge():
+    out = _ler(_pagina([10, 11], 5), itens_pagina=2, pagina=1)
+    assert out.parcial_motivo is None
+    assert out.truncado  # mais páginas existem; isso é truncamento, não divergência
+
+
+def test_ultima_pagina_espera_o_resto():
+    assert _ler(_pagina([14], 5), itens_pagina=2, pagina=3).parcial_motivo is None
+    assert _ler(_pagina([14, 15], 5), itens_pagina=2, pagina=3).parcial_motivo == "contador_divergente"
+
+
+def test_anexos_contam_como_enumerados_embora_um_so_item_por_ato():
+    arts = [("Resolução CVM 232 - Anexo A", "anexos/200/resol232A.html"), ("Resolução CVM 232", "resol232.html")]
+    html = ('<html><body><div class="orderResults"><span>2 resultados encontrados</span></div>' + "".join(
+        f'<article><h3><a href="/legislacao/resolucoes/{h}">{t}</a></h3></article>' for t, h in arts)
+        + "</body></html>").encode()
+    out = _ler(html, itens_pagina=20, pagina=1)
+    assert len(out) == 1 and out.parcial_motivo is None
+
+
+def test_sem_paginacao_informada_nao_confere_o_contador():
+    # compatibilidade: chamadores antigos (total 175, 2 lidos) seguem só truncados
+    assert _ler(_pagina([10, 11], 175)).parcial_motivo is None
+
+
+class _Conector(cvm_normas.CvmNormasConnector):
+    def __init__(self, paginas):
+        super().__init__()
+        self.paginas = paginas
+        self.pedidas = []
+
+    def _search_index(self, q, *, tipo, limite, pagina=1):
+        self.pedidas.append(pagina)
+        corpo = self.paginas[min(pagina, len(self.paginas)) - 1]
+        return _ler(corpo, itens_pagina=limite, pagina=pagina, limite=limite)
+
+
+def test_pagina_repetida_e_laco_de_paginacao():
+    p1, p2 = _pagina([10, 11], 6), _pagina([12, 13], 6)
+    c = _Conector([p1, p2, p2])  # a página 3 repete a 2
+    out = c.listar_catalogo("resolucoes", itens_pagina=2)
+    assert out.parcial_motivo == "laco_paginacao"
+    assert [x.key for x in out] == [f"cvm:resolucoes:{n}" for n in (10, 11, 12, 13)]
+    assert c.pedidas == [1, 2, 3]
+
+
+def test_catalogo_completo_percorre_todas_as_paginas_sem_marca():
+    c = _Conector([_pagina([10, 11], 5), _pagina([12, 13], 5), _pagina([14], 5)])
+    out = c.listar_catalogo("resolucoes", itens_pagina=2)
+    assert out.parcial_motivo is None
+    assert len(out) == 5 and out.total == 5 and not out.truncado
+
+
+def test_divergencia_de_uma_pagina_propaga_ao_catalogo():
+    c = _Conector([_pagina([10, 11], 4), _pagina([12], 4)])  # página 2 deveria ter 2
+    assert c.listar_catalogo("resolucoes", itens_pagina=2).parcial_motivo == "contador_divergente"
+
+
+def test_limite_de_paginas_e_parcial_nunca_completo():
+    c = _Conector([_pagina([10, 11], 100), _pagina([12, 13], 100), _pagina([14, 15], 100)])
+    out = c.listar_catalogo("resolucoes", itens_pagina=2, max_paginas=2)
+    assert out.truncado and len(out) == 4
+
+
+def test_servico_declara_parcial_com_motivo(tmp_path, monkeypatch):
+    from freoa_verifica.service import Verifica
+
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    svc = Verifica(home=tmp_path)
+    try:
+        monkeypatch.delenv("FV_OFFLINE")
+        cands = _ler(_pagina([10, 11], 3), itens_pagina=20, pagina=1)
+        assert isinstance(cands, CandidateList)
+
+        class C:
+            id = "cvm_normas"
+
+            def search(self, q, **f):
+                return cands
+
+        monkeypatch.setattr(svc, "_get", lambda _id: C())
+        monkeypatch.setattr(svc, "_index_candidate_legis",
+                            lambda c, cand: {"capture_id": "x", "trecho": ""})
+        out = svc._buscar_normas("cvm_normas", "x", None)
+        assert out["status"] == "parcial"
+        assert out["motivo_parcial"] == "contador_divergente"
+    finally:
+        svc.close()
