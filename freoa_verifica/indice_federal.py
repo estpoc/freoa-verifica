@@ -72,16 +72,38 @@ def _validar(item: ItemIndice) -> None:
         raise IndexacaoParcial("identidade_incoerente_na_listagem") from exc
 
 
-def _nucleo() -> set[str]:
-    """Gancho versionado: lista JSON de URNs completas; ausência não inventa atos."""
+def _nucleo() -> set[str | tuple[str, str, int]]:
+    """Lê a Task 3.1 sem fabricar URN/data para identidades ainda pendentes.
+
+    URNs completas do gancho anterior continuam aceitas. Objetos são associados
+    por espécie, número e ano somente depois de a listagem passar por _validar.
+    A associação só dá prioridade; não confere identidade nem vigência.
+    """
     if not NUCLEO_TITULAR.is_file():
         return set()
     valor = json.loads(NUCLEO_TITULAR.read_text(encoding="utf-8"))
-    if not isinstance(valor, list) or any(
-        not isinstance(urn, str) or not urn.startswith("urn:lex:br:federal:") for urn in valor
-    ):
-        raise ValueError("nucleo_titular deve ser lista de URNs federais")
-    return set(valor)
+    if not isinstance(valor, list):
+        raise ValueError("nucleo_titular deve ser uma lista")
+    identidades: set[str | tuple[str, str, int]] = set()
+    for entrada in valor:
+        if isinstance(entrada, str) and entrada.startswith("urn:lex:br:federal:"):
+            identidades.add(entrada)
+            continue
+        if not isinstance(entrada, dict):
+            raise ValueError("entrada invalida no nucleo_titular")
+        especie, numero, ano = (entrada.get(c) for c in ("especie", "numero", "ano"))
+        conferir, rotulo = entrada.get("conferir"), entrada.get("rotulo")
+        if (not isinstance(especie, str) or especie not in _TIPOS_URN
+                or type(ano) is not int or not 1 <= ano <= 9999
+                or type(conferir) is not bool or not isinstance(rotulo, str) or not rotulo.strip()):
+            raise ValueError("identidade invalida no nucleo_titular")
+        if especie == "constituicao" and (numero is None or numero == "ADCT") and conferir:
+            continue  # Contrato real: CF/ADCT aguardam resolução, não recebem URN fictícia.
+        if type(numero) is not int or numero <= 0:
+            raise ValueError("numero invalido no nucleo_titular")
+        if not conferir:
+            identidades.add((especie, str(numero), ano))
+    return identidades
 
 
 def indexar(conn: sqlite3.Connection, fonte: SenadoLista) -> ResumoIndexacao:
@@ -115,7 +137,8 @@ def indexar(conn: sqlite3.Connection, fonte: SenadoLista) -> ResumoIndexacao:
     conn.execute("SAVEPOINT indexar_federal")
     try:
         for item in itens.values():
-            prioridade = 0 if item.urn in nucleo else _PRIORIDADES.get(item.especie, 5)
+            pertence = item.urn in nucleo or (item.especie, item.numero, item.ano) in nucleo
+            prioridade = 0 if pertence else _PRIORIDADES.get(item.especie, 5)
             existe = conn.execute("SELECT 1 FROM indice_federal WHERE urn=?", (item.urn,)).fetchone()
             novos += existe is None
             conn.execute(

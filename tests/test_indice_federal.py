@@ -160,6 +160,73 @@ def test_situacao_ausente_nao_vira_vigente_e_decreto_so_sob_demanda(conn):
     assert conn.execute("SELECT count(*) FROM indice_federal").fetchone()[0] == 5
 
 
+def test_nucleo_objetos_da_task_31_prioriza_sem_inventar_identidades(conn, monkeypatch, tmp_path):
+    # Registros do contrato real da Task 3.1 (origin/main em 2c66db9).
+    registros = [
+        {"especie": "constituicao", "numero": None, "ano": 1988,
+         "rotulo": "Constituição Federal de 1988", "conferir": True},
+        {"especie": "constituicao", "numero": "ADCT", "ano": 1988,
+         "rotulo": "ADCT (Ato das Disposições Constitucionais Transitórias)", "conferir": True},
+        {"especie": "lei", "numero": 6404, "ano": 1976,
+         "rotulo": "Lei das S.A.", "conferir": False},
+        {"especie": "lei_complementar", "numero": 105, "ano": 2001,
+         "rotulo": "Sigilo das operações de instituições financeiras", "conferir": False},
+        {"especie": "decreto_lei", "numero": 5452, "ano": 1943,
+         "rotulo": "Consolidação das Leis do Trabalho (CLT)", "conferir": False},
+        {"especie": "decreto", "numero": 11129, "ano": 2022,
+         "rotulo": "Regulamenta a Lei anticorrupção (Lei 12.846/2013)", "conferir": False},
+    ]
+    caminho = tmp_path / "nucleo.json"
+    caminho.write_text(json.dumps(registros), encoding="utf-8")
+    monkeypatch.setattr(indice, "NUCLEO_TITULAR", caminho)
+    itens = [item(6404, data="1976-12-15", situacao="nao_informada"),
+             item(105, "lei_complementar", "2001-01-10"),
+             item(5452, "decreto_lei", "1943-05-01"),
+             item(11129, "decreto", "2022-07-11", "nao_informada"),
+             item(6404, data="2020-01-01"),  # Mesmo número, outro ano.
+             item(105, "lei", "2001-01-10"),  # Mesmo número/ano, outra espécie.
+             item(9, "lei_complementar"), item(8, "decreto_lei"),
+             item(7, "medida_provisoria")]
+    assert indice.indexar(conn, fonte(*itens)) == indice.ResumoIndexacao(9, 9, 9)
+    fila = indice.proximos(conn, 100)
+    assert [i.numero for i in fila] == ["11129", "105", "6404", "5452", "9", "6404", "105", "8", "7"]
+    assert [i.prioridade for i in fila] == [0, 0, 0, 0, 1, 2, 2, 3, 4]
+    assert conn.execute("SELECT count(*) FROM indice_federal").fetchone()[0] == 9
+    assert conn.execute("SELECT count(*) FROM work").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM capture").fetchone()[0] == 0
+
+
+def test_nucleo_identidade_pendente_nao_promove_prioridade(conn, monkeypatch, tmp_path):
+    caminho = tmp_path / "nucleo.json"
+    caminho.write_text(json.dumps([
+        {"especie": "decreto", "numero": 99, "ano": 2020,
+         "rotulo": "Identidade ainda pendente", "conferir": True},
+    ]), encoding="utf-8")
+    monkeypatch.setattr(indice, "NUCLEO_TITULAR", caminho)
+    indice.indexar(conn, fonte(item(99, "decreto")))
+    assert indice.proximos(conn, 10) == []
+    assert conn.execute("SELECT prioridade FROM indice_federal").fetchone()[0] == 5
+
+
+@pytest.mark.parametrize("alteracao", [
+    {"especie": []}, {"especie": "desconhecida"}, {"numero": True},
+    {"numero": "6404"}, {"numero": None}, {"numero": 0},
+    {"ano": True}, {"ano": "1976"}, {"ano": 0},
+    {"conferir": "false"}, {"conferir": None}, {"rotulo": ""},
+])
+def test_nucleo_objeto_invalido_preserva_indice(conn, monkeypatch, tmp_path, alteracao):
+    indice.indexar(conn, fonte(item()))
+    entrada = {"especie": "lei", "numero": 6404, "ano": 1976,
+               "rotulo": "Lei das S.A.", "conferir": False} | alteracao
+    caminho = tmp_path / "nucleo.json"
+    caminho.write_text(json.dumps([entrada]), encoding="utf-8")
+    monkeypatch.setattr(indice, "NUCLEO_TITULAR", caminho)
+    with pytest.raises(ValueError):
+        indice.indexar(conn, fonte(item(6404, data="1976-12-15")))
+    assert [i.numero for i in indice.proximos(conn, 10)] == ["1"]
+    assert conn.execute("SELECT count(*) FROM indice_federal").fetchone()[0] == 1
+
+
 def test_reindexacao_preserva_captura_e_atualiza_sinal(conn):
     indice.indexar(conn, fonte(item()))
     conn.execute("UPDATE indice_federal SET capturado_em='2026-01-01', capture_id='captura-teste'")
@@ -211,6 +278,13 @@ def test_senado_listagem_recusa_sem_rede(monkeypatch):
         pytest.fail("listagem barrada não pode emitir requisição")
     monkeypatch.setattr("freoa_verifica.connectors.senado.connector_fetch", proibido)
     with pytest.raises(Unavailable, match="senado"):
+        SenadoConnector().listar()
+
+
+def test_senado_sem_barreira_ainda_exige_contrato_real(monkeypatch):
+    # Caracteriza o bloqueador aberto; retirar a barreira não entrega enumeração.
+    monkeypatch.setattr("freoa_verifica.fontes_barradas.FONTES_BARRADAS", {})
+    with pytest.raises(Unavailable, match="senado_listagem_sem_contrato"):
         SenadoConnector().listar()
 
 
