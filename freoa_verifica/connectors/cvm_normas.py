@@ -17,6 +17,7 @@ from freoa_verifica.connectors.base import (
     HealthReport,
     Unavailable,
     register,
+    sob_guarda,
 )
 from freoa_verifica.connectors.httputil import connector_fetch, form_body
 from freoa_verifica.identidade_http import UA_POR_CONECTOR
@@ -290,7 +291,40 @@ class CvmNormasConnector(Connector):
             session=session,
             expected_content=r'<article\b|class=["\'][^"\']*orderResults',
         )
-        return _parse_list_html(texto_do_response(resp), source_id=self.id, tipo=tipo, limite=limite, q=q)
+        return _parse_list_html(texto_do_response(resp), source_id=self.id, tipo=tipo, limite=limite, q=q,
+                                itens_pagina=itens, pagina=max(1, pagina))
+
+    @sob_guarda
+    def listar_catalogo(self, tipo: str, *, itens_pagina: int = 100, max_paginas: int = 50) -> CandidateList:
+        """Percorre o índice paginado; contador divergente e página repetida declaram `parcial_motivo`.
+
+        Nunca devolve lista sem marca quando a enumeração não bate com o contador da fonte.
+        """
+        itens_pagina = max(1, min(MAX_ITENS_PAGINA, itens_pagina))
+        vistos: list[Candidate] = []
+        chaves: set[str] = set()
+        paginas_vistas: set[frozenset[str]] = set()
+        motivo: str | None = None
+        total: int | None = None
+        for pagina in range(1, max_paginas + 1):
+            lote = self._search_index("", tipo=tipo, limite=itens_pagina, pagina=pagina)
+            total_pagina = getattr(lote, "total", None)
+            if pagina > 1 and total_pagina != total:
+                motivo = motivo or "contador_divergente"
+            total = total_pagina
+            motivo = motivo or getattr(lote, "parcial_motivo", None)
+            assinatura = frozenset(c.key for c in lote)  # conjunto: reordenar não esconde repetição
+            if assinatura in paginas_vistas:
+                motivo = "laco_paginacao"
+                break
+            paginas_vistas.add(assinatura)
+            for c in lote:
+                if c.key not in chaves:
+                    chaves.add(c.key)
+                    vistos.append(c)
+            if not lote or (total is not None and pagina * itens_pagina >= total):
+                break
+        return CandidateList(vistos, total, parcial_motivo=motivo)
 
 
 def _kind_from_url(url: str) -> str:
@@ -338,8 +372,13 @@ def _html_tree(body: bytes | str):
 
 
 def _parse_list_html(
-    body: bytes, *, source_id: str, tipo: str, limite: int, q: str
+    body: bytes, *, source_id: str, tipo: str, limite: int, q: str,
+    itens_pagina: int | None = None, pagina: int = 1,
 ) -> list[Candidate]:
+    """`itens_pagina` informado: o contador "N resultados encontrados" é conferido contra os `<article>` da página.
+
+    Contador ≠ enumerado vira `parcial_motivo="contador_divergente"` (nunca silêncio, nunca lista completa).
+    """
     tree = _html_tree(body)
     text = tree.text_content()
     total_el = tree.xpath('//*[contains(@class,"orderResults")]//span')
@@ -347,13 +386,13 @@ def _parse_list_html(
     if not total_txt:
         m = re.search(r"(\d+)\s+resultados?\s+encontrados", text, re.I)
         total_txt = m.group(0) if m else ""
-    if re.fullmatch(r"\s*Nenhum resultado encontrado\s*", total_txt, re.I):
-        return []
     m_total = re.search(r"(\d+)", total_txt)
     total = int(m_total.group(1)) if m_total else None
-    if total == 0:
-        return []
+    if re.fullmatch(r"\s*Nenhum resultado encontrado\s*", total_txt, re.I):
+        total = 0
     articles = tree.xpath("//article")
+    if total == 0 and not any(a.xpath(".//h3//a") for a in articles):
+        return []  # zero declarado e nada enumerado: coerente. Com artigos, cai na conferência abaixo.
     if not articles and total is None:
         # fallback: página estática de resolucoes.html
         articles = tree.xpath("//a[contains(@href,'/legislacao/')]")
@@ -399,7 +438,15 @@ def _parse_list_html(
         anterior = por_ato.get(cand.key)
         if anterior is None or (_e_anexo(anterior) and not _e_anexo(cand)):
             por_ato[cand.key] = cand
-    out = CandidateList(list(por_ato.values())[:limite], total)
+    motivo = None
+    if total == 0:
+        motivo = "contador_divergente"  # fonte declara zero e a página enumera atos: nunca zero silencioso
+    elif itens_pagina and total is not None:
+        esperado = min(itens_pagina, max(0, total - (max(1, pagina) - 1) * itens_pagina))
+        enumerados = sum(1 for a in articles if a.tag != "a")
+        if enumerados != esperado:
+            motivo = "contador_divergente"
+    out = CandidateList(list(por_ato.values())[:limite], total, parcial_motivo=motivo)
     if not out:
         if total is None and not articles:
             raise Unavailable("resposta_inesperada")

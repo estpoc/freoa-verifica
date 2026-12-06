@@ -163,7 +163,7 @@ Mapa de adaptadores:
 
 ### `buscar_legislacao`
 
-`{status, consulta, itens, resultados, fontes: object, modo_busca, tesauro (experimental), total, total_parcial, truncado, cursor: string|null, data: string|null}`. `fontes[<id>]`: `{status, motivo, parcial}`. Item local: `work_id`, `caminho`, `obra`, `rotulo`, `trecho`, `pertinencia`, `correspondencia`, `capture_id` (null se não capturado), `url_oficial`, `vigencia` (object|null), `candidato_ao_vivo` (bool); itens de fonte externa não indexados trazem `nao_indexado: true` e nunca afirmam vigência.
+`{status, consulta, itens, resultados, fontes: object, modo_busca, tesauro (experimental), total, total_parcial, truncado, cursor: string|null, data: string|null}`. `fontes[<id>]`: `{status, motivo, parcial}` (mais `motivo_parcial`, condicional, aditivo: `contador_divergente` ou `laco_paginacao` quando o índice de normas da CVM não confere com o contador da fonte; força `parcial: true` e `truncado: true`). Item local: `work_id`, `caminho`, `obra`, `rotulo`, `trecho`, `pertinencia`, `correspondencia`, `capture_id` (null se não capturado), `url_oficial`, `vigencia` (object|null), `candidato_ao_vivo` (bool); itens de fonte externa não indexados trazem `nao_indexado: true` e nunca afirmam vigência.
 
 ### `pesquisar_jurisprudencia`
 
@@ -205,7 +205,7 @@ Entrada inválida (`EntradaInvalida`; REST: `problem+json` 422; MCP: erro de fer
 
 ### `buscar_normas_cvm` e `buscar_normas_bcb`
 
-`{status, itens, total, truncado}` mais `motivo`, `reason_code`, `offline` (condicionais nos estados negativos) e, online, `falhas` (array; cada falha leva `categoria` e `evidencia_indisponibilidade` quando provadas), `indexados`, `nao_indexados` e `fonte` (aditivo, 0063: `{status: "ok"|"unavailable", motivo, categoria?, evidencia_indisponibilidade?}`; desafio, recusa ou fonte fora interrompem a fonte, e os candidatos restantes saem não indexados com o `motivo` da interrupção). Item indexado: `titulo`, `chave`, `url`, `trecho`, `capture_id`, `metadados`; item não indexado: `nao_indexado: true`, `capture_id: null`, `motivo` opcional. Congelado apenas o estado offline (`indisponivel`/`offline`); o formato online vem do código (`service.py:2597-2650`) e não tem arquivo congelado.
+`{status, itens, total, truncado}` mais `motivo`, `reason_code`, `offline` (condicionais nos estados negativos) e, online, `falhas` (array; cada falha leva `categoria` e `evidencia_indisponibilidade` quando provadas), `indexados`, `nao_indexados` e `motivo_parcial` (condicional, aditivo: `contador_divergente` ou `laco_paginacao`; com ele `status` é `parcial`, nunca `ok`), `fonte` (aditivo, 0063: `{status: "ok"|"unavailable", motivo, categoria?, evidencia_indisponibilidade?}`; desafio, recusa ou fonte fora interrompem a fonte, e os candidatos restantes saem não indexados com o `motivo` da interrupção). Item indexado: `titulo`, `chave`, `url`, `trecho`, `capture_id`, `metadados`; item não indexado: `nao_indexado: true`, `capture_id: null`, `motivo` opcional. Congelado apenas o estado offline (`indisponivel`/`offline`); o formato online vem do código (`service.py:2597-2650`) e não tem arquivo congelado.
 
 ### `obter_evidencia`
 
