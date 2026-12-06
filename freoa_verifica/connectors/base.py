@@ -115,10 +115,13 @@ class CandidateList(list):
     exato, `False` cota inferior, `None` a fonte não diz. `truncado` = a fonte tem mais do que foi lido.
     """
 
-    def __init__(self, items=(), total: int | None = None, total_exato: bool | None = None):
+    def __init__(self, items=(), total: int | None = None, total_exato: bool | None = None,
+                 parcial_motivo: str | None = None):
         super().__init__(items)
         self.total = None if total is None else max(total, len(self))
         self.total_exato = total_exato if self.total is not None else None
+        # Motivo estável de parcialidade que não é truncamento (ex.: contador_divergente, laco_paginacao).
+        self.parcial_motivo = parcial_motivo
 
     @property
     def truncado(self) -> bool:

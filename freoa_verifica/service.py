@@ -1780,13 +1780,15 @@ class Verifica:
                         it["nao_indexado"] = True
                     items.append(self._rebaixar_busca(it))
                     got += 1
+                motivo_parcial = getattr(cands, "parcial_motivo", None)
                 fontes_status[cid] = {
                     "status": "ok",
                     "motivo": None,
-                    "parcial": got < len(cands),
+                    "parcial": got < len(cands) or bool(motivo_parcial),
                     # contrato com os conectores: lista com .total/.truncado quando a fonte informa mais.
                     "total": getattr(cands, "total", len(cands)),
-                    "truncado": bool(getattr(cands, "truncado", False)) or got < len(cands),
+                    "truncado": bool(getattr(cands, "truncado", False)) or got < len(cands) or bool(motivo_parcial),
+                    **({"motivo_parcial": motivo_parcial} if motivo_parcial else {}),
                 }
             except Unavailable as exc:
                 fontes_status[cid] = {"status": "unavailable", "motivo": exc.reason, "parcial": False,
@@ -4406,13 +4408,15 @@ class Verifica:
             })
         status = ("parcial" if itens else "indisponivel") if falhas else "ok"
         truncado = bool(getattr(cands, "truncado", False))  # A9
-        if (nao_indexados or truncado) and status == "ok":  # decisão 0024
+        motivo_parcial = getattr(cands, "parcial_motivo", None)  # contador_divergente, laco_paginacao (Task 6.1)
+        if (nao_indexados or truncado or motivo_parcial) and status == "ok":  # decisão 0024
             status = "parcial"
         fonte = ({"status": "unavailable", "motivo": interrompida.reason, **interrompida.classificacao()}
                  if interrompida else {"status": "ok", "motivo": None})
         return {"status": status, "itens": itens, "total": getattr(cands, "total", len(cands)),
                 "falhas": falhas, "indexados": len(itens) - nao_indexados, "nao_indexados": nao_indexados,
                 "truncado": truncado, "fonte": fonte,
+                **({"motivo_parcial": motivo_parcial} if motivo_parcial else {}),
                 **({"motivo": interrompida.reason, **interrompida.classificacao()} if interrompida else {})}
 
     # ------------------------------------------------------------------

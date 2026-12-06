@@ -265,7 +265,7 @@ def ressincronizar(svc: Any, *, fontes: tuple[str, ...] = ("cvm_normas", "bcb"),
     if svc._offline():
         return {"status": "indisponivel", "motivo": "offline"}
     out = {"lidas": 0, "ilegiveis": 0, "revogadas": 0, "canceladas": 0, "obras": 0, "falhas_com_leitura_preservada": 0,
-           "nao_consultadas": 0}
+           "nao_consultadas": 0, "mudadas": 0, "sem_mudanca": 0}
     inicio = datetime.now().astimezone()
     rows = svc.conn.execute(
         "SELECT * FROM work WHERE authority IN ('cvm','bcb','cmn') AND authority NOT LIKE 'invalidated:%' "
@@ -282,6 +282,8 @@ def ressincronizar(svc: Any, *, fontes: tuple[str, ...] = ("cvm_normas", "bcb"),
             continue
         caps = repo.captures_for_work(svc.conn, row["id"])
         rw = type("W", (), {"work_id": row["id"]})()
+        anterior_row = svc.conn.execute("SELECT sha256 FROM work_status WHERE work_id=?", (row["id"],)).fetchone()
+        sha_anterior = anterior_row["sha256"] if anterior_row is not None else None
         try:
             if fonte == "cvm_normas":
                 ws = _reler_cvm(svc, row, rw)
@@ -295,6 +297,9 @@ def ressincronizar(svc: Any, *, fontes: tuple[str, ...] = ("cvm_normas", "bcb"),
             out["falhas_com_leitura_preservada"] += 1  # tentativa frustrada; vale a leitura anterior
             continue
         out["lidas"] += 1
+        # Mudança é o hash dos bytes capturados; Last-Modified e demais cabeçalhos nunca decidem (Task 6.2).
+        if sha_anterior and ws.sha256:
+            out["mudadas" if ws.sha256 != sha_anterior else "sem_mudanca"] += 1
         out["ilegiveis"] += ws.situacao == "ilegivel"
         out["revogadas"] += ws.situacao == "revogada"
         out["canceladas"] += ws.situacao == "cancelada"

@@ -132,7 +132,7 @@ def test_a2_banco_da_main_migra_e_marca_todos_os_registros_existentes_como_legad
     caminho = tmp_path / "verifica.sqlite3"
     legados = _banco_da_main(caminho, monkeypatch, com_chave)
     with Verifica(home=tmp_path) as svc:  # 017 única do IL.0-R, seguida da 018 da sessão assistida (0089)
-        assert {r[0] for r in svc.conn.execute("SELECT version FROM schema_version")} == set(range(1, 19))
+        assert {r[0] for r in svc.conn.execute("SELECT version FROM schema_version")} == set(range(1, 20))
         assert {"registro_mac", "ferramenta", "evidencias_claro"} <= {r[1] for r in svc.conn.execute("PRAGMA table_info(run)")}
         assert "procedencia" in {r[1] for r in svc.conn.execute("PRAGMA table_info(capture)")}
         novo = svc.verificar_citacao("Lei inventada 99.999/2099")["run_id"]  # cria a chave, se ainda não havia
@@ -177,7 +177,7 @@ def test_a2_mutantes_completos_em_banco_migrado_da_main_falham_fechados(tmp_path
 
 def test_a2_ha_uma_unica_migracao_do_incremento_e_nenhuma_do_ramo_intermediario():
     nomes = [n for n, _ in dbmod._migration_files()]
-    assert nomes == list(range(1, 19))  # sequência única: IL.0-R em 017, sessão assistida em 018
+    assert nomes == list(range(1, 20))  # sequência única: IL.0-R 017, sessão assistida 018, índice 019
     from importlib import resources
     arquivos = {e.name for e in resources.files("freoa_verifica.store").joinpath("migrations").iterdir()}
     assert {"017_il0r_registro_e_procedencia.py", "018_sessao_assistida.py"} <= arquivos

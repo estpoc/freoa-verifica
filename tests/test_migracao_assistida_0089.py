@@ -44,7 +44,7 @@ def test_018_completa_esquema_parcial_e_preserva_dados(tmp_path, monkeypatch, co
         db.apply_migrations(conn)
         db.apply_migrations(conn)
 
-        assert [r[0] for r in conn.execute("SELECT version FROM schema_version ORDER BY version")] == list(range(1, 19))
+        assert [r[0] for r in conn.execute("SELECT version FROM schema_version ORDER BY version")] == list(range(1, 20))
         captura = conn.execute("SELECT * FROM capture WHERE id='c1'").fetchone()
         assert captura["sha256"] == "hash-sintetico"
         for coluna, valor in valores.items():

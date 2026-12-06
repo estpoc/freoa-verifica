@@ -1,5 +1,0 @@
-fix(lexml): concluir contrato aditivo nas fachadas
-
-Completa a Task 2.3 preservando o contrato congelado. Recusa URN
-malformada ou com data divergente, cobre a Constituição e registra
-a presunção também nas negativas e nos recibos novos.
