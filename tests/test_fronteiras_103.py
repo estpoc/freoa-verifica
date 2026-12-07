@@ -297,15 +297,23 @@ def test_c5_marcador_no_arquivo_do_banco(tmp_path, politica, esperado):
     assert (MARCADOR.encode() in _bytes_do_banco(tmp_path)) is esperado
 
 
-def test_c5_sem_conteudo_projecao_exata(tmp_path):
+def test_c5_sem_conteudo_projecao_exata(verifica_populada):
     import json
 
-    with Verifica(home=tmp_path, registro="sem_conteudo") as svc:
-        rid = svc.verificar_citacao("art. 254-A da Lei 6.404/76", trecho="abc")["run_id"]
+    # A marca descreve um dispositivo resolvido: o teste não depende de captura
+    # sob demanda, que FV_OFFLINE pode legitimamente impedir.
+    populada, _, _ = verifica_populada
+    with Verifica(home=populada.home, registro="sem_conteudo") as svc:
+        out = svc.verificar_citacao("art. 254-A da Lei 6.404/76", trecho="abc")
+        assert out["identity"]["status"] == "verified"
+        assert out["resolucao_presumida"] is False
+        rid = out["run_id"]
         req, res = svc.conn.execute("SELECT request_json, result_json FROM run WHERE id=?", (rid,)).fetchone()
     req, res = json.loads(req), json.loads(res)
     assert set(req) == {"registro", "citacao_sha256", "trecho_sha256", "data_sha256", "modo_sha256"}
-    assert set(res) == {"registro", "identity", "text", "temporal", "support", "algo_versions"}
+    # 0100: recibos novos retêm a marca booleana, sem conteúdo ou identificadores.
+    assert set(res) == {"registro", "identity", "text", "temporal", "support", "algo_versions", "resolucao_presumida"}
+    assert res["resolucao_presumida"] is False  # artigo sem inciso: não há presunção D4
     assert all(set(res[d]) == {"status", "reason_code"} for d in ("identity", "text", "temporal", "support"))
 
 

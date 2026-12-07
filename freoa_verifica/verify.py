@@ -1145,6 +1145,8 @@ def persistir_resultado(conn, citacao, trecho, data, modo, resultado: dict[str, 
                        "reason_code": (resultado.get(d) or {}).get("reason_code")}
                    for d in ("identity", "text", "temporal", "support")},
                 "algo_versions": resultado.get("algo_versions"),
+                **({"resolucao_presumida": resultado["resolucao_presumida"]}
+                   if isinstance(resultado.get("resolucao_presumida"), bool) else {}),
                 **({"fontes_consultadas_sha256": hmac_entrada(
                     conn, "fontes_consultadas", json.dumps(resultado["fontes_consultadas"],
                                                          ensure_ascii=False, sort_keys=True))}

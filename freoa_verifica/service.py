@@ -46,6 +46,7 @@ from freoa_verifica.connectors.base import (
 )
 from freoa_verifica.identity import IdentityMismatch, validate_identity, requested_date, declared_identity
 from freoa_verifica.ids import new_ulid
+from freoa_verifica.parsers.paths import int_to_roman
 from freoa_verifica.parsers.model import (
     document_from_dict,
     EditorialBlock,
@@ -61,6 +62,7 @@ from freoa_verifica.texto_resposta import (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERID
                                            interpretar_legado_padrao)
 from freoa_verifica.transport import _CIRCUIT_BREAKERS, Response
 from freoa_verifica import situacao  # C2
+from freoa_verifica import lexml_ids as _lexml  # decisão 0100, seção 2
 from freoa_verifica import qualificacao as _qualificacao  # A3
 from freoa_verifica.verify import (
     MemoryResolver,
@@ -280,6 +282,155 @@ def _marcador(rotulo: str) -> str:
     if m := re.fullmatch(r"Item\s+(\S+)", rotulo):
         return f"{m[1]}."
     return f"{rotulo}." if rotulo and not rotulo.endswith((".", ")", "–")) else rotulo
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Decisão 0100, seções 2 e 3.1 (Task 2.3): identificador LexML, URN e leitura presumida do caput.
+# ---------------------------------------------------------------------------------------------------------------
+
+_ESPECIE_DE_URN = {
+    "lei": "Lei", "lei_complementar": "Lei Complementar", "decreto_lei": "Decreto-Lei", "decreto": "Decreto",
+    "medida_provisoria": "Medida Provisória", "emenda_constitucional": "Emenda Constitucional",
+    "decreto_legislativo": "Decreto Legislativo",
+    "constituicao": "Constituição",
+}
+
+
+def _classe_entrada_lexml(entrada: Any) -> str | None:
+    """`urn` (URN LexML), `id` (ID LexML) ou `None` (caminho interno ou citação em texto: segue como sempre).
+
+    Caminho interno nunca tem `_` nem sufixo numérico de artigo (`art254-A`, não `art254-1`)."""
+    if not isinstance(entrada, str):
+        return None
+    texto = entrada.strip()
+    if texto.lower().startswith("urn:"):
+        return "urn"
+    if "_" in texto or re.fullmatch(r"art[0-9]+-[0-9]+u?", texto):
+        return "id"
+    return None
+
+
+def _motivo_urn_recusada(urn: str) -> str:
+    """Versão, visão e forma (`@`, `~`) não são aceitas: ignorá-las serviria a redação corrente no lugar da pedida."""
+    return "urn_versao_nao_suportada" if any(c in urn for c in "@~") else "urn_lexml_invalida"
+
+
+def _mesma_obra(a: WorkKey, b: WorkKey) -> bool:
+    return (a.authority, a.kind, a.number, a.year) == (b.authority, b.kind, b.number, b.year)
+
+
+def _urn_da_obra_confere(urn: str, rw: ResolvedWork) -> bool:
+    """Não descarta mês e dia ao reduzir a URN a WorkKey."""
+    return urn.strip().partition("!")[0] == _lexml.urn_lexml(rw.work_key, data=rw.work_date)
+
+
+def _tem_paragrafos(rw: ResolvedWork, artigo: str) -> bool:
+    return any(p.path.startswith(artigo + ".par") for p in rw.document.provisions)
+
+
+def _leitura_presumida(rw: ResolvedWork, path: str | None) -> bool:
+    """D4: inciso, alínea ou item direto sob o artigo, sem `caput` no caminho, em artigo que tem parágrafo."""
+    if not path:
+        return False
+    resto = path.rsplit("/", 1)[-1]
+    partes = resto.split(".")
+    if len(partes) < 2 or not re.match(r"(?:inc[0-9]|ali-|item[0-9])", partes[1]):
+        return False
+    return _tem_paragrafos(rw, path[: len(path) - len(resto)] + partes[0])
+
+
+def _ids_lexml(rw: ResolvedWork, path: str) -> tuple[str | None, str | None]:
+    """(`id_lexml`, `urn_lexml`) do caminho. Conversão sem ida e volta exata ou sem correspondência dá `None`: não se
+    aproxima. A data da URN é a da obra capturada (`rw.work_date`), nunca composta."""
+    try:
+        id_lexml = _lexml.caminho_para_lexml(path)
+        if _lexml.caminho_para_lexml(_lexml.lexml_para_caminho(id_lexml)) != id_lexml:
+            return None, None
+    except ValueError:
+        return None, None
+    try:
+        urn = _lexml.urn_lexml(rw.work_key, path, rw.work_date)
+    except ValueError:
+        urn = None
+    return id_lexml, urn
+
+
+def _aditivos_lexml(out: dict[str, Any], rw: ResolvedWork, path: str | None, presumida: bool | None = None,
+                    *, com_ids: bool = True) -> dict[str, Any]:
+    """Campos aditivos da 0100: `resolucao_presumida` em toda resposta que partiu de um caminho; `id_lexml` e
+    `urn_lexml` só quando o dispositivo existe na captura servida (identificam, não provam)."""
+    if not path or not isinstance(out, dict):
+        return out
+    out["resolucao_presumida"] = _leitura_presumida(rw, path) if presumida is None else presumida
+    if com_ids and _find_provision(rw.document, path) is not None:
+        out["id_lexml"], out["urn_lexml"] = _ids_lexml(rw, path)
+    return out
+
+
+def _caminho_para_texto(path: str) -> str | None:
+    """Caminho interno -> citação em texto que o parser lê de volta ao mesmo caminho; `None` se não souber."""
+    partes = path.split(".")
+    m = re.fullmatch(r"art([1-9][0-9]*)(?:-([A-Z]))?", partes[0])
+    if not m:
+        return None
+    n = int(m.group(1))
+    saida = [f"art. {n}{'º' if n < 10 else ''}{'-' + m.group(2) if m.group(2) else ''}"]
+    for parte in partes[1:]:
+        if parte == "caput":
+            saida.append("caput")
+        elif parte == "parunico":
+            saida.append("parágrafo único")
+        elif (mm := re.fullmatch(r"par([1-9][0-9]*)(?:-([A-Z]))?", parte)):
+            k = int(mm.group(1))
+            saida.append(f"§ {k}{'º' if k < 10 else ''}{'-' + mm.group(2) if mm.group(2) else ''}")
+        elif (mm := re.fullmatch(r"inc([1-9][0-9]*)(?:-([A-Z]))?", parte)):
+            # O parser de citações só admite romano canônico até 3999 (0102).
+            # Recusar antes de expandir evita alocação proporcional ao número da entrada.
+            if len(mm.group(1)) > 4 or int(mm.group(1)) > 3999:
+                return None
+            saida.append(f"inciso {int_to_roman(int(mm.group(1)))}{'-' + mm.group(2) if mm.group(2) else ''}")
+        elif (mm := re.fullmatch(r"ali-([a-z])", parte)):
+            saida.append(f"alínea {mm.group(1)}")
+        elif (mm := re.fullmatch(r"item([1-9][0-9]*)", parte)):
+            saida.append(f"item {mm.group(1)}")
+        else:
+            return None
+    return ", ".join(saida)
+
+
+def _citacao_de_urn(urn: str) -> tuple[str, bool] | None:
+    """URN LexML -> (citação em texto equivalente, caput expresso), para as fachadas que partem do parser de citações.
+
+    O texto nomeia o dispositivo pelo caminho canônico (sem `caput` antes de inciso, alínea ou item), que é o que o
+    acervo guarda; o segundo item diz se o fragmento trazia o caput expresso (`art5_cpt_inc3`), para a resposta não
+    o marcar como presumido. Só devolve algo se o parser ler o texto de volta à mesma obra e ao mesmo caminho; senão
+    `None` (nada é aproximado)."""
+    parsed = _lexml.parse_urn_lexml(urn)
+    if parsed is None:
+        return None
+    obra, caminho = parsed
+    especie = _ESPECIE_DE_URN.get(obra.kind)
+    if especie is None:
+        return None
+    nome = f"{especie} de {obra.year}" if obra.kind == "constituicao" else f"{especie} nº {obra.number}/{obra.year}"
+    caput_expresso = False
+    if caminho is None:
+        texto = nome
+    else:
+        partes = caminho.split(".")
+        caput_expresso = ("cpt" in urn.partition("!")[2].split("_") and len(partes) > 1
+                          and re.match(r"(?:inc|ali-|item)", partes[1]) is not None)
+        try:
+            dispositivo = _caminho_para_texto(caminho)
+        except ValueError:
+            return None
+        if dispositivo is None:
+            return None
+        texto = f"{dispositivo} da {nome}"
+    lido = parse_one(texto)
+    if lido is None or lido.work is None or not _mesma_obra(lido.work, obra) or lido.path != caminho:
+        return None
+    return texto, caput_expresso
 
 
 def _remissoes_no_texto_emitido(out: dict[str, Any]) -> dict[str, Any]:
@@ -1771,9 +1922,18 @@ class Verifica:
 
     @_authenticated_output
     def resolver_citacao(self, citacao: str) -> dict[str, Any]:
+        original = citacao
+        caput_expresso = False
+        urn = citacao if _classe_entrada_lexml(citacao) == "urn" else None
+        if urn is not None:
+            convertida = _citacao_de_urn(urn)
+            if convertida is None:
+                return {"citacao": original, "parseada": None, "work_id": None, "caminho": None,
+                        "status": "formato_invalido", "motivo": _motivo_urn_recusada(urn)}
+            citacao, caput_expresso = convertida
         cite = parse_one(citacao)
         out: dict[str, Any] = {
-            "citacao": citacao,
+            "citacao": original,
             "parseada": _citation_to_dict(cite),
             "work_id": None,
             "caminho": None,
@@ -1804,6 +1964,9 @@ class Verifica:
             out["status"] = "ambigua"
             out["candidatos"] = [r.work_id for r in resolved]
             return out
+        if urn is not None and not _urn_da_obra_confere(urn, resolved):
+            return {**out, "status": "formato_invalido", "motivo": "urn_de_outra_obra"}
+        _aditivos_lexml(out, resolved, cite.path, False if caput_expresso else None)
         if cite.path:
             if codes := _reading_blockers(resolved, cite.path):
                 return {**out, "status": "unknown", "caminho": cite.path,
@@ -1888,22 +2051,60 @@ class Verifica:
                            data: str | None, versao="vigente", fonte=None) -> dict[str, Any]:
         rw: ResolvedWork | None = None
         path = caminho
+        # 0100, seção 2.3: `citacao` aceita URN LexML; `caminho` aceita caminho interno, ID LexML ou URN. A entrada
+        # LexML só vira caminho interno depois de conhecida a obra (a presunção do caput depende dela).
+        obras_urn: list[WorkKey] = []
+        entrada_lexml: str | None = None
+        urn_na_citacao = bool(citacao) and _classe_entrada_lexml(citacao) == "urn"
+        if urn_na_citacao:
+            lida = _lexml.parse_urn_lexml(citacao)
+            if lida is None:
+                return {"status": "formato_invalido", "motivo": _motivo_urn_recusada(citacao)}
+            obras_urn.append(lida[0])
+        classe_caminho = _classe_entrada_lexml(caminho) if caminho else None
+        if classe_caminho == "urn":
+            lida = _lexml.parse_urn_lexml(caminho)
+            if lida is None:
+                return {"status": "formato_invalido", "motivo": _motivo_urn_recusada(caminho)}
+            obras_urn.append(lida[0])
+            path = None
+            if lida[1] is not None:
+                entrada_lexml = caminho
+        elif classe_caminho == "id":
+            path = None
+            entrada_lexml = caminho
+
+        def resolver_obra(obra: WorkKey):
+            try:
+                resolved = self._resolve(obra, strict=True, versao=versao, fonte=fonte)
+            except SourceUnavailable as exc:
+                return None, {"status": "indisponivel", "motivo": exc.reason,
+                              **({"fontes_consultadas": exc.fontes_consultadas} if exc.fontes_consultadas else {})}
+            if isinstance(resolved, list):
+                return None, {"status": "ambigua", "candidatos": [r.work_id for r in resolved]}
+            return resolved, None
+
+        obra_citada = False
         if citacao:
-            cite = parse_one(citacao)
-            if (pend := self._so_conferencia(cite, citacao)) is not None:
-                return pend
-            if cite and cite.work:
-                path = path or cite.path
-                try:
-                    resolved = self._resolve(cite.work, strict=True, versao=versao, fonte=fonte)
-                except SourceUnavailable as exc:
-                    return {"status": "indisponivel", "motivo": exc.reason,
-                            **({"fontes_consultadas": exc.fontes_consultadas} if exc.fontes_consultadas else {})}
-                if isinstance(resolved, list):
-                    return {"status": "ambigua", "candidatos": [r.work_id for r in resolved]}
-                rw = resolved
-            elif cite is None:
-                return {"status": "formato_invalido"}
+            if urn_na_citacao:
+                obra_citada = True
+                if not caminho and _lexml.parse_urn_lexml(citacao)[1] is not None:
+                    entrada_lexml = citacao  # `caminho` explícito, quando há, prevalece como sempre
+                rw, erro = resolver_obra(obras_urn[0])
+                if erro is not None:
+                    return erro
+            else:
+                cite = parse_one(citacao)
+                if (pend := self._so_conferencia(cite, citacao)) is not None:
+                    return pend
+                if cite and cite.work:
+                    obra_citada = True
+                    path = path or cite.path
+                    rw, erro = resolver_obra(cite.work)
+                    if erro is not None:
+                        return erro
+                elif cite is None:
+                    return {"status": "formato_invalido"}
         if rw is None and work_id:
             for cached in self._resolver.works.values():
                 if (cached.work_id == work_id and cached.source_id != "camara_legin" and versao == "vigente" and fonte is None
@@ -1928,15 +2129,35 @@ class Verifica:
                     except SourceUnavailable as exc:
                         return {"status": "indisponivel", "motivo": exc.reason,
                                 **({"fontes_consultadas": exc.fontes_consultadas} if exc.fontes_consultadas else {})}
+        if rw is None and obras_urn and not obra_citada and not work_id:
+            rw, erro = resolver_obra(obras_urn[0])
+            if erro is not None:
+                return erro
         if rw is None:
             return {"status": "inexistente"}
+        if obras_urn and work_id and rw.work_id != work_id:
+            return {"status": "formato_invalido", "motivo": "urn_de_outra_obra"}
+        if any(not _mesma_obra(w, rw.work_key) for w in obras_urn) or any(
+            not _urn_da_obra_confere(u, rw) for u in (citacao, caminho) if _classe_entrada_lexml(u) == "urn"
+        ):
+            # URN de outra obra que não a citada (ou a do `work_id`): nenhuma forma de entrada é aceita com outro sentido.
+            return {"status": "formato_invalido", "motivo": "urn_de_outra_obra"}
+        presumida: bool | None = None
+        if entrada_lexml is not None:
+            try:
+                res = _lexml.resolver_entrada(entrada_lexml, lambda artigo: _tem_paragrafos(rw, artigo))
+            except ValueError:
+                return {"status": "formato_invalido",
+                        "motivo": "id_lexml_invalido" if _classe_entrada_lexml(entrada_lexml) == "id"
+                        else "urn_lexml_invalida"}
+            path, presumida = res.caminho, res.presumida
         if fonte is not None and rw.source_id != fonte:
             return {"status": "indisponivel", "motivo": "fonte_selecionada_nao_capturada"}
         if rw.source_id == "camara_legin":
             out = self._obter_camara(rw, path, data, versao)
             if _ctx_abrangencia.get() == "integral":
                 out = {**out, "abrangencia": "dispositivo", "aviso_abrangencia": "integral_indisponivel_na_rota_camara"}
-            return out
+            return _aditivos_lexml(out, rw, path, presumida)
         if versao == "publicacao_original":
             meta = next((json.loads(b.text) for b in rw.document.editorial_blocks
                          if b.kind == "normas_leg_metadados"), {}) if rw.source_id == "normas_leg" else {}
@@ -1947,7 +2168,7 @@ class Verifica:
         out = self._resposta_dispositivo(rw, path, data)
         if _ctx_abrangencia.get() == "integral":
             self._anexar_subdispositivos(out, rw, path, data)
-        return out
+        return _aditivos_lexml(out, rw, path, presumida)
 
     _INTEGRAL_MAX_CARACTERES = 60_000
     _INTEGRAL_MAX_ITENS = 400
@@ -1970,8 +2191,9 @@ class Verifica:
                 break
             total += len(texto or "")
             vig = r.get("vigencia") or {}
+            id_lexml, urn_lexml = _ids_lexml(rw, filho.path)
             itens.append({"caminho": filho.path, "rotulo": filho.label, "status": r.get("status"), "texto": texto,
-                          "truncado": bool(r.get("truncado")),
+                          "truncado": bool(r.get("truncado")), "id_lexml": id_lexml, "urn_lexml": urn_lexml,
                           **({"reason_code": r.get("reason_code")} if r.get("reason_code") else {}),
                           "vigencia": {"status": vig.get("status"), "reason_code": vig.get("reason_code")}})
         out["subdispositivos"] = itens
@@ -2428,6 +2650,33 @@ class Verifica:
 
     @_authenticated_output
     def historico_dispositivo(self, citacao: str) -> dict[str, Any]:
+        """0100, seção 2: aceita URN LexML com fragmento e acrescenta `id_lexml`, `urn_lexml` e `resolucao_presumida`."""
+        efetiva, caput_expresso = citacao, False
+        if _classe_entrada_lexml(citacao) == "urn":
+            convertida = _citacao_de_urn(citacao)
+            if convertida is None:
+                return {"status": "formato_invalido", "citacao": citacao, "motivo": _motivo_urn_recusada(citacao)}
+            efetiva, caput_expresso = convertida
+        out = self._historico_dispositivo(efetiva, urn=citacao if efetiva != citacao else None)
+        if efetiva != citacao and "citacao" in out:
+            out["citacao"] = citacao
+        if isinstance(out, dict) and out.get("status") in {"encontrada", "unknown", "inexistente"}:
+            cite = parse_one(efetiva)
+            if cite is not None and cite.work is not None and cite.path:
+                self._aditivos_lexml_da_citacao(out, cite.work, cite.path, com_ids=out["status"] != "inexistente")
+                if caput_expresso and "resolucao_presumida" in out:
+                    out["resolucao_presumida"] = False
+        return out
+
+    def _aditivos_lexml_da_citacao(self, out: dict[str, Any], work: WorkKey, path: str, *, com_ids: bool) -> None:
+        try:
+            rw = self._resolve(work, strict=True)
+        except (SourceUnavailable, IdentityMismatch):
+            return
+        if isinstance(rw, ResolvedWork):
+            _aditivos_lexml(out, rw, path, com_ids=com_ids)
+
+    def _historico_dispositivo(self, citacao: str, *, urn: str | None = None) -> dict[str, Any]:
         cite = parse_one(citacao)
         if cite is None or cite.work is None or not cite.path:
             return {"status": "formato_invalido", "citacao": citacao}
@@ -2442,6 +2691,8 @@ class Verifica:
             return {"status": "inexistente"}
         if isinstance(resolved, list):
             return {"status": "ambigua"}
+        if urn is not None and not _urn_da_obra_confere(urn, resolved):
+            return {"status": "formato_invalido", "motivo": "urn_de_outra_obra"}
         if motivo := _caput_nao_representado(resolved, cite.path):
             return {"status": "unknown", "reason_code": motivo, "motivo": motivo,
                     **({"alternativas": _alternativas_caput(cite.path)}
@@ -2547,6 +2798,36 @@ class Verifica:
         _path: str | None = None,
         _cite: Citation | None = None,
     ) -> dict[str, Any]:
+        """0100, seção 2: `citacao` aceita URN LexML com fragmento (lida como a citação em texto equivalente; URN
+        inválida ou sem leitura exata segue como citação não reconhecida, nunca confirma) e a resposta acrescenta
+        `id_lexml`, `urn_lexml` e `resolucao_presumida`, só aditivos, antes de gravar o recibo."""
+        caput_expresso = False
+        urn = citacao if _classe_entrada_lexml(citacao) == "urn" else None
+        if urn is not None:
+            convertida = _citacao_de_urn(urn)
+            if convertida is None:
+                # Nunca entregue uma URN inválida ao extrator de citações em prosa.
+                out = _result_to_json(verificar("", resolver=self._resolver_adapter(), persistir=False))
+                out["identity"]["reason_code"] = "formato_invalido"
+                out.update(proposicao=proposicao, run_id=None, motivo=_motivo_urn_recusada(urn))
+                return self._finalizar(out, None, urn, trecho, data, modo)
+            citacao, caput_expresso = convertida
+        return self._verificar_citacao(citacao, trecho, data, modo, proposicao, _path=_path, _cite=_cite,
+                                      _urn=urn, _caput_expresso=caput_expresso)
+
+    def _verificar_citacao(
+        self,
+        citacao: str,
+        trecho: str | None = None,
+        data: str | None = None,
+        modo: str = "literal",
+        proposicao: str | None = None,
+        *,
+        _path: str | None = None,
+        _cite: Citation | None = None,
+        _urn: str | None = None,
+        _caput_expresso: bool = False,
+    ) -> dict[str, Any]:
         citacao = _dispositivo_posposto(citacao)
         cite = parse_one(citacao)
         if _path is not None:
@@ -2557,6 +2838,8 @@ class Verifica:
             try:
                 resolved = self._resolve(cite.work, requested_date(cite.raw), strict=True)
                 if isinstance(resolved, ResolvedWork):
+                    if _urn is not None and not _urn_da_obra_confere(_urn, resolved):
+                        raise IdentityMismatch("IDENTIDADE_DIVERGENTE")
                     validate_identity(cite.work, resolved.document, requested_date(cite.raw))
                     if resolved.capture_id:
                         self._authenticate_capture(resolved.capture_id)
@@ -2587,7 +2870,7 @@ class Verifica:
                     "proposicao": proposicao,
                     "run_id": None,
                     "citation": _citation_to_dict(cite),
-                }, _cite or cite, citacao, trecho, data, modo, em_texto=_cite is not None)
+                }, _cite or cite, citacao, trecho, data, modo, em_texto=_cite is not None, caput_expresso=_caput_expresso)
             if isinstance(resolved, ResolvedWork) and not resolved.capture_id:
                 return self._finalizar({
                     "identity": {
@@ -2613,7 +2896,7 @@ class Verifica:
                     "proposicao": proposicao,
                     "run_id": None,
                     "citation": _citation_to_dict(cite),
-                }, _cite or cite, citacao, trecho, data, modo, em_texto=_cite is not None)
+                }, _cite or cite, citacao, trecho, data, modo, em_texto=_cite is not None, caput_expresso=_caput_expresso)
 
         result = verificar(
             citacao,
@@ -2628,7 +2911,7 @@ class Verifica:
         out = _result_to_json(result)
         out["proposicao"] = proposicao
         out["run_id"] = None
-        return self._finalizar(out, _cite or cite, citacao, trecho, data, modo, em_texto=_cite is not None)
+        return self._finalizar(out, _cite or cite, citacao, trecho, data, modo, em_texto=_cite is not None, caput_expresso=_caput_expresso)
 
     # Séries de numeração única: o número sozinho identifica o ato (decisão 0016, adendo).
     _SERIES_UNICAS = frozenset({("cmn", "resolucao"), ("bcb", "resolucao_bcb"), ("cvm", "resolucao"), ("cvm", "instrucao")})
@@ -2719,7 +3002,8 @@ class Verifica:
         return self._finalizar(out, cite, citacao, trecho, data, modo)
 
     def _finalizar(self, out: dict[str, Any], cite: Citation | None, citacao: str,
-                   trecho: str | None, data: str | None, modo: str, *, gravar: bool = True, em_texto: bool = False) -> dict[str, Any]:
+                   trecho: str | None, data: str | None, modo: str, *, gravar: bool = True, em_texto: bool = False,
+                   caput_expresso: bool = False) -> dict[str, Any]:
         """C4 (decisão 0027): todos os rebaixamentos, nesta ordem, e só então o recibo."""
         if cite is not None and self._promover_sem_ano(cite):
             out["citation"] = _citation_to_dict(cite)
@@ -2812,6 +3096,20 @@ class Verifica:
                 and out["identity"].get("reason_code") == "caput_refere_se_ao_artigo"):
             out["alternativas"] = _alternativas_caput(cite.path)
         _normalizar_aditivos(out)
+        # 0100: a leitura, inclusive negativa, integra o recibo novo.
+        cit = out.get("citation")
+        ident = out["identity"]
+        if (isinstance(cit, dict) and cit.get("path") and isinstance(cit.get("work"), dict)
+                and "conferencia" not in out and (
+                    ident.get("status") not in {"not_found", "unavailable", "ambiguous"}
+                    or ident.get("reason_code") == "DISPOSITIVO_INEXISTENTE")):
+            work = WorkKey(**cit["work"])
+            self._aditivos_lexml_da_citacao(out, work, cit["path"], com_ids=ident.get("status") != "not_found")
+            if caput_expresso and "resolucao_presumida" in out:
+                out["resolucao_presumida"] = False
+        if out.get("resolucao_presumida") and trecho and cite and cite.work and cite.path:
+            self._aplicar_d4(out, cite, trecho, data, modo)
+            _normalizar_aditivos(out)
         if gravar:
             if self._read_only:
                 out["registro"] = {"gravado": False, "motivo": "somente_leitura"}  # C11: modo declarado
@@ -2819,6 +3117,49 @@ class Verifica:
                 recibo = {k: v for k, v in out.items() if k not in ("run_id", "proposicao")}
                 out["run_id"] = persistir_resultado(self.conn, citacao, trecho, data, modo, recibo)
         return out
+
+    def _aplicar_d4(self, out: dict[str, Any], cite: Citation, trecho: str,
+                    data: str | None, modo: str) -> None:
+        """0100 §3.3: confronto exato, limitado aos filhos homólogos do mesmo artigo."""
+        from freoa_verifica.textcmp import compare
+
+        path = (out.get("citation") or {}).get("path") or cite.path
+        artigo, _, filho = path.partition(".")
+        if not filho.startswith(("inc", "ali-", "item")):
+            return
+        try:
+            rw = self._resolve(cite.work, strict=True)
+            if not isinstance(rw, ResolvedWork) or not rw.capture_id:
+                return
+            self._authenticate_capture(rw.capture_id)
+        except (SourceUnavailable, IdentityMismatch):
+            return
+
+        def confere(prov):
+            if prov is None or _reading_blockers(rw, prov.path):
+                return False
+            temporal = _temporal_select(rw, prov, data, work_date=rw.work_date,
+                                        amending_act_texts=rw.amending_act_texts, fetched_at=rw.fetched_at)
+            red = _redaction_by_id(prov, temporal.redaction_id) if temporal.redaction_id else None
+            if red is None:
+                return False
+            return compare(trecho, red.text, modo, exact_only=True).status == "match"
+
+        caput = _find_provision(rw.document, path)
+        if confere(caput):
+            return
+        padrao = re.compile(re.escape(artigo) + r"\.par(?:unico|[1-9][0-9]*(?:-[A-Z])?)\." + re.escape(filho))
+        candidatos = [p for p in rw.document.provisions if padrao.fullmatch(p.path) and confere(p)]
+        if not candidatos:
+            return
+        if caput is not None:
+            candidatos.insert(0, caput)
+        motivo = "INCISO_DO_CAPUT_OU_DE_PARAGRAFO"
+        out["identity"] = {"status": "ambiguous", "reason_code": motivo, "evidence": []}
+        out["text"] = {"status": "not_assessed", "reason_code": motivo, "evidence": []}
+        out["temporal"] = {"status": "unknown", "reason_code": motivo, "evidence": []}
+        out["candidatos_dispositivo"] = [{"caminho": p.path, "id_lexml": _ids_lexml(rw, p.path)[0]}
+                                         for p in candidatos]
 
     def _authenticate_capture(self, capture_id):
         cap = repo.get_capture(self.conn, capture_id)
@@ -2966,6 +3307,8 @@ class Verifica:
                     "aspas_nao_associadas": trecho is None and any(ch in texto[cite.span[1]:next_start] for ch in ('"', "'", '“', '«', '‘')),
                     "trecho_conferido": trecho,
                     "verificacao": verif,
+                    **{k: verif[k] for k in ("id_lexml", "urn_lexml", "resolucao_presumida", "candidatos_dispositivo")
+                       if verif is not None and k in verif},
                     "fundamento_temporal": None,
                     "correspondencia_textual": (verif or {}).get("correspondencia_textual"),
                     "ultima_versao_oficial_anterior": (verif or {}).get("ultima_versao_oficial_anterior"),

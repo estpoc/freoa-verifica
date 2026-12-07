@@ -259,6 +259,29 @@ como campo interno. Nenhum modelo generativo em caminho algum (regra 7).
   estado é `identity.status`.
 - A Task 2.3 dá `id_lexml: str`; aqui admite `null` para caminho sem correspondente, para não aproximar.
 
+## Precisões de implementação da Task 2.3
+
+- Rodada D5-2: a regra D4 do §3.3 integra esta task, sem adiamento para a 5.6.
+  O confronto usa o modo solicitado e a redação selecionada para a data, sem
+  aproximação, limitado aos filhos homólogos dos parágrafos do artigo.
+  `resolver_citacao` e os itens de `verificar_texto` recebem os aditivos do §2.2.
+  URN e `work_id` simultâneos precisam identificar a mesma obra.
+
+- A comparação da URN de entrada com a obra capturada conserva a data completa,
+  inclusive mês e dia. Reduzi-la ao ano do `WorkKey` não autoriza confirmar uma
+  URN de outra data. Sem correspondência, obtenção e histórico recusam a entrada;
+  verificação não confirma a identidade.
+- URN sem conversão exata não é entregue ao extrator de citações em prosa. Um
+  fragmento malformado contendo uma citação reconhecível não pode adquirir outro
+  sentido e produzir `verified`.
+- Na conversão de URN para prosa, o inciso fica no intervalo romano canônico
+  de 1 a 3999 já empregado pelo parser (0102). A recusa ocorre antes da expansão
+  numérica, evitando alocação proporcional a um número arbitrário da entrada.
+  O normalizador puro e a aceitação de caminho interno não mudam.
+- O recibo novo em política `sem_conteudo` preserva `resolucao_presumida`, que é
+  booleana; `id_lexml` e `urn_lexml` continuam omitidos nessa política. Em política
+  `completo`, os três campos presentes na resposta integram o recibo.
+
 ## Testes
 
 `tests/test_lexml_ids.py` (2.2); `tests/contrato/test_0100_lexml.py` (2.3); `test_0100_vigencia.py` (5.1);
