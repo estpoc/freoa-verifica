@@ -564,6 +564,79 @@ def registrar_fixture(reg: RegistroCaptura, chave: str, fixtures: Path) -> None:
             raise
 
 
+_NORMAS_LEG_SONDA_ROTAS = {  # caminho exato -> MIME; mesmos que o catálogo `normas_leg` admite à sonda
+    "/robots.txt": "text/plain",
+    "/main.9e54abd8eff4fac4.js": "text/javascript",
+    "/987.9451176cf8cb4e12.js": "text/javascript",
+}
+
+
+def _importar_sonda_normas_leg(recibo: Path, corpo: Path, chave: str, fixtures: Path) -> RegistroCaptura:
+    """Promove ao manifesto, sem rede, uma sonda `normas_leg` (robots ou script do cliente oficial).
+
+    Só recibos de sonda com status 200, GET, UA identificado, rota exata e MIME do catálogo; hash e tamanho
+    conferem com o corpo. O recibo original viaja integral em `importacao_offline`. Idempotente.
+    """
+    from datetime import datetime
+
+    def ler_json_local(path):
+        with Path(path).open("r", encoding="utf-8", newline="") as arquivo:
+            texto = arquivo.read()
+        return texto.encode("utf-8"), json.loads(texto)
+
+    raw, meta = ler_json_local(recibo)
+    body_path = _confinado(Path(recibo).parent, meta.get("arquivo", ""))
+    if Path(corpo).resolve() != body_path.resolve():
+        raise ValueError("corpo_fora_do_recibo")
+    body = body_path.read_bytes()
+    achado = re.fullmatch(r"https://normas\.leg\.br(/[A-Za-z0-9._-]+)", str(meta.get("url")))
+    mime = _NORMAS_LEG_SONDA_ROTAS.get(achado.group(1)) if achado else None
+    if (meta.get("fonte_sonda") != "normas_leg" or meta.get("conector") is not None
+            or meta.get("sonda") is not True or meta.get("unavailable") is not False
+            or meta.get("status") != 200 or meta.get("metodo") != "GET"
+            or meta.get("categoria") is not None or meta.get("motivo") is not None
+            or meta.get("confirmado_por_titular") is not False
+            or meta.get("url_final") != meta.get("url")
+            or mime is None or meta.get("content_type") != mime
+            or meta.get("cabecalhos", {}).get("content-type", "").split(";", 1)[0] != mime
+            or not re.fullmatch(r"freoa-verifica/[\w.+-]+ \(\+https://github.com/rickfreoa/freoa-verifica\)",
+                                str(meta.get("user_agent", "")))
+            or type(meta.get("bytes")) is not int or meta["bytes"] != len(body)
+            or meta.get("sha256") != hashlib.sha256(body).hexdigest()):
+        raise ValueError("recibo_corpo_divergente")
+    if len(body) > 30 * 1024**2:
+        raise ValueError("corpo_excedido")
+    if datetime.fromisoformat(meta["capturado_em"]).tzinfo is None:
+        raise ValueError("instante_sem_fuso")
+    from dataclasses import fields
+    if set(meta) - ({f.name for f in fields(RegistroCaptura)} - {"corpo", "importacao_offline"}):
+        raise ValueError("campos_recibo_desconhecidos")
+    reg = RegistroCaptura(**meta, corpo=body, importacao_offline={
+        "recibo_original": json.loads(raw), "recibo_sha256": hashlib.sha256(raw).hexdigest(), "origem": None,
+    })
+    reg.conector = "normas_leg"
+    dados, _ = _ler_manifesto(Path(fixtures) / "FIXTURES.json")
+    if chave in dados:
+        entry = dados[chave]
+        record_entry = dados.get(f"{chave}__captura", {})
+        saved = _confinado(Path(fixtures) / "normas_leg", f"{chave}.captura.json")
+        saved_raw, saved_meta = ler_json_local(saved) if saved.is_file() else (b"", None)
+        if (entry.get("categoria") != "captura_real" or entry.get("sha256") != reg.sha256
+                or entry.get("file") != f"normas_leg/{chave}{Path(reg.arquivo).suffix}"
+                or entry.get("bytes") != len(body)
+                or entry.get("importacao_offline") != reg.importacao_offline
+                or record_entry.get("categoria") != "metadados_captura" or record_entry.get("descreve") != chave
+                or record_entry.get("file") != f"normas_leg/{chave}.captura.json"
+                or record_entry.get("sha256") != hashlib.sha256(saved_raw).hexdigest()
+                or record_entry.get("bytes") != len(saved_raw)
+                or not saved.is_file() or saved_meta != reg.meta()
+                or (Path(fixtures) / entry["file"]).read_bytes() != body):
+            raise ValueError("fixture_existente_divergente")
+        return reg
+    registrar_fixture(reg, chave, fixtures)
+    return reg
+
+
 def importar_fixture_offline(recibo: Path, corpo: Path, chave: str, fixtures: Path,
                              origem_recibo: Path | None = None) -> RegistroCaptura:
     """Promove par do instrumento sem rede; recibo original comprometido e preservado.
@@ -579,6 +652,14 @@ def importar_fixture_offline(recibo: Path, corpo: Path, chave: str, fixtures: Pa
 
     if not isinstance(chave, str) or not CHAVE.fullmatch(chave):
         raise ValueError("chave_invalida")
+    try:
+        previa = json.loads(Path(recibo).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previa = None
+    if isinstance(previa, dict) and previa.get("fonte_sonda") == "normas_leg":
+        if origem_recibo is not None:
+            raise ValueError("vinculo_invalido")
+        return _importar_sonda_normas_leg(Path(recibo), Path(corpo), chave, Path(fixtures))
 
     def ler_json_local(path):
         # UTF-8 estrito e sem tradução de CRLF: round-trip preserva o hash do recibo.

@@ -1,0 +1,62 @@
+{
+ "conector": "normas_leg",
+ "versao": "1.4.0a13",
+ "url": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+ "metodo": "GET",
+ "parametros": null,
+ "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+ "capturado_em": "2026-12-06T12:04:10.762281+00:00",
+ "sonda": true,
+ "fonte_sonda": "normas_leg",
+ "confirmacao_host": "A",
+ "confirmado_por_titular": false,
+ "unavailable": false,
+ "motivo": null,
+ "categoria": null,
+ "evidencia": {},
+ "url_final": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+ "status": 200,
+ "content_type": "text/javascript",
+ "cabecalhos": {
+  "content-length": "879862",
+  "content-type": "text/javascript",
+  "date": "Sun, 06 Dec 2026 12:04:11 GMT",
+  "last-modified": "Wed, 18 Nov 2026 22:42:24 GMT"
+ },
+ "sha256": "b04f0e8b48bce6635e570de4f52bb3a8af58bf70c4162ed6b237f92324039324",
+ "bytes": 879862,
+ "arquivo": "js_987.bin",
+ "importacao_offline": {
+  "recibo_original": {
+   "conector": null,
+   "versao": "1.4.0a13",
+   "url": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+   "metodo": "GET",
+   "parametros": null,
+   "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+   "capturado_em": "2026-12-06T12:04:10.762281+00:00",
+   "sonda": true,
+   "fonte_sonda": "normas_leg",
+   "confirmacao_host": "A",
+   "confirmado_por_titular": false,
+   "unavailable": false,
+   "motivo": null,
+   "categoria": null,
+   "evidencia": {},
+   "url_final": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+   "status": 200,
+   "content_type": "text/javascript",
+   "cabecalhos": {
+    "content-length": "879862",
+    "content-type": "text/javascript",
+    "date": "Sun, 06 Dec 2026 12:04:11 GMT",
+    "last-modified": "Wed, 18 Nov 2026 22:42:24 GMT"
+   },
+   "sha256": "b04f0e8b48bce6635e570de4f52bb3a8af58bf70c4162ed6b237f92324039324",
+   "bytes": 879862,
+   "arquivo": "js_987.bin"
+  },
+  "recibo_sha256": "552f3954d4b062177b3b355a9cf9beee8073e327082a6efc07f893412dd32bbc",
+  "origem": null
+ }
+}

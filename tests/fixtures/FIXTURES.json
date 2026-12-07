@@ -1,20 +1,4 @@
 {
- "0089_wire_br": {
-  "file": "0089_wire_br.bin",
-  "categoria": "sintetica",
-  "bytes": 48,
-  "sha256": "29daee3329a80872a2bbd98f5a9788184e132e3c6f6bb42588212a06cfa62cea",
-  "gerador": "tests/gerar_0089_wire.py:gerar",
-  "proposito": "0089 §3.1: resposta HTTPS local Content-Encoding br; bloco raw sintético"
- },
- "0089_wire_zstd": {
-  "file": "0089_wire_zstd.bin",
-  "categoria": "sintetica",
-  "bytes": 53,
-  "sha256": "2e1a2e9e8c807d68ea3361cbe8ea66518035357c39adf438d916f41723971cc3",
-  "gerador": "tests/gerar_0089_wire.py:gerar",
-  "proposito": "0089 §3.1: resposta HTTPS local Content-Encoding zstd; bloco raw sintético"
- },
  "0089_streaming_sintetico": {
   "bytes": 1300,
   "categoria": "sintetica",
@@ -22,6 +6,22 @@
   "gerador": "tests/gerar_0089_sintetica.py:gerar",
   "proposito": "0089 §2.4(11), §2.5(2): identidade de bytes e interpretação estrita offline",
   "sha256": "07a56e01b17b5b2b574b3d19abc7e427dd7522a9bbc76b04481751fafa81f0cc"
+ },
+ "0089_wire_br": {
+  "bytes": 48,
+  "categoria": "sintetica",
+  "file": "0089_wire_br.bin",
+  "gerador": "tests/gerar_0089_wire.py:gerar",
+  "proposito": "0089 §3.1: resposta HTTPS local Content-Encoding br; bloco raw sintético",
+  "sha256": "29daee3329a80872a2bbd98f5a9788184e132e3c6f6bb42588212a06cfa62cea"
+ },
+ "0089_wire_zstd": {
+  "bytes": 53,
+  "categoria": "sintetica",
+  "file": "0089_wire_zstd.bin",
+  "gerador": "tests/gerar_0089_wire.py:gerar",
+  "proposito": "0089 §3.1: resposta HTTPS local Content-Encoding zstd; bloco raw sintético",
+  "sha256": "2e1a2e9e8c807d68ea3361cbe8ea66518035357c39adf438d916f41723971cc3"
  },
  "bcb_busca_cmn_4966": {
   "bytes": 1621,
@@ -1947,6 +1947,114 @@
   "file": "normas_leg/normas_leg_robots.captura.json",
   "sha256": "450faa4fdb16d237fefbed0bd641e498c1fd5517c5c100445f310b5eb42e4458"
  },
+ "normas_leg_sonda_robots_r1": {
+  "bytes": 25,
+  "capturado_em": "2026-12-06T12:03:47.986329+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/plain",
+  "file": "normas_leg/normas_leg_sonda_robots_r1.txt",
+  "importacao_offline": {
+   "origem": null,
+   "recibo_original": {
+    "arquivo": "r1_robots.txt",
+    "bytes": 25,
+    "cabecalhos": {
+     "content-length": "25",
+     "content-type": "text/plain",
+     "date": "Sun, 06 Dec 2026 12:03:48 GMT",
+     "last-modified": "Wed, 18 Nov 2026 22:43:06 GMT"
+    },
+    "capturado_em": "2026-12-06T12:03:47.986329+00:00",
+    "categoria": null,
+    "conector": null,
+    "confirmacao_host": "A",
+    "confirmado_por_titular": false,
+    "content_type": "text/plain",
+    "evidencia": {},
+    "fonte_sonda": "normas_leg",
+    "metodo": "GET",
+    "motivo": null,
+    "parametros": null,
+    "sha256": "1cbdbc6504be7abe1267d01d7f565bfcfe5851ba3f6a3754d1d61c8f8a2c6aa3",
+    "sonda": true,
+    "status": 200,
+    "unavailable": false,
+    "url": "https://normas.leg.br/robots.txt",
+    "url_final": "https://normas.leg.br/robots.txt",
+    "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+    "versao": "1.4.0a13"
+   },
+   "recibo_sha256": "ad6e6f8f69142b6e9d04990d358d3b607d0974772baef5a55cf7bed24da7092a"
+  },
+  "metodo": "GET",
+  "origem_metadados": "captura_instrumento",
+  "sha256": "1cbdbc6504be7abe1267d01d7f565bfcfe5851ba3f6a3754d1d61c8f8a2c6aa3",
+  "status": 200,
+  "url": "https://normas.leg.br/robots.txt",
+  "url_final": "https://normas.leg.br/robots.txt",
+  "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+ },
+ "normas_leg_sonda_robots_r1__captura": {
+  "bytes": 1910,
+  "categoria": "metadados_captura",
+  "descreve": "normas_leg_sonda_robots_r1",
+  "file": "normas_leg/normas_leg_sonda_robots_r1.captura.json",
+  "sha256": "8183c99b0d61b5431bc5bbd701c9752d53b4137b1a2be0357b9720b6b1898fe8"
+ },
+ "normas_leg_sonda_script_987": {
+  "bytes": 879862,
+  "capturado_em": "2026-12-06T12:04:10.762281+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/javascript",
+  "file": "normas_leg/normas_leg_sonda_script_987.bin",
+  "importacao_offline": {
+   "origem": null,
+   "recibo_original": {
+    "arquivo": "js_987.bin",
+    "bytes": 879862,
+    "cabecalhos": {
+     "content-length": "879862",
+     "content-type": "text/javascript",
+     "date": "Sun, 06 Dec 2026 12:04:11 GMT",
+     "last-modified": "Wed, 18 Nov 2026 22:42:24 GMT"
+    },
+    "capturado_em": "2026-12-06T12:04:10.762281+00:00",
+    "categoria": null,
+    "conector": null,
+    "confirmacao_host": "A",
+    "confirmado_por_titular": false,
+    "content_type": "text/javascript",
+    "evidencia": {},
+    "fonte_sonda": "normas_leg",
+    "metodo": "GET",
+    "motivo": null,
+    "parametros": null,
+    "sha256": "b04f0e8b48bce6635e570de4f52bb3a8af58bf70c4162ed6b237f92324039324",
+    "sonda": true,
+    "status": 200,
+    "unavailable": false,
+    "url": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+    "url_final": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+    "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+    "versao": "1.4.0a13"
+   },
+   "recibo_sha256": "552f3954d4b062177b3b355a9cf9beee8073e327082a6efc07f893412dd32bbc"
+  },
+  "metodo": "GET",
+  "origem_metadados": "captura_instrumento",
+  "sha256": "b04f0e8b48bce6635e570de4f52bb3a8af58bf70c4162ed6b237f92324039324",
+  "status": 200,
+  "url": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+  "url_final": "https://normas.leg.br/987.9451176cf8cb4e12.js",
+  "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+ },
+ "normas_leg_sonda_script_987__captura": {
+  "bytes": 1992,
+  "categoria": "metadados_captura",
+  "descreve": "normas_leg_sonda_script_987",
+  "file": "normas_leg/normas_leg_sonda_script_987.captura.json",
+  "sha256": "5e518aef560008ee6271e4d7a672b45a1e7052985fdd6822f781282e56968a47"
+ },
  "planalto_lei_10303_2001": {
   "bytes": 104183,
   "capturado_em": "2026-10-17T20:46:08.268794+00:00",
@@ -2261,6 +2369,14 @@
   "url": "https://dadosabertos.web.stj.jus.br/dataset/4238da2f-c07b-4c1a-b345-4402accacdcf/resource/df29da13-7d6b-41ba-ad96-cd1a5bbd191c/download/temas.csv",
   "url_final": "https://dadosabertos.web.stj.jus.br/dataset/4238da2f-c07b-4c1a-b345-4402accacdcf/resource/df29da13-7d6b-41ba-ad96-cd1a5bbd191c/download/temas.csv"
  },
+ "t38_decreto_regulamento_sintetico": {
+  "bytes": 493,
+  "categoria": "sintetica",
+  "file": "t38_decreto_regulamento_sintetico.html",
+  "gerador": "tests/gerar_t38_regulamento.py:gerar",
+  "proposito": "N5: regulamento sem escopo próprio e colisão com artigo do decreto; não é captura real",
+  "sha256": "43bc883ca86379d213da8a2091d9d57ad5f268d5dc9e82035e6331af9044133d"
+ },
  "tcu_acordaos_amostra": {
   "bytes": 46731,
   "capturado_em": "2026-10-17T20:46:14.604650+00:00",
@@ -2387,13 +2503,5 @@
   "status": 200,
   "url": "https://esaj.tjsp.jus.br/cjsg/trocaDePagina.do?tipoDeDecisao=A&pagina=1&conversationId=",
   "url_final": "https://esaj.tjsp.jus.br/cjsg/trocaDePagina.do?tipoDeDecisao=A&pagina=1&conversationId="
- },
- "t38_decreto_regulamento_sintetico": {
-  "file": "t38_decreto_regulamento_sintetico.html",
-  "categoria": "sintetica",
-  "bytes": 493,
-  "sha256": "43bc883ca86379d213da8a2091d9d57ad5f268d5dc9e82035e6331af9044133d",
-  "gerador": "tests/gerar_t38_regulamento.py:gerar",
-  "proposito": "N5: regulamento sem escopo próprio e colisão com artigo do decreto; não é captura real"
  }
 }
