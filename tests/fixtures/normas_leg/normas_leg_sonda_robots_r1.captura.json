@@ -1,0 +1,62 @@
+{
+ "conector": "normas_leg",
+ "versao": "1.4.0a13",
+ "url": "https://normas.leg.br/robots.txt",
+ "metodo": "GET",
+ "parametros": null,
+ "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+ "capturado_em": "2026-12-06T12:03:47.986329+00:00",
+ "sonda": true,
+ "fonte_sonda": "normas_leg",
+ "confirmacao_host": "A",
+ "confirmado_por_titular": false,
+ "unavailable": false,
+ "motivo": null,
+ "categoria": null,
+ "evidencia": {},
+ "url_final": "https://normas.leg.br/robots.txt",
+ "status": 200,
+ "content_type": "text/plain",
+ "cabecalhos": {
+  "content-length": "25",
+  "content-type": "text/plain",
+  "date": "Sun, 06 Dec 2026 12:03:48 GMT",
+  "last-modified": "Wed, 18 Nov 2026 22:43:06 GMT"
+ },
+ "sha256": "1cbdbc6504be7abe1267d01d7f565bfcfe5851ba3f6a3754d1d61c8f8a2c6aa3",
+ "bytes": 25,
+ "arquivo": "r1_robots.txt",
+ "importacao_offline": {
+  "recibo_original": {
+   "conector": null,
+   "versao": "1.4.0a13",
+   "url": "https://normas.leg.br/robots.txt",
+   "metodo": "GET",
+   "parametros": null,
+   "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+   "capturado_em": "2026-12-06T12:03:47.986329+00:00",
+   "sonda": true,
+   "fonte_sonda": "normas_leg",
+   "confirmacao_host": "A",
+   "confirmado_por_titular": false,
+   "unavailable": false,
+   "motivo": null,
+   "categoria": null,
+   "evidencia": {},
+   "url_final": "https://normas.leg.br/robots.txt",
+   "status": 200,
+   "content_type": "text/plain",
+   "cabecalhos": {
+    "content-length": "25",
+    "content-type": "text/plain",
+    "date": "Sun, 06 Dec 2026 12:03:48 GMT",
+    "last-modified": "Wed, 18 Nov 2026 22:43:06 GMT"
+   },
+   "sha256": "1cbdbc6504be7abe1267d01d7f565bfcfe5851ba3f6a3754d1d61c8f8a2c6aa3",
+   "bytes": 25,
+   "arquivo": "r1_robots.txt"
+  },
+  "recibo_sha256": "ad6e6f8f69142b6e9d04990d358d3b607d0974772baef5a55cf7bed24da7092a",
+  "origem": null
+ }
+}
