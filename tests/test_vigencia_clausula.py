@@ -1029,7 +1029,7 @@ def test_codigo_civil_e_cvm_175_abstem_depressa_e_sem_repeticao():
 @pytest.mark.parametrize("texto", [
     "Esta Lei entra em vigor na data de sua publicação" + ", exceto " * 11200,
     "Esta Lei entra em vigor na data de sua publicação" + ", exceto o art. 2º, que entra em vigor em 2030" * 2500,
-])
+], ids=["exceto_vazio_x11200", "exceto_art2_x2500"])
 def test_excecao_repetida_em_texto_de_100_mil_caracteres_e_rapida(texto):
     import time
     assert len(texto) >= 100000
@@ -1248,7 +1248,8 @@ def test_residuo_declarado_entre_antes_de_em_vigor_abstem():
     _bloqueia("A regra vale entre as partes em vigor.")
 
 
-@pytest.mark.parametrize("texto", ["x vigentes " * 10000, "a norma em vigor " * 6000, "(" * 100000, "O art. 5º " + "(a) vigentes " * 8000])
+@pytest.mark.parametrize("texto", ["x vigentes " * 10000, "a norma em vigor " * 6000, "(" * 100000, "O art. 5º " + "(a) vigentes " * 8000],
+                         ids=["vigentes_x10000", "em_vigor_x6000", "parenteses_x100000", "art5_vigentes_x8000"])
 def test_texto_de_100_mil_caracteres_com_adjetivo_ou_parentese_e_rapido(texto):
     import time
     t = time.monotonic()
