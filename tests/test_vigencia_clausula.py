@@ -1419,3 +1419,48 @@ def test_duas_mencoes_na_mesma_frase_abstem(texto):
                                    "Os contratos regem-se pela legislação ora em vigor."])
 def test_adjetivo_sem_regente_verbal_antes_continua_menção(texto):
     _passa(texto)
+
+
+# --- revisão r1, achado 7: a referência dos efeitos é resolvida no escopo de origem -----------------------------------------
+
+EFEITO_ART5 = "O art. 5º produz efeitos a partir de 1º de janeiro de 2030."
+
+
+def test_efeitos_no_anexo_resolvem_a_referencia_dentro_do_anexo():
+    ds = [prov("art1", "Fica instituído."), prov("art5", "Os recursos."), prov("anexo-i/art5", "Texto do anexo."),
+          prov("anexo-i/art9", EFEITO_ART5), prov("art20", FRASE_PUB)]
+    r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+    assert [e["alvos"] for e in r.producao_de_efeitos] == [("anexo-i/art5",)]
+    assert [e["alvos"] for e in ler_producao_de_efeitos(ds)] == [("anexo-i/art5",)]
+
+
+def test_efeitos_no_anexo_com_referencia_so_no_corpo_principal_e_ambigua_e_abstem():
+    ds = [prov("art1", "Fica instituído."), prov("art5", "Os recursos."), prov("anexo-i/art9", EFEITO_ART5), prov("art20", FRASE_PUB)]
+    r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+    assert r.producao_de_efeitos == () and r.clausulas == () and r.marcas == ("clausula_ilegivel",)
+    assert ("anexo-i/art9", "alvo_dos_efeitos_ambiguo") in r.motivos
+
+
+def test_efeitos_no_corpo_principal_continuam_apontando_para_o_corpo():
+    ds = [prov("art1", "Fica instituído."), prov("art5", "Os recursos."), prov("anexo-i/art5", "Texto do anexo."),
+          prov("art9", EFEITO_ART5)]
+    assert [e["alvos"] for e in ler_producao_de_efeitos(ds)] == [("art5",)]
+
+
+# --- revisão r1, achado 8: data impossível na produção de efeitos abstém a frase -------------------------------------------
+
+@pytest.mark.parametrize("texto", [
+    "Esta Lei entra em vigor na data de sua publicação, produzindo efeitos a partir de 31 de fevereiro de 2030.",
+    "Esta Lei produz efeitos a partir de 31 de fevereiro de 2030.", "O art. 5º produz efeitos a partir de 31/02/2030.",
+    "Esta Lei entra em vigor na data de sua publicação, produzindo efeitos financeiros a partir de 99 de abril de 2030.",
+])
+def test_data_impossivel_nos_efeitos_abstem_com_motivo(texto):
+    r = ler_clausulas_com_marcas(ato(texto), leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",) and r.producao_de_efeitos == ()
+    assert any(m == "data_impossivel" for _, m in r.motivos)
+
+
+def test_data_valida_nos_efeitos_continua_registrada():
+    r = ler_clausulas_com_marcas(ato("Esta Lei entra em vigor na data de sua publicação, produzindo efeitos a partir de 28 de fevereiro de 2030."),
+                                 leitura_completa=True)
+    assert [c.termo for c in r.clausulas] == [Termo("publicacao", None)] and r.producao_de_efeitos[0]["data"] == "2030-02-28"

@@ -323,14 +323,18 @@ _EF_FECHADO = re.compile(r"(?:(?P<rel>" + _EF_REL + r")|(?:o\s+dia\s+)?" + _DATA
 _EF_REST = re.compile(r"\s+(?:(?P<qual>financeiros|fiscais|tributarios)\s+)?(?:a\s+partir\s+d[eao]|a\s+contar\s+d[eao]|desde)\s+(?P<ef>.+)$")
 
 
-def _efeito(caminho: str, alvos: tuple[str, ...] | Literal["geral"], texto: str, rest: str) -> dict | None:
-    """Registro `producao_de_efeitos_declarada`, ou None se o resto não for gramática fechada."""
+def _efeito(caminho: str, alvos: tuple[str, ...] | Literal["geral"], texto: str, rest: str) -> dict | str | None:
+    """Registro `producao_de_efeitos_declarada`; None se o resto não for gramática fechada; `str` (motivo) se a data for
+    impossível: a frase abstém, não sai registro com `data=None` igual ao do termo relativo válido (r1, achado 8)."""
     m = _EF_REST.match(rest)
     me = _EF_FECHADO.match(m.group("ef")) if m else None
     if not m or not me:
         return None
-    return {"dispositivo_fonte": caminho, "alvos": alvos, "texto": texto, "qualificador": m.group("qual"),
-            "data": _data_iso(me) if me.group("d") or me.group("d2") else None}
+    tem_data = bool(me.group("d") or me.group("d2"))
+    data = _data_iso(me) if tem_data else None
+    if tem_data and data is None:
+        return "data_impossivel"
+    return {"dispositivo_fonte": caminho, "alvos": alvos, "texto": texto, "qualificador": m.group("qual"), "data": data}
 
 
 _EFEITOS = re.compile(r"(?P<core>.+?),?\s+(?P<efs>(?:produzindo|gerando|e\s+produzindo)(?:\s+(?:seus|os))?\s+efeitos)(?P<rest>.*)$")
@@ -379,6 +383,8 @@ def _vigor(caminho: str, o: str, c: str, i: int, suj: str, caminhos: set[str]) -
     if m:
         termo, mot = _simples(m.group("core").strip())
         ef = _efeito(caminho, "geral", o[ini + m.start("efs"):fim], m.group("rest"))
+        if isinstance(ef, str):
+            return [], [], ef
         if termo is None or ef is None:
             return [], [], mot or "efeitos_fora_da_gramatica"
         return [Clausula(caminho, "geral", termo, o[:ini + m.end("core")].rstrip())], [ef], None
@@ -398,13 +404,24 @@ def _so_efeitos(caminho: str, o: str, c: str, caminhos: set[str]) -> tuple[dict 
         if not m:
             return None
         refs = _refs(m.group("esc"), None)
-        if not refs or not set(refs) <= caminhos:
+        if not refs:
+            return None, "alvo_dos_efeitos_nao_lido"
+        escopo = caminho.rpartition("/")[0]  # "anexo-i" para "anexo-i/art9": a referência vale dentro do anexo (r1, achado 7)
+        if escopo:
+            locais = tuple(f"{escopo}/{r}" for r in refs)
+            if set(locais) <= caminhos:
+                refs = locais
+            else:  # existe só no corpo principal (ou em lugar nenhum): ambígua, nunca alvo do corpo
+                return None, "alvo_dos_efeitos_ambiguo" if set(refs) <= caminhos else "alvo_dos_efeitos_nao_lido"
+        elif not set(refs) <= caminhos:
             return None, "alvo_dos_efeitos_nao_lido"
         alvos = refs
     fim, mot = _sem_cauda(o, c, m.end(), len(c.rstrip(" .")))
     if not mot and not _concorda(c[m.end():fim], suj):
         return None, "remissao_a_outra_especie"
     ef = None if mot else _efeito(caminho, alvos, o[:fim].rstrip(), c[m.end():fim])
+    if isinstance(ef, str):
+        return None, ef
     return ef, mot or (None if ef else "efeitos_fora_da_gramatica")
 
 
