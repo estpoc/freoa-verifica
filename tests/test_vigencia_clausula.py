@@ -1296,3 +1296,24 @@ def test_caractere_invisivel_no_meio_de_vigor_nao_esconde_a_regra(inv):
 def test_caractere_invisivel_na_propria_clausula_nao_a_esconde(inv):
     r = ler_clausulas_com_marcas(ato(f"Esta Lei entra em vi{inv}gor na data de sua publi{inv}cação."), leitura_completa=True)
     assert r.marcas == () and [c.termo for c in r.clausulas] == [Termo("publicacao", None)]
+
+
+# --- revisão r1, achado 6: dispositivo sem texto útil não conta como lido ---------------------------------------------
+
+def _vazio(path: str, texto: str) -> Provision:
+    return Provision(path, path, "", redactions=[Redaction(texto, False, 0)])
+
+
+@pytest.mark.parametrize("texto", ["", "   ", "\n\t ", " ​"])
+def test_dispositivo_sem_texto_com_leitura_completa_abstem_com_motivo(texto):
+    for ds in ([_vazio("art1", texto)], [prov("art1", "Fica instituído o programa."), _vazio("art2", texto)],
+               [*ato(FRASE_PUB), _vazio("art20", texto)]):
+        r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+        assert r.clausulas == () and r.marcas == ("clausula_ilegivel",), ds
+        assert any(m == "dispositivo_sem_texto" for _, m in r.motivos)
+
+
+def test_dispositivo_sem_texto_sem_leitura_completa_nao_muda_o_que_ja_era():
+    r = ler_clausulas_com_marcas([*ato(FRASE_PUB), _vazio("art20", "  ")], leitura_completa=False)
+    assert [c.termo for c in r.clausulas] == [Termo("publicacao", None)]
+    assert ler_clausulas_com_marcas([_vazio("art1", "  ")], leitura_completa=False).clausulas == ()

@@ -600,7 +600,7 @@ def _redacoes(p: Provision, limpos: dict[str, str]) -> list[str]:
     for t in brutos:
         if isinstance(t, str) and t not in limpos:
             limpos[t] = _limpar(t)
-    return list(dict.fromkeys(limpos[t] for t in brutos if isinstance(t, str) and t.strip()))
+    return list(dict.fromkeys(limpos[t] for t in brutos if isinstance(t, str) and limpos[t]))
 
 
 def _texto_vigente(p: Provision) -> str | None:
@@ -617,6 +617,7 @@ class _Varredura:
     marcas: tuple[str, ...]
     motivos: tuple[tuple[str, str], ...]
     menciona: bool  # algum texto impede afirmar silêncio
+    sem_texto: tuple[str, ...] = ()  # caminhos dos dispositivos sem nenhum texto útil (vazio, só espaços ou só o rótulo)
 
 
 _ANEXO = re.compile(r"(?:anexo|suplemento)-")
@@ -632,6 +633,7 @@ def _varrer(dispositivos: list[Provision]) -> _Varredura:
     marcas: list[str] = []
     motivos: list[tuple[str, str]] = []
     menciona = False
+    sem_texto: list[str] = []
 
     def bloquear(caminho: str, motivo: str) -> None:
         if "clausula_ilegivel" not in marcas:
@@ -683,6 +685,8 @@ def _varrer(dispositivos: list[Provision]) -> _Varredura:
 
     for p in dispositivos:
         todos = _redacoes(p, limpos)
+        if not todos:
+            sem_texto.append(p.path)
         for t in todos:
             if not menciona and t not in memo_menciona:
                 memo_menciona[t] = _menciona_vigencia(t)
@@ -695,7 +699,7 @@ def _varrer(dispositivos: list[Provision]) -> _Varredura:
             bloquear(p.path, "texto_nao_processavel")
     if efeitos:
         marcas.append("producao_de_efeitos_declarada")
-    return _Varredura(tuple(cands), tuple(efeitos), tuple(marcas), tuple(motivos), menciona)
+    return _Varredura(tuple(cands), tuple(efeitos), tuple(marcas), tuple(motivos), menciona, tuple(sem_texto))
 
 
 BLOQUEANTES = frozenset({"clausula_ilegivel", "clausulas_multiplas"})
@@ -706,6 +710,12 @@ def ler_clausulas_com_marcas(dispositivos: list[Provision], *, leitura_completa:
     Invariante: com qualquer marca de `BLOQUEANTES`, `clausulas` é vazio."""
     v = _varrer(dispositivos)
     marcas = list(v.marcas)
+    motivos = v.motivos
+    if leitura_completa and v.sem_texto:  # dispositivo sem texto não é texto lido: nada se afirma sobre o ato (r1, achado 6)
+        if "clausula_ilegivel" not in marcas:
+            marcas.append("clausula_ilegivel")
+        motivos = (*motivos, *((c, "dispositivo_sem_texto") for c in dict.fromkeys(v.sem_texto)
+                               if (c, "dispositivo_sem_texto") not in motivos))
     clausulas: tuple[Clausula, ...] = ()
     if len(v.candidatas) > 1:
         marcas.append("clausulas_multiplas")
@@ -716,7 +726,7 @@ def ler_clausulas_com_marcas(dispositivos: list[Provision], *, leitura_completa:
             marcas.append("silencio_nao_afirmado")
         else:
             clausulas = (Clausula("", "geral", Termo("silencio", None), ""),)
-    return Leitura(clausulas, tuple(marcas), v.motivos, v.efeitos)
+    return Leitura(clausulas, tuple(marcas), motivos, v.efeitos)
 
 
 def ler_clausulas(dispositivos: list[Provision], *, leitura_completa: bool) -> list[Clausula]:
