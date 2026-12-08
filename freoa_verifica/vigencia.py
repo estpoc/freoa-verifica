@@ -603,6 +603,22 @@ def _redacoes(p: Provision, limpos: dict[str, str]) -> list[str]:
     return list(dict.fromkeys(limpos[t] for t in brutos if isinstance(t, str) and limpos[t]))
 
 
+def _anotacoes(p: Provision, limpos: dict[str, str]) -> list[str]:
+    """Texto de toda anotação de toda redação (vigente, riscada, concorrente): a fonte separa a nota do texto, e a nota pode
+    trazer a regra ("O art. 5º entra em vigor em ...") que o texto não traz (r1, achado 4)."""
+    brutos = [a.raw for r in [*p.redactions, *p.concurrent_redactions] for a in (r.annotations or [])]
+    for t in brutos:
+        if isinstance(t, str) and t not in limpos:
+            limpos[t] = _limpar(t)
+    return list(dict.fromkeys(limpos[t] for t in brutos if isinstance(t, str) and limpos[t]))
+
+
+def _prefixos(caminho: str) -> list[str]:
+    """Caminhos dos ancestrais ("art9.caput.inc1" -> "art9", "art9.caput")."""
+    partes = caminho.split(".")
+    return [".".join(partes[:i]) for i in range(1, len(partes))]
+
+
 def _texto_vigente(p: Provision) -> str | None:
     try:
         return p.current_redaction().text
@@ -650,8 +666,20 @@ def _varrer(dispositivos: list[Provision]) -> _Varredura:
     sujeitos = frozenset(m.group("suj").replace("-", " ") for p in dispositivos if isinstance(t := _texto_vigente(p), str)
                          and (m := _VIGOR.match(_canon(_limpar(t)))))
 
-    def ler_um(p: Provision, todos: list[str]) -> None:
-        bruto = _texto_vigente(p)
+    agregados = {c for c in caminhos if c + ".caput" in caminhos}
+    # Agregado sem texto vigente (revogado, ambíguo): o que a anotação dele diz vale para o `.caput` e demais descendentes.
+    agregados_indisponiveis = {p.path for p in dispositivos if p.path in agregados and _texto_vigente(p) is None}
+    # Texto dos descendentes de cada agregado: o que o agregado traz a mais é varrido à parte.
+    pools: dict[str, list[str]] = {a: [] for a in agregados}
+    if agregados:
+        for p in dispositivos:
+            for anc in _prefixos(p.path):
+                if anc in agregados:
+                    pools[anc].extend(_forma(_limpar(r.text)) for r in [*p.redactions, *p.concurrent_redactions]
+                                      if isinstance(r.text, str))
+
+    def ler_um(p: Provision, todos: list[str], indisponivel: bool = False) -> None:
+        bruto = None if indisponivel else _texto_vigente(p)
         lido = None
         if isinstance(bruto, str):
             o = _limpar(bruto)
@@ -687,14 +715,32 @@ def _varrer(dispositivos: list[Provision]) -> _Varredura:
         todos = _redacoes(p, limpos)
         if not todos:
             sem_texto.append(p.path)
-        for t in todos:
+        notas = _anotacoes(p, limpos)
+        for t in [*todos, *notas]:
             if not menciona and t not in memo_menciona:
                 memo_menciona[t] = _menciona_vigencia(t)
             menciona = menciona or memo_menciona[t]
-        if p.path + ".caput" in caminhos:
-            continue  # agregado (caput + descendentes): o caput e cada descendente são lidos como dispositivos próprios
         try:
-            ler_um(p, todos)
+            for t in notas:  # a anotação nunca é a cláusula: o radical dela, fora de menção, bloqueia
+                if t not in memo_radical:
+                    memo_radical[t] = _radical_fora_de_mencao(t, sujeitos)
+                if memo_radical[t]:
+                    bloquear(p.path, "radical_de_vigencia_em_anotacao")
+            if p.path in agregados:
+                # agregado (caput + descendentes): o caput e cada descendente são lidos como dispositivos próprios; do agregado
+                # só se varre o que os descendentes não trazem (r1, achado 3)
+                pool = " | ".join(pools[p.path])
+                for r in [*p.redactions, *p.concurrent_redactions]:
+                    for linha in str(r.text).split("\n"):
+                        f = _forma(_limpar(linha))
+                        if not f or f in pool:
+                            continue
+                        if f not in memo_radical:
+                            memo_radical[f] = _radical_fora_de_mencao(f, sujeitos)
+                        if memo_radical[f]:
+                            bloquear(p.path, "radical_de_vigencia_so_no_agregado")
+                continue
+            ler_um(p, todos, indisponivel=any(a in agregados_indisponiveis for a in _prefixos(p.path)))
         except _ERROS_DE_TEXTO:  # entrada estranha é abstenção, nunca exceção
             bloquear(p.path, "texto_nao_processavel")
     if efeitos:

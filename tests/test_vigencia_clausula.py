@@ -1318,3 +1318,77 @@ def test_dispositivo_sem_texto_sem_leitura_completa_nao_muda_o_que_ja_era():
     r = ler_clausulas_com_marcas([*ato(FRASE_PUB), _vazio("art20", "  ")], leitura_completa=False)
     assert [c.termo for c in r.clausulas] == [Termo("publicacao", None)]
     assert ler_clausulas_com_marcas([_vazio("art1", "  ")], leitura_completa=False).clausulas == ()
+
+
+# --- revisão r1, achado 4: as anotações de cada dispositivo também são varridas -----------------------------------------
+
+def _anot(path: str, texto: str, *anns: Annotation, **kw) -> Provision:
+    return Provision(path, path, "", redactions=[Redaction(texto, False, 0, list(anns))], **kw)
+
+
+@pytest.mark.parametrize("raw", [
+    "O art. 5º entra em vigor em 1º de janeiro de 2030.", "(Vigência)", "Vigora a partir de 2030.", "em vi­gor depois",
+])
+def test_anotacao_com_radical_de_vigencia_bloqueia(raw):
+    ann = Annotation("vigencia", raw)
+    r = ler_clausulas_com_marcas([_anot("art5", "Fica instituído o cadastro.", ann)], leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",), raw
+    r = ler_clausulas_com_marcas([*ato(FRASE_PUB), _anot("art6", "Fica instituído o cadastro.", ann)], leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",), raw
+
+
+def test_anotacao_em_redacao_riscada_ou_concorrente_tambem_bloqueia():
+    ann = Annotation("vigencia", "Vigência a partir de 2030")
+    riscada = Provision("art6", "art6", "", redactions=[Redaction("Texto antigo.", True, 0, [ann]), Redaction("Texto novo.", False, 1)])
+    conc = Provision("art7", "art7", "", redactions=[Redaction("Texto.", False, 0)], concurrent_redactions=[Redaction("Outro.", False, 1, [ann])])
+    for extra in (riscada, conc):
+        r = ler_clausulas_com_marcas([*ato(FRASE_PUB), extra], leitura_completa=True)
+        assert r.clausulas == () and r.marcas == ("clausula_ilegivel",)
+
+
+@pytest.mark.parametrize("raw", ["Produção de efeitos a partir de 2030", "(Efeitos)"])
+def test_anotacao_com_efeitos_impede_o_silencio(raw):
+    r = ler_clausulas_com_marcas([prov("art1", "Fica instituído."), _anot("art5", "Os recursos.", Annotation("producao_efeitos", raw))],
+                                 leitura_completa=True)
+    assert r.clausulas == () and "silencio_nao_afirmado" in r.marcas
+
+
+def test_anotacao_sem_vigencia_nao_atrapalha():
+    ann = Annotation("redacao_dada", "(Redação dada pela Lei nº 9, de 1990)")
+    r = ler_clausulas_com_marcas([*ato(FRASE_PUB), _anot("art6", "Fica instituído o cadastro.", ann)], leitura_completa=True)
+    assert [c.termo for c in r.clausulas] == [Termo("publicacao", None)] and r.marcas == ()
+
+
+# --- revisão r1, achado 3: agregado × .caput ----------------------------------------------------------------------------
+
+def test_anotacao_de_revogacao_do_agregado_vale_para_o_caput():
+    rev = Annotation("revogado", "(Revogado)", target_path="art9")
+    ds = [prov("art1", "Fica instituído o programa."), _anot("art9", FRASE_PUB, rev), prov("art9.caput", FRASE_PUB)]
+    r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",), r
+    ds2 = [prov("art1", "Fica instituído o programa."), _anot("art9", "Texto.\n§ 1º " + FRASE_PUB, rev),
+           prov("art9.caput", "Texto."), prov("art9.par1", FRASE_PUB)]
+    r = ler_clausulas_com_marcas(ds2, leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",), r
+
+
+def test_texto_so_do_agregado_e_varrido_mesmo_com_clausula_de_publicacao_em_outro_artigo():
+    ds = [prov("art1", "Fica instituído o programa."), prov("art2", "Art. 2º Fica instituído.\nEsta Lei vige a partir de 2030."),
+          prov("art2.caput", "Art. 2º Fica instituído."), prov("art9", FRASE_PUB)]
+    r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",), r
+
+
+def test_agregado_cujo_texto_os_descendentes_trazem_por_inteiro_continua_lido_uma_vez():
+    ds = [prov("art1", "Fica instituído o programa."),
+          prov("art65", "Art. 65 " + FRASE_PUB + "\n§ 1º O disposto vale.\nI - algo;"),
+          prov("art65.caput", "Art. 65 " + FRASE_PUB), prov("art65.par1", "§ 1º O disposto vale."), prov("art65.par1.inc1", "I - algo;")]
+    r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+    assert r.marcas == () and [(c.dispositivo_fonte, c.termo) for c in r.clausulas] == [("art65.caput", Termo("publicacao", None))]
+
+
+def test_anotacao_do_agregado_com_vigencia_bloqueia():
+    ds = [prov("art1", "Fica instituído o programa."), _anot("art2", "Art. 2º Fica instituído.", Annotation("vigencia", "(Vigência)")),
+          prov("art2.caput", "Art. 2º Fica instituído."), prov("art9", FRASE_PUB)]
+    r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",)
