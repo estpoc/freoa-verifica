@@ -1241,6 +1241,7 @@ def test_cada_alternativa_do_silencio_nao_afirmado(texto):
     "O art. 5º só será aplicado a partir de 1º de janeiro de 2030.", "O art. 5º só se aplica um semestre após a entrada em vigor desta Lei.",
     "Após a entrada em vigor desta Lei quanto ao art. 5º, no semestre seguinte, cessam os benefícios.",
     "O art. 5º presume-se em vigor se aprovado o regulamento.", "Esta Lei só obriga quando o decreto entrar em vigor.",
+    "Considera-se, nos termos do decreto, o regime especial em vigor.",  # o regente fica além da preposição que abre o sintagma
 ])
 def test_residuo_declarado_a_clausula_geral_passa_sem_marca(texto):
     r = ler_clausulas_com_marcas(ato(FRASE_PUB, texto), leitura_completa=True)

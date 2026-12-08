@@ -73,6 +73,12 @@ ler a frase sem adivinhar.
       regente (pulados advérbios da lista fechada e "-mente") for verbo de pôr, ter ou declarar em vigor, em qualquer flexão e
       na mesóclise (entrar, pôr, colocar, tornar, ficar, passar, começar, iniciar, permanecer, continuar, ser, estar, dever,
       poder, ir, vir, encontrar-se, manter, considerar, reputar, declarar, achar, ter, haver, dar, "por", "como");
+      a busca do regente não para no adjetivo nem no substantivo: sobe pelo sintagma ("o regime especial anterior em vigor")
+      até a preposição que o abre, e verbo de considerar, reputar, declarar, achar, encontrar, manter, ficar, permanecer,
+      continuar, passar, começar, iniciar, ser, estar, ter, haver, poder ou dever nesse trecho bloqueia ("Considera-se o
+      regime especial em vigor"; "nos termos da legislação em vigor" continua menção). Duas menções de classes distintas
+      na mesma frase (adjetivo com duração, entrada em vigor nominal ou subordinada) abstêm: a frase inteira tem de caber
+      numa forma segura (revisão r1, achado 2);
    e. duração: "prazo de vigência", "período de vigência", "durante a vigência", "na vigência d", "término da vigência"; e, só
       para o PRÓPRIO ato, "antes da / após a / a partir da / até a / desde a / durante a / anteriormente à / posteriormente à
       vigência desta/deste X", com X igual à espécie do sujeito de uma cláusula do ato e nada depois que a faça regra ("a
@@ -105,9 +111,21 @@ ler a frase sem adivinhar.
    Resíduo declarado, com ou sem demonstrativo: o silêncio passa quando a frase sobre início ou condição de aplicação não traz o
    radical nem marcador de tempo da lista: "Esta Lei não se aplica enquanto não editado o decreto", "A aplicação desta Lei
    depende de regulamentação", "O art. 5º só será exigido no exercício seguinte", "Os recursos só serão liberados depois do decreto".
+9b. Revisão r1 (Codex). (1) "vacatio", "vacatio legis" e "vacância" valem como o radical de vigência: bloqueiam toda
+    `Clausula` e impedem o silêncio. (2) Caracteres de formatação invisíveis (categoria Unicode Cf: U+00AD, espaço de largura
+    zero, marcas de direção, BOM) saem do texto antes de qualquer detecção. (3) Dispositivo sem texto útil (vazio, só espaços,
+    só invisíveis ou só o rótulo "Art. N") com `leitura_completa=True` abstém com `clausula_ilegivel` e o motivo
+    `dispositivo_sem_texto`. (4) A anotação de cada redação (vigente, riscada, concorrente) é varrida como qualquer outro texto:
+    radical de vigência fora de menção bloqueia (motivo `radical_de_vigencia_em_anotacao`) e menção a efeitos ou vigência
+    impede o silêncio. (5) Agregado sem texto vigente (revogado ou ambíguo) torna indisponíveis o `.caput` e os demais
+    descendentes (a anotação de revogação do artigo vale para eles); do agregado com texto vigente varre-se o que os
+    descendentes não trazem (motivo `radical_de_vigencia_so_no_agregado`). (6) A referência de "O art. 5º produz efeitos ..."
+    resolve no escopo de origem: no anexo, dentro do anexo; se só existe no corpo principal é ambígua (motivo
+    `alvo_dos_efeitos_ambiguo`, sem registro e com marca), nunca alvo do corpo. (7) Data impossível ("31 de fevereiro") na
+    produção de efeitos abstém a frase com o motivo `data_impossivel`.
 10. Invariante: com `clausula_ilegivel` ou `clausulas_multiplas`, `clausulas` é vazio. Duas cláusulas em dispositivos
     diferentes: `[]` e `clausulas_multiplas`. Perfil que gera `artN` (agregado com descendentes) e `artN.caput`: lê-se o
-    `.caput` e o agregado não conta de novo.
+    `.caput`, o agregado não conta de novo como cláusula e só o que ele traz a mais que os descendentes é varrido (item 9b).
 10b. Entrada fora do formato (lista que não é lista, `None`, texto que não é `str`, `headings`/`rubrica` de tipo errado) e
     dispositivo SEM nenhuma redação fazem o ato inteiro abster com `clausula_ilegivel` (motivo `entrada_fora_do_formato`), nunca silêncio.
 11. `leitura_completa` só controla o silêncio; cláusula legível é devolvida nos dois casos. Silêncio:
@@ -131,15 +149,18 @@ ler a frase sem adivinhar.
 
 ## Risco residual
 
-Risco residual que nenhuma trava fecha: a leitura só bloqueia pelo radical `vig` fora das formas da lista. (1) Regra de aplicação,
-exigibilidade ou efeitos de dispositivo escrita sem o radical, ou com o radical só como ponto de referência, NÃO bloqueia: "Esta
+Risco residual que nenhuma trava fecha: a leitura só bloqueia pelo radical `vig` (e `vacatio`/`vacância`) fora das formas da lista. (1) Regra de
+aplicação, exigibilidade ou efeitos de dispositivo escrita sem o radical, ou com o radical só como ponto de referência, NÃO bloqueia: "Esta
 Lei entra em vigor na data de sua publicação" ao lado de "O art. 5º só será aplicado a partir de 1º de janeiro de 2030" ou de "O art.
 5º só se aplica um semestre após a entrada em vigor desta Lei" sai como `publicacao` geral, sem marca. (2) Menção da lista seguida de
 qualificação com palavra fora dos marcadores (unidade que não seja dia, mês ou ano; "seguinte"; condição com se, caso, mediante, uma
 vez) passa: "Após a entrada em vigor desta Lei quanto ao art. 5º, no semestre seguinte, ...", "O art. 5º presume-se em vigor se
-aprovado o regulamento", "Esta Lei só obriga quando o decreto entrar em vigor", "Durante a vigência da vacatio, de noventa dias,
-aplica-se a lei anterior". Ampliar as listas não fecha o risco e já custa leituras reais. A `Clausula` geral não autoriza concluir
-que todo dispositivo vige ou se aplica desde o termo lido. Os exemplos são testes (`test_residuo_declarado_*`).
+aprovado o regulamento", "Esta Lei só obriga quando o decreto entrar em vigor". (3) A busca do regente de "em vigor" para na
+preposição que abre o sintagma: "Considera-se, nos termos do decreto, o regime especial em vigor" passa como menção, porque o
+verbo fica além de "do". Ampliar as listas não fecha o risco e já custa leituras reais. A `Clausula` geral não autoriza concluir
+que todo dispositivo vige ou se aplica desde o termo lido. Os exemplos são testes (`test_residuo_declarado_*`). Saíram desta lista, por
+corrigidos na revisão r1: "vacatio" e prazo de vacância, caractere invisível no meio do radical, anotação com regra, texto só do agregado,
+`.caput` de agregado revogado, dispositivo sem texto, efeitos do anexo e data impossível nos efeitos.
 
 ## Abstenções conhecidas
 
@@ -163,4 +184,4 @@ cauda (as formas que abstêm e as citações fechadas que passam); efeitos; alvo
 fechada, cada uma com a forma vizinha que bloqueia; a frase inteira decidindo a menção (advérbios, regentes, data ou condição fora
 do trecho); entradas fora do formato; desempenho (Código Civil, CVM 175 e 100 mil caracteres de exceção repetida); rubrica, títulos e anexo; as frases que não podem dar silêncio, cada uma
 isolada, e os casos de redação só riscada e de agregado; perfil com caput; invariante das marcas; textos hostis que nunca
-levantam; e fixtures reais (Lei 6.385, LGPD original e Resolução CVM 80 leem, conferidas à mão; as demais abstêm).
+levantam; e fixtures reais (Lei 6.385, LGPD original, lida pelo perfil `camara_original`, e Resolução CVM 80 leem, conferidas à mão; as demais abstêm, e o Código Civil e a CVM 175 afirmam a marca e o motivo, não só o tempo).
