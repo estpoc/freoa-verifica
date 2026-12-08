@@ -67,8 +67,14 @@ class Leitura:
 _PREFIXO_ART = re.compile(r"^art(?:igo)?\.?\s*[0-9]+\s*[oº°]?(?:-[A-Za-z])?\s*[.\-–—:]?\s*", re.I)
 
 
+def _sem_invisiveis(texto: str) -> str:
+    """Sem os caracteres de formatação (categoria Cf: hífen discricionário U+00AD, espaço de largura zero, marcas de
+    direção, BOM ...), que não aparecem na página e partiriam "vigor" ao meio (r1, achado 5)."""
+    return "".join(c for c in texto if unicodedata.category(c) != "Cf") if not texto.isascii() else texto
+
+
 def _limpar(texto: str) -> str:
-    s = unicodedata.normalize("NFC", texto).replace("‑", "-").replace("‐", "-")
+    s = unicodedata.normalize("NFC", _sem_invisiveis(texto)).replace("‑", "-").replace("‐", "-")
     s = re.sub(r"\s+", " ", s).strip()
     s = _PREFIXO_ART.sub("", s)
     return re.sub(r"^[-–—•*\s]+", "", s).strip()
@@ -467,7 +473,7 @@ _DE_OUTRO_ATO = re.compile(r"\.?[^.;:]{0,60}?\bd[aoe]s?\s+atocitado\b")
 
 def _forma(texto: str) -> str:
     """Canônico, espaços únicos, com a hifenização de fim de linha desfeita ("vi- gor")."""
-    return re.sub(r"\s+", " ", _canon(re.sub(r"(?<=\w)-\s+(?=\w)", "", unicodedata.normalize("NFC", texto)))).strip()
+    return re.sub(r"\s+", " ", _canon(re.sub(r"(?<=\w)-\s+(?=\w)", "", unicodedata.normalize("NFC", _sem_invisiveis(texto))))).strip()
 
 
 def _complemento(n: int, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:

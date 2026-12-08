@@ -1276,3 +1276,23 @@ def test_vacatio_e_vacancia_nunca_viram_silencio(texto):
 @pytest.mark.parametrize("texto", VACATIO)
 def test_vacatio_e_vacancia_bloqueiam_a_clausula_de_publicacao(texto):
     _bloqueia(texto)
+
+
+# --- revisão r1, achado 5: caracteres de formatação invisíveis (categoria Cf) saem antes de qualquer detecção --------------
+
+INVISIVEIS = ["­", "​", "‌", "‍", "⁠", "﻿", "‮"]
+
+
+@pytest.mark.parametrize("inv", INVISIVEIS)
+def test_caractere_invisivel_no_meio_de_vigor_nao_esconde_a_regra(inv):
+    texto = f"O art. 5º entra em vi{inv}gor em 1º de janeiro de 2030."
+    r = ler_clausulas_com_marcas([prov("art1", "Fica instituído o programa."), prov("art5", "Os recursos."), prov("art9", texto)],
+                                 leitura_completa=True)
+    assert r.clausulas == () and r.marcas == ("clausula_ilegivel",)
+    _bloqueia(texto)
+
+
+@pytest.mark.parametrize("inv", INVISIVEIS)
+def test_caractere_invisivel_na_propria_clausula_nao_a_esconde(inv):
+    r = ler_clausulas_com_marcas(ato(f"Esta Lei entra em vi{inv}gor na data de sua publi{inv}cação."), leitura_completa=True)
+    assert r.marcas == () and [c.termo for c in r.clausulas] == [Termo("publicacao", None)]
