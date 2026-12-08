@@ -22,7 +22,7 @@ MOTIVOS_ESPERADOS = {
     "entrada_fora_do_formato", "documento_grande_demais", "path_fora_do_limite", "documento_com_marca_do_parser", "path_repetido",
     "numeracao_fora_de_ordem", "sem_clausula_lida", "clausulas_multiplas", "clausula_fora_da_posicao", "clausula_com_filhos",
     "dispositivo_nao_lido", "texto_longo_demais", "caractere_fora_do_alfabeto", "clausula_fora_da_gramatica",
-    "prazo_numero_diverge_do_extenso", "prazo_zero", "data_impossivel", "rotulo_diverge_do_path",
+    "prazo_numero_diverge_do_extenso", "prazo_zero", "data_impossivel", "rotulo_diverge_do_path", "artigo_posterior_trata_de_vigencia",
 }
 
 
@@ -306,35 +306,89 @@ def test_texto_gigante_em_outro_dispositivo_nao_trava():
     assert r.clausula is not None and time.monotonic() - t < 60
 
 
-# --- marcas do parser -------------------------------------------------------------------------------------------------
+# --- marcas do parser: três classes fechadas -------------------------------------------------------------------------
 
-@pytest.mark.parametrize("codigo", ["TEXTO_DE_ATO_ALTERADO", "REGULAMENTO_ANEXO", "UNCERTAIN_CONTINUATION", "TRUNCATED",
-                                    "DUPLICATE_CURRENT", "ORDER", "ORPHAN_ANNOTATION", "MIXED_STRIKE", "ENCODING_FALLBACK",
-                                    "REDACAO_VIVA_VAZIA", "NOTA_NAO_RECONHECIDA", "ALVO_NOTA_INCERTO", "REVOGACAO_PARCIAL",
-                                    "CODIGO_QUE_NAO_EXISTE", ""])
-def test_qualquer_issue_fora_do_conjunto_permitido_abstem(codigo):
-    abstem(*ato(), issues=[Issue(codigo, None, "d")], motivo="documento_com_marca_do_parser")
-    abstem(*ato(), issues=[Issue(codigo, "art1", "d")], motivo="documento_com_marca_do_parser")
+def _com_marca(issue: Issue | None = None, bloco: EditorialBlock | None = None, extra=()):
+    """Ato de 5 artigos (a cláusula é o art4, o art5 é o único posterior; vizinhos: art3 e art5), com a marca dada."""
+    ds = [prov(f"art{i}", t) for i, t in enumerate(["A.", "B.", "C."], 1)] + [prov("art4", FRASE), prov("art5", "Revogam-se as disposições em contrário.")]
+    return ler(*ds, *extra, issues=[issue] if issue else [], blocos=[bloco] if bloco else [])
+
+
+@pytest.mark.parametrize("codigo", ["TEXTO_DE_ATO_ALTERADO", "REGULAMENTO_ANEXO", "TRUNCATED"])
+def test_classe_de_documento_abstem_onde_estiver(codigo):
+    for onde in ("art1", "art2", "art4", "art4.par1", "art5", None, "path-que-nao-existe"):
+        assert _com_marca(Issue(codigo, onde, "d")) == Leitura(None, "documento_com_marca_do_parser"), (codigo, onde)
+
+
+@pytest.mark.parametrize("codigo", ["VETO", "IMPEDIMENTO_DESCENDENTE", "MIXED_STRIKE", "DUPLICATE_CURRENT", "UNCERTAIN_CONTINUATION",
+                                    "ORPHAN_ANNOTATION", "ORDER", "REDACAO_VIVA_VAZIA", "NOTA_NAO_RECONHECIDA", "ALVO_NOTA_INCERTO",
+                                    "REVOGACAO_PARCIAL", "SCOPE_COLLISION", "CODIGO_QUE_NAO_EXISTE", ""])
+def test_codigo_nao_listado_ou_so_localizado_longe(codigo):
+    r = _com_marca(Issue(codigo, "art1", "d"))
+    listados = {"VETO", "IMPEDIMENTO_DESCENDENTE", "MIXED_STRIKE", "DUPLICATE_CURRENT", "UNCERTAIN_CONTINUATION", "ORPHAN_ANNOTATION"}
+    if codigo in listados:
+        assert r.clausula is not None, codigo  # classe localizada, longe da cláusula
+    else:
+        assert r == Leitura(None, "documento_com_marca_do_parser"), codigo  # código não listado: abstém em qualquer lugar
+        assert _com_marca(Issue(codigo, None, "d")) == Leitura(None, "documento_com_marca_do_parser")
+
+
+@pytest.mark.parametrize("codigo", ["VETO", "IMPEDIMENTO_DESCENDENTE", "MIXED_STRIKE", "DUPLICATE_CURRENT", "UNCERTAIN_CONTINUATION",
+                                    "ORPHAN_ANNOTATION"])
+def test_classe_localizada_impede_perto_e_nao_longe(codigo):
+    filhos = [prov("art4.par1", " "), prov("art4.caput", FRASE)]
+    # longe: dois ou mais dispositivos de distância
+    assert _com_marca(Issue(codigo, "art1", "d")).clausula is not None
+    assert _com_marca(Issue(codigo, "art2", "d")).clausula is not None
+    # no dispositivo, no descendente, no ascendente, no anterior e no posterior
+    for onde in ("art4", "art4.par1", "art4.caput", "art3", "art5"):
+        r = _com_marca(Issue(codigo, onde, "d"), extra=filhos) if onde.startswith("art4.") else _com_marca(Issue(codigo, onde, "d"))
+        assert r == Leitura(None, "documento_com_marca_do_parser"), (codigo, onde)
+    # sem localização, ou localização que não é de dispositivo do documento
+    assert _com_marca(Issue(codigo, None, "d")) == Leitura(None, "documento_com_marca_do_parser")
+    assert _com_marca(Issue(codigo, "art99", "d")) == Leitura(None, "documento_com_marca_do_parser")
+    assert _com_marca(Issue(codigo, "art4", "d", "provision")) == Leitura(None, "documento_com_marca_do_parser")
+
+
+def test_vizinho_e_o_imediatamente_anterior_ou_posterior_em_qualquer_nivel_e_seus_ascendentes():
+    ds = [prov("art1", "A."), prov("art2", "B."), prov("art2.par1", "x"), prov("art2.par1.inc1", "y"), prov("art3", FRASE),
+          prov("art4", "Fica instituído.")]
+    for onde in ("art2.par1.inc1", "art2.par1", "art2", "art4", "art3"):
+        assert ler(*ds, issues=[Issue("MIXED_STRIKE", onde, "d")]) == Leitura(None, "documento_com_marca_do_parser"), onde
+    for onde in ("art1",):
+        assert ler(*ds, issues=[Issue("MIXED_STRIKE", onde, "d")]).clausula is not None, onde
+    # o posterior é o primeiro dispositivo depois do último descendente, mesmo que seja o filho de outro artigo
+    ds2 = [prov("art1", "A."), prov("art2", FRASE), prov("art3", "B."), prov("art3.par1", "z"), prov("art3.par1.inc2", "w")]
+    assert ler(*ds2, issues=[Issue("VETO", "art3", "d")]) == Leitura(None, "documento_com_marca_do_parser")
+    assert ler(*ds2, issues=[Issue("VETO", "art3.par1", "d")]).clausula is not None
+    assert ler(*ds2, issues=[Issue("VETO", "art3.par1.inc2", "d")]).clausula is not None
+
+
+def test_classe_indiferente_so_encoding_fallback():
+    for onde in (None, "art4", "art3", "art1", "path-que-nao-existe"):
+        assert _com_marca(Issue("ENCODING_FALLBACK", onde, "decodificado como cp1252")).clausula is not None, onde
 
 
 def test_documento_em_quarentena_abstem():
-    abstem(*ato(), issues=[Issue("QUALQUER", None, "d", "document")], motivo="documento_com_marca_do_parser")
-    abstem(*ato(), issues=[Issue("VETO", None, "d", "document")], motivo="documento_com_marca_do_parser")
+    for codigo in ("QUALQUER", "VETO", "ENCODING_FALLBACK", "MIXED_STRIKE"):
+        assert _com_marca(Issue(codigo, "art1", "d", "document")) == Leitura(None, "documento_com_marca_do_parser"), codigo
 
 
-@pytest.mark.parametrize("codigo", ["VETO", "IMPEDIMENTO_DESCENDENTE"])
-def test_issue_permitida_longe_da_clausula_nao_impede(codigo):
-    assert ler(*ato(), issues=[Issue(codigo, "art1", "d"), Issue(codigo, None, "d"), Issue(codigo, "art1.par1.inc2", "d")]).clausula
-    # a mesma issue no dispositivo da cláusula, num ascendente ou num descendente dele, impede
-    for caminho in ("art3", "art3.par1", "art3.caput"):
-        abstem(*ato(), issues=[Issue(codigo, caminho, "d")], motivo="documento_com_marca_do_parser")
-
-
-def test_bloco_editorial_incerto_abstem_e_o_comum_nao():
-    assert ler(*ato(), blocos=[EditorialBlock("Brasília, 1 de janeiro", (0, 1), "editorial")]).clausula
-    assert ler(*ato(), blocos=[EditorialBlock("nota", (0, 1), "nota_camara"), EditorialBlock("x", (0, 1), "bloco_autoral_terminal")]).clausula
-    abstem(*ato(), blocos=[EditorialBlock("Excetua-se o art. 2º, que vigora em 2030.", (0, 1), "uncertain")],
-           motivo="documento_com_marca_do_parser")
+def test_bloco_incerto_adjacente_ou_sem_posicao_abstem_e_o_longe_nao():
+    def com_spans(blocos):
+        ds = [Provision(f"art{i}", f"art{i}", "", redactions=[Redaction(t, False, 0, span=(a, a + 20))])
+              for i, (t, a) in enumerate([("A.", 0), ("B.", 100), ("C.", 200), (FRASE, 300), ("Revogam-se as disposições em contrário.", 400)], 1)]
+        return ler_clausula(doc(*ds, blocos=blocos))
+    assert com_spans([EditorialBlock("x", (500, 520), "editorial")]).clausula is not None
+    assert com_spans([EditorialBlock("x", (500, 520), "uncertain")]).clausula is not None  # 80 posições depois do posterior
+    assert com_spans([EditorialBlock("x", (30, 50), "uncertain")]).clausula is not None  # distante, antes do anterior
+    assert com_spans([EditorialBlock("x", (421, 440), "uncertain")]) == Leitura(None, "documento_com_marca_do_parser")  # logo após o posterior
+    assert com_spans([EditorialBlock("x", (321, 340), "uncertain")]) == Leitura(None, "documento_com_marca_do_parser")  # após a cláusula
+    assert com_spans([EditorialBlock("x", (205, 210), "uncertain")]) == Leitura(None, "documento_com_marca_do_parser")  # dentro do anterior
+    assert com_spans([EditorialBlock("x", (), "uncertain")]) == Leitura(None, "documento_com_marca_do_parser")
+    # sem posição nos dispositivos vizinhos (span 0,0): não dá para dizer que o bloco está longe
+    assert ler(*ato(), blocos=[EditorialBlock("x", (500, 520), "uncertain")]) == Leitura(None, "documento_com_marca_do_parser")
+    assert ler(*ato(), blocos=[EditorialBlock("x", (0, 1), "nota_camara")]).clausula is not None
 
 
 def test_texto_citado_de_outro_ato_separado_pelo_parser_nao_impede():
@@ -374,22 +428,54 @@ def test_anexo_e_outros_prefixos_ficam_fora_do_corpo_principal():
            motivo="sem_clausula_lida")
 
 
-def test_so_o_ultimo_ou_o_penultimo_artigo():
+def test_so_um_dos_tres_ultimos_artigos():
     def com_n(depois: int) -> list[Provision]:
         return [prov("art1", "A."), prov("art2", "B."), prov("art3", FRASE), *[prov(f"art{4 + i}", "C.") for i in range(depois)]]
-    assert ler(*com_n(0)).clausula is not None
-    assert ler(*com_n(1)).clausula is not None
-    for n in (2, 3, 30):
+    for n in (0, 1, 2):
+        assert ler(*com_n(n)).clausula is not None, n
+    for n in (3, 4, 30):
         abstem(*com_n(n), motivo="clausula_fora_da_posicao")
     assert ler(prov("art1", FRASE)).clausula is not None
     assert ler(prov("art1", FRASE), prov("art2", "A.")).clausula is not None
+
+
+@pytest.mark.parametrize("posterior", ["Esta Lei vigora por prazo certo.", "Observado o período de vigência do art. 2º.",
+                                       "Os efeitos desta Lei retroagem.", "Mantém-se o regime em vigor até 2030.",
+                                       "EFEITOS financeiros a partir de 1º de janeiro.", "Esta Lei produz efeito imediato.",
+                                       "Vigência: 2 anos."])
+def test_artigo_posterior_que_trata_de_vigencia_ou_efeitos_abstem(posterior):
+    motivo = "artigo_posterior_trata_de_vigencia"
+    abstem(prov("art1", "A."), prov("art2", FRASE), prov("art3", posterior), motivo=motivo)
+    abstem(prov("art1", "A."), prov("art2", FRASE), prov("art3", "B."), prov("art4", posterior), motivo=motivo)
+    # o filho de um artigo posterior também conta
+    abstem(prov("art1", "A."), prov("art2", FRASE), prov("art3", "B."), prov("art3.par1", posterior), motivo=motivo)
+
+
+def test_artigo_posterior_com_candidata_abstem():
+    abstem(prov("art1", "A."), prov("art2", FRASE), prov("art3", "Esta Lei entra em vigor em 1º de janeiro de 2030."),
+           motivo="clausulas_multiplas")
+
+
+@pytest.mark.parametrize("posterior", ["Revogam-se as disposições em contrário.", "Ficam revogados: o art. 5º da Lei nº 1 e o art. 9º.",
+                                       "Brasília, 1 de janeiro de 2000."])
+def test_artigo_posterior_de_revogacao_simples_nao_impede(posterior):
+    assert ler(prov("art1", "A."), prov("art2", FRASE), prov("art3", posterior)).clausula is not None
+    assert ler(prov("art1", "A."), prov("art2", FRASE), prov("art3", "B."), prov("art4", posterior)).clausula is not None
+
+
+def test_texto_riscado_de_artigo_posterior_nao_conta_mas_o_vivo_sim():
+    riscado = Provision("art3", "art3", "", redactions=[Redaction("Vigência até 2030.", True, 0), Redaction("Ficam revogados os arts. 1º e 2º.", False, 1)])
+    assert ler(prov("art1", "A."), prov("art2", FRASE), riscado).clausula is not None
+    vivo = Provision("art3", "art3", "", redactions=[Redaction("Ficam revogados.", True, 0), Redaction("Vigência até 2030.", False, 1)])
+    abstem(prov("art1", "A."), prov("art2", FRASE), vivo, motivo="artigo_posterior_trata_de_vigencia")
 
 
 def test_o_caput_conta_como_o_proprio_artigo_na_posicao():
     ds = [prov("art1", "A."), prov("art1.caput", "A."), prov("art2", FRASE), prov("art2.caput", FRASE), prov("art3", "B."),
           prov("art3.caput", "B.")]
     assert ler(*ds).clausula == Clausula("art2.caput", PUB, "Esta Lei entra em vigor na data de sua publicação")
-    abstem(*ds, prov("art4", "C."), prov("art4.caput", "C."), motivo="clausula_fora_da_posicao")
+    assert ler(*ds, prov("art4", "C."), prov("art4.caput", "C.")).clausula is not None
+    abstem(*ds, prov("art4", "C."), prov("art4.caput", "C."), prov("art5", "D."), prov("art5.caput", "D."), motivo="clausula_fora_da_posicao")
 
 
 def test_exatamente_uma_candidata():
@@ -585,6 +671,16 @@ def test_parser_real_cauda_de_revogacao_literal_e_lida_e_a_outra_nao():
         assert ler_clausula(d).clausula is None
 
 
+def test_parser_real_linha_sem_rotulo_longe_da_clausula_nao_impede_a_leitura():
+    d = _parse("Art. 1º Fica instituído o cadastro.", PUB_ART.replace("Art. 2º", "Art. 2º"), "Art. 3º Os recursos serão geridos.",
+               "Art. 4º Revogam-se as disposições em contrário.")
+    assert ler_clausula(d).clausula is not None
+    d = _parse("Art. 1º Excetua-se o art. 2º, que vigora em 2030.", "Excetua-se o art. 2º, que vigora em 2030.", "Art. 2º Fica.",
+               "Art. 3º Fica.", PUB_ART.replace("Art. 2º", "Art. 4º"), "Art. 5º Revogam-se as disposições em contrário.")
+    r = ler_clausula(d)
+    assert r.clausula is None or r.clausula.dispositivo_fonte == "art4"
+
+
 def test_parser_real_artigo_fora_de_ordem_abstem():
     d = _parse("Art. 1º Fica instituído o cadastro.", "Art. 88. Os recursos.", PUB_ART)
     assert ler_clausula(d).clausula is None
@@ -700,16 +796,16 @@ def _leitura_real(chave: str):
 
 M = "documento_com_marca_do_parser"
 ESPERADO_REAL = {
-    "planalto_lei_10303_2001": M, "planalto_lei_10406_2002": M, "planalto_lei_14195_2021": M, "planalto_lei_14430_2022": M,
+    "planalto_lei_10303_2001": M, "planalto_lei_10406_2002": M, "planalto_lei_14195_2021": "clausula_com_filhos", "planalto_lei_14430_2022": M,
     "planalto_lei_6385_1976": M, "planalto_lei_6404_1976": M, "t38_decreto_regulamento_sintetico": M,
-    "cvm_resol_044_consolid_docx": "clausula_fora_da_gramatica", "cvm_resol_080_consolid_docx": M, "cvm_resol_160_consolid_docx": M,
-    "cvm_resol_175_consolid_docx": M, "bcb_res_cmn_4966": "clausula_com_filhos", "normas_leg_bin_lc118_original": "caractere_fora_do_alfabeto",
+    "cvm_resol_044_consolid_docx": "clausula_fora_da_gramatica", "cvm_resol_080_consolid_docx": M, "cvm_resol_160_consolid_docx": "clausula_com_filhos",
+    "cvm_resol_175_consolid_docx": "artigo_posterior_trata_de_vigencia", "bcb_res_cmn_4966": "clausula_com_filhos", "normas_leg_bin_lc118_original": "caractere_fora_do_alfabeto",
     "il3c_10406_atualizado": M, "il3c_10406_original": M, "il3c_13105_atualizado": M, "il3c_13105_original": M,
     "il3c_13709_atualizado": M, "il3c_13709_original": Clausula(
         "art65.caput", Termo("meses", 18), "Esta Lei entra em vigor após decorridos 18 (dezoito) meses de sua publicação oficial"),
     "il3c_13874_atualizado": M, "il3c_13874_original": M,
     "camara_textos_atualizado_lc123": M, "camara_textos_atualizado_lei13874": M, "camara_textos_atualizado_lei6404": M,
-    "camara_textos_original_lc123": M, "camara_textos_original_lei13874": M, "camara_textos_original_lei6404": M,
+    "camara_textos_original_lc123": M, "camara_textos_original_lei13874": M, "camara_textos_original_lei6404": "path_repetido",
 }
 
 

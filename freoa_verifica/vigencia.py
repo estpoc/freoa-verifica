@@ -8,9 +8,9 @@ cláusula lida, o resultado traz UM motivo de abstenção, de um conjunto fechad
 
 A cláusula só é lida quando, juntas, valem todas as guardas abaixo; qualquer falha é abstenção:
 1. o documento é o `ParsedDocument` do parser (tipo exato, todos os campos no tipo esperado) e cabe nos tetos;
-2. o documento não traz marca do parser (nenhuma `Issue` fora de `_ISSUES_PERMITIDAS`, nenhum bloco editorial incerto);
+2. marcas do parser em três classes fechadas (de documento, localizadas, indiferentes); as localizadas só impedem perto da cláusula;
 3. nenhum path se repete; os artigos do corpo principal (`art<N>[-<LETRA>]`, com `.caput`) estão em ordem estritamente crescente;
-4. há exatamente um dispositivo candidato no corpo principal, que é o último ou o penúltimo artigo, é o artigo inteiro ou o seu
+4. há exatamente um dispositivo candidato no corpo principal, num dos três últimos artigos (os posteriores não tratam de vigência), é o artigo inteiro ou o seu
    caput (sem filhos com texto) e, como cada ascendente, tem uma só redação, vigente, sem anotação e sem texto em branco;
 5. o texto inteiro do dispositivo casa a gramática fechada (`_CLAUSULA`), dentro do alfabeto fechado (`_ALFABETO`).
 """
@@ -29,7 +29,7 @@ MOTIVOS = frozenset({
     "entrada_fora_do_formato", "documento_grande_demais", "path_fora_do_limite", "documento_com_marca_do_parser", "path_repetido",
     "numeracao_fora_de_ordem", "sem_clausula_lida", "clausulas_multiplas", "clausula_fora_da_posicao", "clausula_com_filhos",
     "dispositivo_nao_lido", "texto_longo_demais", "caractere_fora_do_alfabeto", "clausula_fora_da_gramatica",
-    "prazo_numero_diverge_do_extenso", "prazo_zero", "data_impossivel", "rotulo_diverge_do_path",
+    "prazo_numero_diverge_do_extenso", "prazo_zero", "data_impossivel", "rotulo_diverge_do_path", "artigo_posterior_trata_de_vigencia",
 })
 
 _MAX_DISPOSITIVOS = 50_000
@@ -38,12 +38,22 @@ _MAX_SEGMENTOS = 12
 _MAX_TEXTO = 600  # a frase de vigor tem, nas capturas reais, menos de 120 caracteres
 _MAX_LISTA = 200_000
 
-# Issues do parser que não impedem a leitura. Fechado, e só com o que as capturas reais lidas mostram: a LGPD original (Câmara)
-# traz `VETO` (dispositivo vetado, sem redação normativa) e `IMPEDIMENTO_DESCENDENTE` (nota de um descendente impede o confronto do
-# agregado) em dispositivos vetados do próprio corpo; o leitor ainda abstém se a issue aponta para o dispositivo da cláusula ou
-# para um ascendente ou descendente dele. Qualquer outro código, inclusive `UNCERTAIN_CONTINUATION`, `TEXTO_DE_ATO_ALTERADO`,
-# `REGULAMENTO_ANEXO`, `DUPLICATE_CURRENT` e toda marca de truncamento ou quarentena, abstém.
-_ISSUES_PERMITIDAS = frozenset({"VETO", "IMPEDIMENTO_DESCENDENTE"})
+# Marcas do parser, em três classes FECHADAS (código fora das três = abstenção do documento inteiro).
+# (a) DE DOCUMENTO: abstêm sempre, onde estiverem. Além destes códigos, abstém toda issue com `blocking_scope == "document"` e toda
+#     issue localizada (classe b) sem `path` ou com `path` que não é de nenhum dispositivo do documento.
+_ISSUES_DE_DOCUMENTO = frozenset({"TEXTO_DE_ATO_ALTERADO", "REGULAMENTO_ANEXO", "TRUNCATED"})
+# (b) LOCALIZADAS: só impedem quando tocam a cláusula, um ascendente, um descendente ou o dispositivo imediatamente anterior ou
+#     posterior (com os ascendentes deles). Localização lida no parser:
+#     VETO, IMPEDIMENTO_DESCENDENTE, DUPLICATE_CURRENT: `path` do dispositivo (camara_legin, sempre preenchido);
+#     MIXED_STRIKE: `path` do dispositivo com texto riscado e vivo misturados (html_devices e cvm_docx, sempre preenchido);
+#     UNCERTAIN_CONTINUATION: `path` do último dispositivo antes do trecho incerto (o trecho vem logo depois dele);
+#     ORPHAN_ANNOTATION: `path` só no cvm_docx (None no html_devices: aí vira abstenção por falta de localização).
+_ISSUES_LOCALIZADAS = frozenset({"VETO", "IMPEDIMENTO_DESCENDENTE", "MIXED_STRIKE", "DUPLICATE_CURRENT", "UNCERTAIN_CONTINUATION",
+                                 "ORPHAN_ANNOTATION"})
+# (c) INDIFERENTES: `ENCODING_FALLBACK` só diz "decodificado como cp1252/latin-1" (html_devices, path None); texto corrompido seria
+#     recusado pela gramática por `fullmatch` e pelo alfabeto fechado, e dígitos ASCII não mudam entre essas codificações.
+_ISSUES_INDIFERENTES = frozenset({"ENCODING_FALLBACK"})
+_RADICAIS_POSTERIORES = ("vigor", "vigência", "vigencia", "efeito")
 
 
 @dataclass(frozen=True)
@@ -260,6 +270,39 @@ def _limpo(p: Provision) -> bool:
     return not (r.struck or r.superseded_without_strike or r.annotations) and bool(r.text.strip())
 
 
+def _ascendentes(path: str) -> list[str]:
+    """O próprio path e cada prefixo por ponto (no máximo `_MAX_SEGMENTOS`, pois os paths já foram limitados)."""
+    saida = [path]
+    while "." in path:
+        path = path.rpartition(".")[0]
+        saida.append(path)
+    return saida
+
+
+def _marca_perto(doc: ParsedDocument, ps: list[Provision], por_path: dict[str, Provision], base: str) -> bool:
+    """Há marca localizada tocando a cláusula (ou o vizinho imediato) ou bloco incerto adjacente a ela?"""
+    dentro = [k for k, p in enumerate(ps) if p.path == base or p.path.startswith(base + ".")]
+    lo, hi = min(dentro), max(dentro)
+    grupo = ps[max(lo - 1, 0):hi + 2]  # a cláusula, os descendentes e o dispositivo imediatamente anterior e posterior
+    tocados = set(_ascendentes(base))
+    for p in grupo:
+        tocados.update(_ascendentes(p.path))
+    for i in doc.issues:
+        if i.code in _ISSUES_INDIFERENTES:
+            continue
+        if i.path is None or i.path not in por_path or i.path in tocados:
+            return True
+    incertos = [b for b in doc.editorial_blocks if b.kind == "uncertain"]
+    if not incertos:
+        return False
+    spans = [r.span for p in grupo for r in p.redactions]
+    if not all(len(sp) == 2 and all(type(x) is int for x in sp) and sp[0] < sp[1] for sp in spans):
+        return True  # sem posição do vizinho: não dá para dizer que o bloco incerto está longe
+    ini, fim = min(sp[0] for sp in spans), max(sp[1] for sp in spans)
+    return any(len(b.span) != 2 or type(b.span[0]) is not int or type(b.span[1]) is not int
+               or (b.span[0] <= fim + 2 and b.span[1] >= ini - 2) for b in incertos)
+
+
 def ler_clausula(documento: ParsedDocument) -> Leitura:
     """Lê a cláusula de vigência do ato que o `documento` representa. Nenhuma entrada levanta exceção. Ver o docstring do módulo
     para o que a leitura afirma e o que NÃO afirma."""
@@ -270,9 +313,10 @@ def ler_clausula(documento: ParsedDocument) -> Leitura:
         return _nao("documento_grande_demais")
     if any(len(p.path) > _MAX_PATH or p.path.count(".") >= _MAX_SEGMENTOS for p in ps):
         return _nao("path_fora_do_limite")
-    if (any(i.code not in _ISSUES_PERMITIDAS or i.blocking_scope == "document" for i in documento.issues)
-            or any(b.kind == "uncertain" for b in documento.editorial_blocks)):
-        return _nao("documento_com_marca_do_parser")
+    for i in documento.issues:
+        if (i.code in _ISSUES_DE_DOCUMENTO or i.blocking_scope == "document"
+                or (i.code not in _ISSUES_LOCALIZADAS and i.code not in _ISSUES_INDIFERENTES)):
+            return _nao("documento_com_marca_do_parser")
     por_path = {p.path: p for p in ps}
     if len(por_path) != len(ps):
         return _nao("path_repetido")
@@ -293,14 +337,20 @@ def ler_clausula(documento: ParsedDocument) -> Leitura:
     c = candidatas[0]
     base = c.path.removesuffix(".caput")
     ordem = [a[0] for a in artigos]
-    if base not in ordem or ordem.index(base) < len(ordem) - 2:
+    if base not in ordem or ordem.index(base) < len(ordem) - 3:
         return _nao("clausula_fora_da_posicao")
+    posteriores = tuple(ordem[ordem.index(base) + 1:])
+    for p in ps:
+        if p.path.partition(".")[0] in posteriores and any(
+                _CANDIDATA.match(r.text[:300]) or any(x in r.text.lower() for x in _RADICAIS_POSTERIORES)
+                for r in [*p.redactions, *p.concurrent_redactions] if not r.struck):
+            return _nao("artigo_posterior_trata_de_vigencia")
     raiz_caput = base + ".caput"
     for p in ps:
         if p.path.startswith(base + ".") and p.path != raiz_caput and any(
                 r.text.strip() for r in [*p.redactions, *p.concurrent_redactions]):
             return _nao("clausula_com_filhos")
-    if any(i.path is not None and (i.path == base or i.path.startswith(base + ".") or c.path.startswith(i.path + ".")) for i in documento.issues):
+    if _marca_perto(documento, ps, por_path, base):
         return _nao("documento_com_marca_do_parser")
     if not _limpo(c):
         return _nao("dispositivo_nao_lido")
