@@ -420,6 +420,19 @@ _REGENTE_VERBAL = re.compile(
     r"^(?:entr|pos(?:to|ta|tos|tas)?$|pus|ponh|poe|coloc|torn|fic|pass|comec|inici|permanec|continu|ser(?:a|ao|ia|iam)?$|sao$|foi"
     r"|for$|fosse|sej|esta|estiv|dev|pod|vai$|vao$|vem$|vier|e$|encontr|mant|reman|consider|reput|declar|ach(?:a|am|ar|ado)?$"
     r"|ter$|tem$|tera|terao|ha$|hav|dar$|da$|dao$|dad|tid|por$|como$)")
+# Verbo que põe, tem ou declara algo em vigor, em QUALQUER ponto da frase antes do adjetivo (r1, achado 2): "Considera-se o
+# regime especial em vigor". Só formas inequívocas: palavras funcionais ("e", "da", "por", "como", "esta") ficam de fora.
+_VERBO_ATRAS = re.compile(
+    r"^(?:consider(?:a|am|ou|ar|ara|arao|ado|ada|ados|adas|ando)|reput(?:a|am|ou|ar|ara|arao|ado|ada|ados|adas|ando)"
+    r"|declar(?:a|am|ou|ar|ara|arao|ado|ada|ados|adas|ando)|ach(?:a|am|ar|ara|arao|ado|ando)|encontr(?:a|am|ar|ara|arao|ado|ando)"
+    r"|mant(?:em|er|era|erao|ido|ida|idos|idas|endo)|fic(?:a|am|ar|ara|arao|aria|ou|ando)|permanec(?:e|em|er|era|erao|endo)"
+    r"|continu(?:a|am|ar|ara|arao|ou|ando)|pass(?:a|am|ar|ara|arao|ou|ando)|comec(?:a|am|ar|ara|arao|ou|ando)"
+    r"|inici(?:a|am|ar|ara|arao|ou|ando)|ser|sera|serao|seria|sao|foi|foram|for|fosse|sejam|seja|estao|estar|estara|estarao"
+    r"|estaria|estando|estiv\w*|ter|tem|tera|terao|teria|tendo|tido|tida|tidos|tidas|havera|haverao|vai|vao|vem|vier"
+    r"|pode|podem|podera|poderao|poder|deve|devem|devera|deverao|dever|deveria)$")
+# Preposições que abrem um complemento: a busca do regente de "em vigor" não passa por elas ("nos termos da legislação em vigor").
+_PREPOSICOES = frozenset("de da do dos das em na no nas nos pela pelo pelas pelos com para por ao aos sobre sob perante entre "
+                         "ate apos desde segundo conforme mediante".split())
 # Forma de entrar, pôr ou colocar em qualquer ponto da frase antes do adjetivo.
 _ENTRAR_ANTES = re.compile(r"\b(?:entr(?:a|am|ar|ara|arao|ando|ou|e|em|aria|ariam|aram|arem|armos|ava|avam|asse|assem|ad[oa]s?)"
                            r"|por(?:a|ao|ia|iam)|pos(?:to|ta|tos|tas)?|pus\w*|ponh\w*|poe|poem"
@@ -499,6 +512,14 @@ def _adjetivo_ok(cs: str, m: re.Match, entrar: re.Match | None) -> bool:
         return False
     if not antes[-1:].isalpha():  # vírgula, parêntese ou número antes: não é substantivo regido
         return False
+    # a busca do regente não para no adjetivo nem no substantivo: sobe pelo sintagma ("o regime especial anterior") até a
+    # preposição que o abre; verbo de pôr, ter ou declarar em vigor nesse trecho bloqueia
+    oracao = re.split(r"[.;:]", antes)[-1]
+    for tok in reversed(re.findall(r"[a-z]+(?:-[a-z]+)*", oracao)):
+        if tok in _PREPOSICOES:
+            break
+        if any(_VERBO_ATRAS.match(parte) for parte in tok.split("-")):
+            return False
     for tok in reversed(re.findall(r"[a-z]+(?:-[a-z]+)*", antes[-80:])):
         if tok in _ADVERBIOS or tok.endswith("mente"):
             continue
@@ -532,6 +553,8 @@ def _spans_de_mencao(cs: str, sujeitos: frozenset[str]) -> list[tuple[int, int]]
     de_ato += [m.span() for m in _VIGENCIA_DO_ATO.finditer(cs) if _norm_especie(m.group(1)) in sujeitos]
     entrar = _ENTRAR_ANTES.search(cs)  # uma busca por texto
     adjetivo = [m.span() for m in _ADJETIVO.finditer(cs) if _adjetivo_ok(cs, m, entrar)]
+    if adjetivo and (duracao or de_ato or de_outro):  # duas menções de classes distintas: a frase não é forma segura (r1, achado 2)
+        adjetivo = []
     todos = [*duracao, *de_ato, *de_outro, *adjetivo]
     if todos:
         fora = " ".join(cs[a:b] for a, b in _complemento(len(cs), [*todos, *comando]))

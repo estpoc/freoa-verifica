@@ -1392,3 +1392,30 @@ def test_anotacao_do_agregado_com_vigencia_bloqueia():
           prov("art2.caput", "Art. 2º Fica instituído."), prov("art9", FRASE_PUB)]
     r = ler_clausulas_com_marcas(ds, leitura_completa=True)
     assert r.clausulas == () and r.marcas == ("clausula_ilegivel",)
+
+
+# --- revisão r1, achado 2: o regente de "em vigor" se busca na frase, não só na palavra anterior ----------------------------
+
+@pytest.mark.parametrize("texto", [
+    "Considera-se o regime especial em vigor por ocasião da entrada em vigor do Decreto nº 10.",
+    "Considera-se o regime especial em vigor.", "Reputa-se o regime transitório e especial em vigor.",
+    "Declara-se o novo regime especial em vigor.", "Mantém-se o regime especial anterior em vigor.",
+    "O art. 5º considera-se, assim, o regime geral em vigor.", "Fica o regime especial anterior em vigor.",
+])
+def test_regente_de_em_vigor_atras_de_substantivo_e_adjetivo_bloqueia(texto):
+    _bloqueia(texto)
+
+
+@pytest.mark.parametrize("texto", [
+    "A legislação em vigor será aplicada desde a entrada em vigor desta Lei.",
+    "Os atos praticados durante a vigência do contrato seguem a legislação em vigor.",
+    "As normas vigentes valem antes da vigência desta Lei.",
+])
+def test_duas_mencoes_na_mesma_frase_abstem(texto):
+    _bloqueia(texto)
+
+
+@pytest.mark.parametrize("texto", ["A legislação em vigor continua aplicável.", "As normas vigentes são mantidas.",
+                                   "Os contratos regem-se pela legislação ora em vigor."])
+def test_adjetivo_sem_regente_verbal_antes_continua_menção(texto):
+    _passa(texto)
