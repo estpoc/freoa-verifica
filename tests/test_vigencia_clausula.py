@@ -639,12 +639,22 @@ def _doc(chave: str, perfil: str):
     corpo = load_fixture(chave)
     if perfil == "planalto":
         return parse_planalto(corpo, base_url="https://www.planalto.gov.br/ccivil_03/leis/")
-    return parse_camara_legin(corpo.decode("utf-8", "replace"))
+    if perfil == "camara_original":  # a URL da captura ("...-publicacaooriginal-...") é o que seleciona o perfil original
+        import json
+
+        from tests.fixture_util import FIXTURES_DIR
+        url = json.loads((FIXTURES_DIR / "camara_legin" / f"{chave}.captura.json").read_text(encoding="utf-8"))["url_final"]
+        doc = parse_camara_legin(corpo.decode("utf-8", "replace"), base_url=url)
+        assert doc.profile == "camara_original"
+        return doc
+    doc = parse_camara_legin(corpo.decode("utf-8", "replace"))
+    assert doc.profile == "camara_atualizado"
+    return doc
 
 
 def test_fixture_real_lgpd_original_meses_18():
     # art63 diz "até a data de entrada em vigor desta Lei": menção; o art65 é lido (conferido à mão no texto original)
-    r = ler_clausulas_com_marcas(_doc("il3c_13709_original", "camara").provisions, leitura_completa=True)
+    r = ler_clausulas_com_marcas(_doc("il3c_13709_original", "camara_original").provisions, leitura_completa=True)
     assert r.marcas == () and r.clausulas == (Clausula(
         "art65.caput", "geral", Termo("meses", 18), "Esta Lei entra em vigor após decorridos 18 (dezoito) meses de sua publicação oficial"),)
 
@@ -1023,6 +1033,8 @@ def test_codigo_civil_e_cvm_175_abstem_depressa_e_sem_repeticao():
         t = time.monotonic()
         r = ler_clausulas_com_marcas(ds, leitura_completa=True)
         assert time.monotonic() - t < 10
+        assert r.clausulas == () and r.marcas == ("clausula_ilegivel",)  # abstém: nada de silêncio nem de cláusula
+        assert "radical_de_vigencia_fora_da_clausula" in {m for _, m in r.motivos}
         assert len(set(r.motivos)) == len(r.motivos)  # sem repetição, na ordem da primeira ocorrência
 
 
