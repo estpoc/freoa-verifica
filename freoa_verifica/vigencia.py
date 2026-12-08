@@ -404,7 +404,8 @@ def _so_efeitos(caminho: str, o: str, c: str, caminhos: set[str]) -> tuple[dict 
 
 # --- detectores amplos --------------------------------------------------------------------------------------------
 # Radical de vigência: vigor, vigora, vigência, vigente, viger, vige, vigendo ...
-_RADICAL = re.compile(r"\bvig(?:or|enc|ent|er|ir|end|ind)\w*|\bvige?m?\b")
+# "vacatio" e "vacância" nomeiam o prazo antes da vigência: contam como o radical (r1, achado 1).
+_RADICAL = re.compile(r"\bvig(?:or|enc|ent|er|ir|end|ind)\w*|\bvige?m?\b|\bvacatio\b|\bvacanc\w*")
 # Palavras que o adjetivo "em vigor"/"vigente" pode pular antes do regente (advérbios): lista fechada e "-mente".
 _ADVERBIOS = frozenset("tambem ja so somente apenas ainda mesmo entao nao nunca sempre nem quase logo se lhe agora".split())
 # Regente verbal do adjetivo (primeira parte da palavra, sem a mesóclise "ter-se-a"): pôr em vigor, ou tê-lo, declará-lo ou
@@ -552,7 +553,7 @@ def _radical_fora_de_mencao(texto: str, sujeitos: frozenset[str] = frozenset()) 
 
 
 # Silêncio: nenhum texto do ato pode trazer o radical de vigência, efeitos, eficácia, execução ou marcador temporal.
-_SIL_SEMPRE = re.compile(r"\bvig|efeito|\bimediat|\bsua\s+publica|\bd(?:esta|este)\s+[a-z]+\s+publica|\befic|retroag|execu|\ba\s+partir\s+d|\ba\s+contar\s+d|\bdesde\b"
+_SIL_SEMPRE = re.compile(r"\bvig|\bvacatio\b|\bvacanc|efeito|\bimediat|\bsua\s+publica|\bd(?:esta|este)\s+[a-z]+\s+publica|\befic|retroag|execu|\ba\s+partir\s+d|\ba\s+contar\s+d|\bdesde\b"
                          r"|\bdepois\s+d[ae]?\b[^.;]{0,80}publicad|\bapos\b[^.;]{0,80}publica")
 _SIL_COM_TEMPO = re.compile(r"\baplic|\bobrig|\bexig|\bval(?:er|e|era|erao|em)\b")
 # Frase cujo sujeito é o próprio ato ("Esta Lei ...", "A presente Resolução ...") e trata de publicação, início, validade,

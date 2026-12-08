@@ -1229,7 +1229,6 @@ def test_cada_alternativa_do_silencio_nao_afirmado(texto):
     "O art. 5º só será aplicado a partir de 1º de janeiro de 2030.", "O art. 5º só se aplica um semestre após a entrada em vigor desta Lei.",
     "Após a entrada em vigor desta Lei quanto ao art. 5º, no semestre seguinte, cessam os benefícios.",
     "O art. 5º presume-se em vigor se aprovado o regulamento.", "Esta Lei só obriga quando o decreto entrar em vigor.",
-    "Durante a vigência da vacatio, de noventa dias, aplica-se a lei anterior.",
 ])
 def test_residuo_declarado_a_clausula_geral_passa_sem_marca(texto):
     r = ler_clausulas_com_marcas(ato(FRASE_PUB, texto), leitura_completa=True)
@@ -1256,3 +1255,24 @@ def test_texto_de_100_mil_caracteres_com_adjetivo_ou_parentese_e_rapido(texto):
     r = ler_clausulas_com_marcas(ato(FRASE_PUB, texto), leitura_completa=True)
     assert time.monotonic() - t < 5
     assert r.marcas in ((), ("clausula_ilegivel",))
+
+
+# --- revisão r1, achado 1: vacatio e prazo de vacância nunca viram silêncio nem cláusula sem marca -----------------------
+
+VACATIO = [
+    "A vacatio legis será de noventa dias.", "A vacância será de noventa dias.", "O prazo de vacância é de 3 meses.",
+    "Haverá vacatio legis de um ano.", "A vacatio legis do art. 5º será de noventa dias.", "Noventa dias de vacatio.",
+    "Durante a vigência da vacatio, de noventa dias, aplica-se a lei anterior.",  # era resíduo declarado; agora bloqueia
+]
+
+
+@pytest.mark.parametrize("texto", VACATIO)
+def test_vacatio_e_vacancia_nunca_viram_silencio(texto):
+    for ds in ([prov("art1", texto)], [prov("art1", "Fica instituído o programa."), prov("art2", texto)]):
+        r = ler_clausulas_com_marcas(ds, leitura_completa=True)
+        assert r.clausulas == () and "clausula_ilegivel" in r.marcas, texto
+
+
+@pytest.mark.parametrize("texto", VACATIO)
+def test_vacatio_e_vacancia_bloqueiam_a_clausula_de_publicacao(texto):
+    _bloqueia(texto)
