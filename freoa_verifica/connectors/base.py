@@ -120,7 +120,8 @@ class CandidateList(list):
         super().__init__(items)
         self.total = None if total is None else max(total, len(self))
         self.total_exato = total_exato if self.total is not None else None
-        # Motivo estável de parcialidade que não é truncamento (ex.: contador_divergente, laco_paginacao).
+        # Motivo estável de parcialidade: contador_divergente, laco_paginacao (CVM);
+        # soma_divergente, truncamento, identidade_repetida, total_variavel (BCB).
         self.parcial_motivo = parcial_motivo
 
     @property
@@ -191,7 +192,7 @@ def sob_guarda(fn):
 
 
 # Métodos que podem chegar à rede: chamados diretamente (sem a fachada), cada um abre a própria guarda (FIX17/F-23).
-ENTRADAS_DE_REDE = ("health", "search", "resolve", "fetch", "fetch_situacao", "sync", "package_show")
+ENTRADAS_DE_REDE = ("health", "search", "search_paginado", "resolve", "fetch", "fetch_situacao", "sync", "package_show")
 
 
 class Connector(ABC):

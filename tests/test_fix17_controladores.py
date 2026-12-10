@@ -115,6 +115,9 @@ ATAS = [
 def _busca_controlada(monkeypatch, cls, cands):
     """A busca devolve dois candidatos sem rede; o download de cada um passa pelo transporte real."""
     monkeypatch.setattr(cls, "search", lambda self, q, **kw: CandidateList(list(cands), total=len(cands)))
+    if hasattr(cls, "search_paginado"):  # o serviço usa o percurso paginado quando o conector o tem
+        monkeypatch.setattr(cls, "search_paginado",
+                            lambda self, q, **kw: CandidateList(list(cands), total=len(cands), total_exato=True))
 
 
 # --- controladores da fachada -----------------------------------------------------------------------------------
