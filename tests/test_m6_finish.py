@@ -117,10 +117,12 @@ def test_stj_monthly_resource_limit_cache_and_proof(tmp_path, monkeypatch):
         body = json.dumps({'success':True, 'result':{'resources':resources}}).encode() if 'package_show' in url else json.dumps([{'id':url.rsplit('/',1)[-1]+'-'+str(i),'ementa':'EMENTA '+str(i)} for i in range(3)]).encode()
         return Response(url,url,200,{},body,hashlib.sha256(body).hexdigest(),datetime.now(timezone.utc).isoformat(),[],'application/json')
     monkeypatch.setattr(stj, 'connector_fetch', response)
+    # defeito 65: package_show (API vetada) simulado como a listagem que o substituirá (Task 0.1 da 1.5.0)
+    monkeypatch.setattr(stj.StjConnector, 'package_show', lambda self, pid: {'resources': resources})
     with Verifica(tmp_path) as svc:
         c=svc._get('stj'); c.sync_state=SyncState(svc.conn)
         assert c.sync(orgaos=['pkg'],max_itens=2) == 24
-        assert len(calls) == 13
+        assert len(calls) == 12
         assert not any('archive' in u for u in calls)
         before=len(calls)
         assert c.sync(orgaos=['pkg'],max_itens=2) == 0
@@ -148,27 +150,19 @@ def test_bench_supports_false_decision_without_changing_gold(tmp_path):
     assert result['casos'][0]['resultado']['citacoes'][0]['status'] == 'indisponivel'
 
 
-def test_stj_cache_reopens_and_expires(tmp_path, monkeypatch):
+def test_stj_api_vetada_recusa_sem_rede_nem_cache(tmp_path, monkeypatch):
+    # defeito 65: robots de dadosabertos.web.stj.jus.br veta /api/; recusa antes da rede, mesmo com cache gravado
     import freoa_verifica.connectors.stj as stj
-    from freoa_verifica.transport import Response
-    from datetime import datetime, timezone
+    from freoa_verifica.connectors.base import Unavailable
     calls=[]
-    def response(url, **kwargs):
-        calls.append(url)
-        body=b'{"success":true,"result":{"resources":[]}}'
-        return Response(url,url,200,{},body,hashlib.sha256(body).hexdigest(),datetime.now(timezone.utc).isoformat(),[],'application/json')
-    monkeypatch.setattr(stj,'connector_fetch',response)
+    monkeypatch.setattr(stj,'connector_fetch',lambda url, **kw: calls.append(url))
     with Verifica(tmp_path) as svc:
         c=svc._get('stj'); c.sync_state=SyncState(svc.conn)
-        c.package_show('pkg')
-    with Verifica(tmp_path) as svc:
-        c=svc._get('stj'); c.sync_state=SyncState(svc.conn)
-        c.package_show('pkg')
-        assert len(calls)==1
-        svc.conn.execute("UPDATE sync_state SET updated_at='2000-01-01T00:00:00+00:00'")
-        svc.conn.commit()
-        c.package_show('pkg')
-        assert len(calls)==2
+        c.sync_state.set('stj_cache','package_show:pkg','metadados',payload={'result':{'resources':[]}})
+        with pytest.raises(Unavailable) as exc:
+            c.package_show('pkg')
+        assert exc.value.reason == stj.ROBOTS_VETA_API
+        assert calls == []
 
 
 def test_no_requeue_in_run_and_terminal_reason_preserved(tmp_path, monkeypatch, captura_legada_simulada):

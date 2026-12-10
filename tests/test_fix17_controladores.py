@@ -152,8 +152,20 @@ def _verificar_citacao(svc, monkeypatch):
     assert consultadas and all(c["categoria"] == "ambiental_desafio" for c in consultadas), consultadas
 
 
+def _listagem_stj_simulada(monkeypatch):
+    """Defeito 65: a API do portal (vetada pelo robots) sai; a listagem simulada (Task 0.1 da 1.5.0) entrega um
+    recurso mensal em /dataset/, que é o primeiro pedido de rede do sync e recebe o desafio."""
+    from datetime import datetime, timezone
+
+    mes = datetime.now(timezone.utc).strftime("%Y%m")
+    recurso = {"id": "r1", "name": f"{mes}28.json", "format": "JSON",
+               "url": "https://dadosabertos.web.stj.jus.br/dataset/r1/resource/r1/download/r1.json"}
+    monkeypatch.setattr(StjConnector, "package_show", lambda self, pid: {"resources": [recurso]})
+
+
 def _sincronizar_stj(svc, monkeypatch, tmp_path):
     monkeypatch.setattr(service, "registry", lambda: {"stj": StjConnector})
+    _listagem_stj_simulada(monkeypatch)
     conn = StjConnector(db_path=tmp_path / "stj.db")
     conn.sync_state = SyncState(svc.conn)  # estado de uma semente anterior na mesma instância (cenário do auditor)
     svc._connectors["stj"] = conn
@@ -183,7 +195,8 @@ def test_controlador_para_a_fonte_apos_captcha_e_declara(rede, monkeypatch, tmp_
 # --- conectores chamados diretamente (sem a fachada) ------------------------------------------------------------
 
 
-def test_stj_sync_com_estado_nao_segue_para_outro_pacote(rede, tmp_path):
+def test_stj_sync_com_estado_nao_segue_para_outro_pacote(rede, monkeypatch, tmp_path):
+    _listagem_stj_simulada(monkeypatch)
     db = sqlite3.connect(":memory:")
     from freoa_verifica.store.db import apply_migrations
 
@@ -195,7 +208,46 @@ def test_stj_sync_com_estado_nao_segue_para_outro_pacote(rede, tmp_path):
                   precedentes=True)
     assert ei.value.categoria == "ambiental_desafio" and ei.value.evidencia
     assert rede() == Counter({"dadosabertos.web.stj.jus.br": 1})
+    # defeito 65: a listagem é local (simulada); o desafio vem no primeiro recurso e o sync não segue adiante
+    assert [k for k, _ in conn.last_failures] == ["resource:r1:None"]
+
+
+
+def test_stj_sync_listagem_com_desafio_nao_segue(monkeypatch, tmp_path):
+    """Auditoria da 0106 (achado 1): desafio na listagem interrompe o sync; nenhum pacote, recurso ou precedente
+    seguinte é consultado."""
+    import freoa_verifica.connectors.stj as stj
+
+    db = sqlite3.connect(":memory:")
+    from freoa_verifica.store.db import apply_migrations
+
+    apply_migrations(db)
+    listados: list[str] = []
+
+    def listagem(self, pid):
+        listados.append(pid)
+        raise Unavailable("desafio", categoria="ambiental_desafio", evidencia={"status": 403})
+
+    monkeypatch.setattr(StjConnector, "package_show", listagem)
+    monkeypatch.setattr(stj, "connector_fetch", lambda url, **kw: pytest.fail(f"pedido inesperado: {url}"))
+    conn = StjConnector(db_path=tmp_path / "stj.db")
+    conn.sync_state = SyncState(db)
+    with pytest.raises(Unavailable) as ei:
+        conn.sync(orgaos=["espelhos-de-acordaos-corte-especial", "espelhos-de-acordaos-primeira-secao"],
+                  precedentes=True)
+    assert ei.value.categoria == "ambiental_desafio"
+    assert listados == ["espelhos-de-acordaos-corte-especial"]
     assert [k for k, _ in conn.last_failures] == ["package:espelhos-de-acordaos-corte-especial"]
+
+
+def test_stj_health_robots_nao_e_ok(monkeypatch, tmp_path):
+    """Auditoria da 0106 (achado 2): sem consulta, a sonda negativa não se declara ok."""
+    import freoa_verifica.connectors.stj as stj
+
+    monkeypatch.setattr(stj, "connector_fetch", lambda url, **kw: pytest.fail(f"pedido inesperado: {url}"))
+    c = StjConnector(db_path=tmp_path / "indice-vazio.db")  # sem índice local: a sonda de documento iria à API
+    relatorio = c.health()
+    assert all(p.status != "ok" for p in relatorio.probes), relatorio.probes
 
 
 @pytest.mark.parametrize("cid", sorted(registry()))
