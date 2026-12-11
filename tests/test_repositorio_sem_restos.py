@@ -22,6 +22,7 @@ def caminhos_proibidos(caminhos: list[str]) -> list[str]:
     return proibidos
 
 
+@pytest.mark.repositorio
 def test_filtro_pega_restos_e_poupa_o_resto() -> None:
     entrada = [
         ".auditoria-tmp/a/registro.key",
