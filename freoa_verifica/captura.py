@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -136,7 +136,77 @@ def _plano_tjsp(consulta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_CONSULTAS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {"tjdft": _plano_tjdft, "tjsp": _plano_tjsp}
+_STJ_HOST = "dadosabertos.web.stj.jus.br"
+_STJ_CONJUNTO = "integras-de-decisoes-terminativas-e-acordaos-do-diario-da-justica"
+_STJ_CAMINHO_CONJUNTO = f"/dataset/{_STJ_CONJUNTO}"
+# UUID do conjunto de íntegras na listagem do portal; o ÚNICO que o plano de íntegras aceita (o roteiro usa esta constante).
+# Outro conjunto do mesmo portal, de UUID bem formado, daria um recurso real que não é de íntegras (os espelhos, por exemplo).
+STJ_INTEGRAS_CONJUNTO_UUID = "a2cd85cc-1391-4ebc-aeed-a45dd75a7987"
+_STJ_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_STJ_ARQUIVOS = (  # as quatro formas de nome do recurso: o prefixo só combina com a extensão certa
+    re.compile(r"(?:metadados)?([0-9]{8})\.json"), re.compile(r"(?:textos)?([0-9]{8})\.zip"))
+_STJ_MIMES_PAGINA = frozenset({"text/html"})
+# Só os tipos que os recibos reais mostram (os 4 JSON: `application/json`; os 4 ZIP: `application/zip`) E que o leitor aceita:
+# `ler_pacote` recusa JSON sob `application/octet-stream` (`metadados_nao_utf8`), logo o plano também não o admite.
+_STJ_MIMES_JSON = frozenset({"application/json"})
+_STJ_MIMES_ZIP = frozenset({"application/zip"})
+_STJ_TETO_PAGINA = 10 * 1024 * 1024
+_STJ_TIMEOUT_PAGINA = 300.0  # downloads ficam no padrão do instrumento (60 s)
+_STJ_TETO_ARQUIVO = 2 * 1024 * 1024  # fixture pequena: arquivo maior que isto o instrumento recusa
+# Todo pedido de rede da captura `stj` (por consulta, por `--url`, com ou sem sonda) passa por `StjPortao`: robots do portal
+# lido e guardado antes do primeiro pedido, caminho decidido pela política, 10 s por host (ou o `Crawl-Delay`, se maior),
+# serializado entre processos, e teto diário de pedidos (decisão 0106 e orçamento do projeto).
+_STJ_CONSULTA_PAGINA = frozenset({"alvo"})
+_STJ_CONSULTA_RECURSO = frozenset({"alvo", "conjunto", "recurso", "arquivo"})
+
+
+def _plano_stj_integras(consulta: dict[str, Any]) -> dict[str, Any]:
+    """Um GET ao portal de dados abertos do STJ, em uma de duas formas fechadas; nunca `/api/` (o robots do portal veta).
+
+    `{"alvo": "conjunto"}`: a página HTML do conjunto de íntegras. `{"alvo": "recurso", "conjunto": <uuid>,
+    "recurso": <uuid>, "arquivo": <nome>}`: o download de um recurso DO CONJUNTO DE ÍNTEGRAS (`conjunto` tem de ser
+    `STJ_INTEGRAS_CONJUNTO_UUID`; outro conjunto recusa antes da rede), com `<nome>` em `metadadosAAAAMMDD.json`,
+    `AAAAMMDD.json`, `AAAAMMDD.zip` ou `textosAAAAMMDD.zip`. A URL é montada aqui a partir das partes validadas, nunca
+    recebida pronta; o transporte recebe o caminho exato como único prefixo e nenhum redirecionamento é seguido.
+    """
+    alvo = consulta.get("alvo")
+    if alvo == "conjunto" and set(consulta) == _STJ_CONSULTA_PAGINA:
+        caminho, mimes, teto, extensao = _STJ_CAMINHO_CONJUNTO, _STJ_MIMES_PAGINA, _STJ_TETO_PAGINA, ".html"
+    elif alvo == "recurso" and set(consulta) == _STJ_CONSULTA_RECURSO:
+        conjunto, recurso, arquivo = consulta["conjunto"], consulta["recurso"], consulta["arquivo"]
+        if not all(isinstance(v, str) for v in (conjunto, recurso, arquivo)):
+            raise ValueError("consulta stj: conjunto, recurso e arquivo são texto")
+        if not (_STJ_UUID.fullmatch(conjunto) and _STJ_UUID.fullmatch(recurso)):
+            raise ValueError("consulta stj: conjunto e recurso são UUID em minúsculas")
+        if conjunto != STJ_INTEGRAS_CONJUNTO_UUID:
+            raise ValueError("consulta stj: o conjunto não é o conjunto de íntegras do plano")
+        achado = next((m for m in (r.fullmatch(arquivo) for r in _STJ_ARQUIVOS) if m), None)
+        if achado is None:
+            raise ValueError("consulta stj: arquivo fora de metadadosAAAAMMDD.json, AAAAMMDD.json, AAAAMMDD.zip, textosAAAAMMDD.zip")
+        dia = achado.group(1)
+        try:
+            date(int(dia[:4]), int(dia[4:6]), int(dia[6:]))
+        except ValueError as exc:
+            raise ValueError("consulta stj: data do arquivo inexistente") from exc
+        zip_ = arquivo.endswith(".zip")
+        caminho = f"/dataset/{conjunto}/resource/{recurso}/download/{arquivo}"
+        mimes = _STJ_MIMES_ZIP if zip_ else _STJ_MIMES_JSON
+        teto, extensao = _STJ_TETO_ARQUIVO, ".zip" if zip_ else ".json"
+    else:
+        raise ValueError('consulta stj: {"alvo": "conjunto"} ou {"alvo": "recurso", "conjunto", "recurso", "arquivo"}')
+    url = f"https://{_STJ_HOST}{caminho}"
+    return {
+        "url": url, "metodo": "GET", "parametros": dict(consulta),
+        "etapas": [{"url": url, "metodo": "GET", "body": None, "headers": {}}],
+        "hosts": frozenset({_STJ_HOST}), "path_prefixes": {_STJ_HOST: (caminho,)}, "mimes": mimes,
+        "max_bytes": teto, "max_redirects": 0, "extensao": extensao,
+        **({"timeout": _STJ_TIMEOUT_PAGINA} if alvo == "conjunto" else {}),  # a página monta ~2.700 recursos
+    }
+
+
+_CONSULTAS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "tjdft": _plano_tjdft, "tjsp": _plano_tjsp, "stj": _plano_stj_integras,
+}
 
 
 def _plano_get(
@@ -203,7 +273,8 @@ def _planejar(conector: str, consulta: dict[str, Any] | None, url: str | None) -
     exigir_nova_captura(conector)
     plano.setdefault("path_prefixes", classe.path_prefixes)
     plano.setdefault("mimes", classe.mimes)
-    plano.update(hosts=classe.hosts, user_agent=classe.user_agent)
+    plano.setdefault("hosts", classe.hosts)
+    plano.update(user_agent=classe.user_agent)
     if conector == "normas_leg":
         from freoa_verifica.connectors.normas_leg import admitir
         admitir(url)
@@ -254,8 +325,21 @@ def _planejar_sonda(
     return plano
 
 
+_dormir = time.sleep  # indireção para os testes (a espera de 10 s do portão `stj` não pode custar 10 s de teste)
+
+
+def _novo_relogio():
+    from freoa_verifica.connectors.camara_estado import Relogio
+
+    class RelogioDaCaptura(Relogio):
+        def sleep(self, segundos: float) -> None:
+            _dormir(segundos)
+
+    return RelogioDaCaptura()
+
+
 @sob_guarda  # etapas da mesma captura: identidade efetiva e bloqueio por host (garantia estrutural 1, FIX18)
-def _buscar(plano: dict[str, Any], ua_modo: str):
+def _buscar(plano: dict[str, Any], ua_modo: str, ao_pedir: Callable[[], None] | None = None):
     # Só as recusas das fontes barradas: HOSTS_RECUSADOS também contém pendências documentais
     # de outras fontes, cujo tratamento próprio (por exemplo, nível B) permanece intacto.
     barrados = {h: motivo for h, motivo in HOSTS_RECUSADOS.items() if motivo in FONTES_BARRADAS.values()}
@@ -269,19 +353,44 @@ def _buscar(plano: dict[str, Any], ua_modo: str):
     sessao = Session() if plano.get("sessao") else None
     kw: dict[str, Any] = {
         "hosts": hosts, "path_prefixes": plano["path_prefixes"], "mimes": plano["mimes"],
-        "user_agent": plano["user_agent"], "timeout": 60.0,
+        "user_agent": plano["user_agent"], "timeout": plano.get("timeout", 60.0),
         "repeticao": 0,  # a captura faz exatamente um pedido por etapa: o transporte não repete 502/503/504
     }
     if "max_redirects" in plano:
         kw["max_redirects"] = plano["max_redirects"]
+    if "max_bytes" in plano:
+        kw["max_bytes"] = plano["max_bytes"]
     if sessao is not None:
         kw["session"] = sessao
+    if plano.get("stj_portao"):  # robots, 10 s por host, trava entre processos e teto diário: ver `StjPortao`
+        from freoa_verifica.connectors.guarda import GuardaExecucao
+        from freoa_verifica.connectors.stj_portao import StjPortao, canonica
+        from freoa_verifica.store.db import data_home
+
+        alvo = canonica(plano["etapas"][0]["url"])
+
+        def pedir(url: str, **opcoes: Any):
+            if ao_pedir and url == alvo:  # só o pedido do alvo data o recibo (o do robots lido antes não conta)
+                ao_pedir()  # datado DEPOIS das esperas, no instante do pedido
+            return connector_fetch(url, **opcoes)
+
+        portao = StjPortao(
+            pedir, home=data_home(), hosts=hosts, caminhos=plano["path_prefixes"], mimes=plano["mimes"],
+            max_bytes=plano.get("max_bytes"), timeout=plano.get("timeout"), relogio=_novo_relogio())
+        with GuardaExecucao().ativar():  # guarda PRÓPRIA da captura (nunca a de quem chamou): nada vem do cache
+            return portao.obter(plano["etapas"][0]["url"])
     if plano.get("normas_leg") or plano.get("fonte_sonda") == "normas_leg":
         from freoa_verifica.connectors.normas_leg import NormasPortao
         from freoa_verifica.store.db import data_home
+        if ao_pedir:
+            ao_pedir()
         return NormasPortao(connector_fetch, home=data_home(), instrumento=True).obter(plano["etapas"][0]["url"])
     resp = None
-    for etapa in plano["etapas"]:
+    for i, etapa in enumerate(plano["etapas"]):
+        if plano.get("espera_antes_s"):  # depois de toda validação, imediatamente antes do pedido
+            _dormir(plano["espera_antes_s"])
+        if ao_pedir and i == 0:  # o recibo é datado DEPOIS da espera, no instante do pedido
+            ao_pedir()
         headers = dict(etapa["headers"])
         if ua_modo == "identificado":
             headers["User-Agent"] = UA_IDENTIFICADO
@@ -296,6 +405,11 @@ def _buscar(plano: dict[str, Any], ua_modo: str):
 # --- escrita ----------------------------------------------------------------------------------------
 
 _TMP = re.compile(r"\.[0-9a-f]{12}\.tmp$")
+
+
+def eh_temporario_do_publicador(nome: str) -> bool:
+    """O nome é de um temporário que `_nome_tmp` gera (`<nome>.<12 hex>.tmp`)? A recuperação os limpa; não são evidência."""
+    return _TMP.search(nome) is not None
 
 
 def _nome_tmp(path: Path) -> Path:
@@ -313,8 +427,16 @@ def _atomico(path: Path, data: bytes, *, exclusivo: bool = False) -> None:
             except FileExistsError:
                 raise
             except OSError:  # sistema de arquivos sem link físico: criação exclusiva direta
-                with open(path, "xb") as f:
-                    f.write(data)
+                criado = False  # FileExistsError na abertura: o arquivo é de outrem, nada a limpar
+                try:
+                    with open(path, "xb") as f:
+                        criado = True
+                        f.write(data)
+                except BaseException:  # erro na escrita OU no fechamento (bytes ainda no buffer)
+                    if criado:  # o definitivo foi criado POR ESTA chamada: não fica parcial
+                        with contextlib.suppress(OSError):
+                            path.unlink(missing_ok=True)
+                    raise
             tmp.unlink(missing_ok=True)
         else:
             os.replace(tmp, path)
@@ -328,6 +450,33 @@ def _recusar_sobrescrita(destino: Path, chave: str, corpo: Path | None = None) -
     for alvo in (_confinado(destino, f"{chave}.captura.json"), corpo):
         if alvo is not None and (alvo.exists() or alvo.is_symlink()):
             raise ValueError(f"já existe {alvo.name} em {destino}: evidência não se sobrescreve; use outra --chave")
+
+
+def nomes_ocupados(destino: Path, chave: str, extensao: str | None = None) -> list[str]:
+    """Nomes que já ocupam a chave na pasta `destino`: arquivo ou link simbólico `<chave>.<extensão>`, sem distinguir
+    maiúsculas (no Windows `R.zip` é `r.zip`; o critério é o mesmo em qualquer sistema), e o que quer que esteja no caminho
+    EXATO do corpo (`<chave><extensão>`, quando conhecida) ou do recibo (`<chave>.captura.json`), até um diretório. A chave
+    casa exata antes do primeiro ponto: `r_backup.zip` e `r2.txt` não são da chave `r`, e uma subpasta `r.d/` não conta.
+    Temporários do próprio publicador não contam (a recuperação os limpa)."""
+    if not destino.is_dir():
+        return []
+    prefixo = f"{chave}.".casefold()
+    exatos = {f"{chave}.captura.json".casefold()} | ({f"{chave}{extensao}".casefold()} if extensao else set())
+    return [a.name for a in sorted(destino.iterdir())
+            if not eh_temporario_do_publicador(a.name)
+            and ((a.name.casefold().startswith(prefixo) and (a.is_file() or a.is_symlink())) or a.name.casefold() in exatos)]
+
+
+def extensao_prevista(conector: str, consulta: dict[str, Any] | None, url: str | None) -> str | None:
+    """Extensão que o plano declara para o corpo (None se o plano não declara); `ValueError` se o plano for recusado."""
+    return _planejar(conector, consulta, url).get("extensao")
+
+
+def _recusar_corpo_existente(destino: Path, chave: str, extensao: str | None = None) -> None:
+    """Recusa se a pasta de destino já tem algo que ocupa a chave (ver `nomes_ocupados`), antes da espera e do pedido,
+    sem depender de o plano declarar a extensão."""
+    for nome in nomes_ocupados(destino, chave, extensao)[:1]:
+        raise ValueError(f"já existe {nome} em {destino}: evidência não se sobrescreve; use outra --chave")
 
 
 def _confinado(destino: Path, nome: str) -> Path:
@@ -356,7 +505,7 @@ def capturar(
     fonte_sonda: str | None = None,
     confirmado_por_titular: bool = False,
 ) -> RegistroCaptura:
-    """Captura uma consulta (tjdft, tjsp) ou um GET na allowlist do conector e grava corpo + `<chave>.captura.json`.
+    """Captura uma consulta (tjdft, tjsp, stj nas duas formas das íntegras) ou um GET na allowlist do conector e grava corpo + `<chave>.captura.json`.
 
     Com `fonte_sonda` (em lugar de `conector`), o alvo é uma fonte do catálogo `freoa_verifica.sondas`, ainda sem
     conector: só com `sonda`, só por `url`, pelo transporte comum e com UA identificado. O registro leva
@@ -393,11 +542,16 @@ def capturar(
         rotulo = fonte_sonda
     else:
         plano = _planejar(conector, consulta, url)
+        if conector == "stj":  # toda captura do conector (consulta, url, sonda) passa pelo portão: robots, ritmo e teto
+            plano["stj_portao"] = True
+            plano["max_redirects"] = 0
         classe = registry()[conector]
-        ua = UA_IDENTIFICADO if user_agent == "identificado" else ua_header(classe.user_agent)["User-Agent"]
+        # o portão sempre pede com o UA identificado do projeto (o mesmo da leitura do robots): o recibo diz o que foi enviado
+        ua = UA_IDENTIFICADO if user_agent == "identificado" or conector == "stj" else ua_header(classe.user_agent)["User-Agent"]
         rotulo = conector
-    if chave is not None:  # antes da rede: não gasta pedido à fonte para depois recusar a gravação
-        _recusar_sobrescrita(destino, chave)
+    if chave is not None:  # antes da espera e da rede: não gasta pedido à fonte para depois recusar a gravação
+        _recusar_sobrescrita(destino, chave, _confinado(destino, f"{chave}{plano['extensao']}") if plano.get("extensao") else None)
+        _recusar_corpo_existente(destino, chave, plano.get("extensao"))  # qualquer `<chave>.<extensão>`, como o corpo órfão de uma queda anterior
     agora = datetime.now(timezone.utc)
     reg = RegistroCaptura(
         conector=conector, versao=__version__, url=plano["url"], metodo=plano["metodo"],
@@ -405,8 +559,11 @@ def capturar(
         fonte_sonda=fonte_sonda, confirmacao_host=plano.get("confirmacao_host"),
         confirmado_por_titular=confirmado_por_titular,
     )
+    def _datar() -> None:
+        reg.capturado_em = datetime.now(timezone.utc).isoformat()
+
     try:
-        resp = _buscar(plano, user_agent)
+        resp = _buscar(plano, user_agent, _datar)
     except Unavailable as exc:
         reg.unavailable, reg.motivo, reg.categoria, reg.evidencia = True, exc.reason, exc.categoria, exc.evidencia
     else:
@@ -420,13 +577,19 @@ def capturar(
     registro = _confinado(destino, f"{chave}.captura.json")
     corpo = None
     if not reg.unavailable and reg.corpo is not None:
-        reg.arquivo = f"{chave}{_extensao(reg.content_type)}"
+        reg.arquivo = f"{chave}{plano.get('extensao') or _extensao(reg.content_type)}"
         corpo = _confinado(destino, reg.arquivo)
     _recusar_sobrescrita(destino, chave, corpo)  # chave derivada do hash só se conhece agora
     destino.mkdir(parents=True, exist_ok=True)
     if corpo is not None:
         _atomico(corpo, reg.corpo, exclusivo=True)
-    _atomico(registro, json.dumps(reg.meta(), ensure_ascii=False, indent=1).encode("utf-8"), exclusivo=True)
+    try:
+        _atomico(registro, json.dumps(reg.meta(), ensure_ascii=False, indent=1).encode("utf-8"), exclusivo=True)
+    except BaseException:
+        if corpo is not None:  # o corpo é desta chamada (a gravação exclusiva o criou): sem recibo ele ficaria órfão
+            with contextlib.suppress(OSError):
+                corpo.unlink(missing_ok=True)
+        raise
     return reg
 
 
@@ -476,12 +639,42 @@ def _ler_manifesto(manifesto: Path) -> tuple[dict[str, Any], str]:
     return json.loads(bruto.decode("utf-8")), ("\r\n" if b"\r\n" in bruto else "\n")  # preserva o fim de linha
 
 
+def _ler_diario(diario: Path) -> dict[str, Any]:
+    """Lê o diário pendente; malformado (JSON inválido, sem `chave` ou `pares`, tipos errados) é `ValueError` claro."""
+    try:
+        d = json.loads(diario.read_text(encoding="utf-8"))
+        ok = (isinstance(d, dict) and isinstance(d.get("chave"), str) and isinstance(d.get("pares"), list)
+              and len(d["pares"]) == 2  # o publicador grava sempre dois pares: corpo e recibo
+              and all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in d["pares"]))
+        if ok:  # primeiro o par do corpo, depois o do recibo `<chave>.captura.json`, como o publicador os grava
+            recibo = f"{d['chave']}.captura.json"
+            corpo_final, recibo_final = (p[1].rpartition("/")[2] for p in d["pares"])
+            ok = recibo_final == recibo and corpo_final != recibo and not corpo_final.endswith(".captura.json")
+    except (ValueError, OSError):
+        ok = False
+    if not ok:
+        raise ValueError(f"diário pendente malformado: {diario.name} (nenhum pedido foi feito; confira ou remova o arquivo)")
+    return d
+
+
+def conferir_pendentes(fixtures: Path) -> None:
+    """Só LÊ: recusa (`ValueError`) se o diário pendente é malformado ou aponta pasta que virou atalho ou saiu de `fixtures`.
+    O roteiro chama antes da espera e do pedido, para não gastar um pedido ao tribunal numa publicação que seria recusada depois."""
+    fixtures = Path(fixtures)
+    diario = fixtures / "FIXTURES.json.pendente"
+    if diario.is_file():
+        for tmp, final in _ler_diario(diario)["pares"]:
+            for rel in (tmp, final):
+                _exigir_pasta_confinada(fixtures, rel.rpartition("/")[0] or ".")
+
+
 def _recuperar(fixtures: Path) -> None:
     """Conclui ou desfaz a publicação interrompida e remove temporários órfãos. Exige o bloqueio."""
     diario = fixtures / "FIXTURES.json.pendente"
     if diario.is_file():
-        d = json.loads(diario.read_text(encoding="utf-8"))
+        d = _ler_diario(diario)
         publicada = d["chave"] in _ler_manifesto(fixtures / "FIXTURES.json")[0]
+        conferir_pendentes(fixtures)  # ANTES de qualquer renomeio: nenhuma pasta do diário pode ter virado atalho
         for tmp, final in d["pares"]:
             tmp, final = fixtures / tmp, fixtures / final
             if publicada and tmp.is_file():
@@ -501,8 +694,38 @@ def recuperar_pendentes(fixtures: Path) -> None:
         _recuperar(fixtures)
 
 
-def registrar_fixture(reg: RegistroCaptura, chave: str, fixtures: Path) -> None:
+_PASTA = re.compile(r"[a-z0-9_]+(?:/[a-z0-9_-]+)?")
+
+
+def validar_pasta(pasta: str, fixtures: Path | None = None) -> None:
+    """Recusa `pasta` fora do formato aceito por `registrar_fixture` (chamável antes de qualquer pedido de rede).
+
+    Com `fixtures`, confere também o caminho FINAL: resolvido (seguindo atalhos), tem de ser exatamente
+    `<fixtures resolvido>/<pasta>`. Um link simbólico em qualquer nível, mesmo que aponte para dentro da árvore,
+    recusa: o manifesto registraria um caminho diferente do da gravação (decisão 0049, confinamento). Cada componente já
+    existente tem de ser diretório (arquivo comum no caminho tornaria a publicação impossível depois do pedido)."""
+    if not _PASTA.fullmatch(pasta):
+        raise ValueError(f"pasta inválida: {pasta!r}")
+    if fixtures is not None:
+        _exigir_pasta_confinada(Path(fixtures), pasta)
+        atual = Path(fixtures)
+        for componente in pasta.split("/"):  # cada componente JÁ EXISTENTE tem de ser diretório (a publicação o criaria)
+            atual = atual / componente
+            if (atual.exists() or atual.is_symlink()) and (atual.is_symlink() or not atual.is_dir()):
+                raise ValueError(f"componente da pasta existe e não é diretório: {pasta!r} ({componente!r})")
+
+
+def _exigir_pasta_confinada(fixtures: Path, rel: str) -> None:
+    esperado = fixtures.resolve().joinpath(*(p for p in rel.split("/") if p != "."))
+    if (fixtures / rel).resolve() != esperado:
+        raise ValueError(f"pasta fora de tests/fixtures ou com atalho no caminho: {rel!r}")
+
+
+def registrar_fixture(reg: RegistroCaptura, chave: str, fixtures: Path, *, pasta: str | None = None) -> None:
     """Publica corpo e registro completo em `fixtures/<conector>/` e inventaria ambos em FIXTURES.json.
+
+    `pasta` (opcional) substitui `<conector>` por um caminho relativo de até dois níveis (`stj_integras/2022-s2`),
+    sem `..`, barra inicial ou maiúscula; o inventário leva esse caminho em `file`.
 
     Corpo e registro entram com nomes temporários únicos; um diário lista os renomeios, o manifesto é trocado
     atomicamente (ponto de confirmação) e só então os arquivos recebem o nome final. Uma queda em qualquer ponto
@@ -514,9 +737,14 @@ def registrar_fixture(reg: RegistroCaptura, chave: str, fixtures: Path) -> None:
         raise ValueError(f"chave inválida: {chave}")
     fixtures = Path(fixtures)
     manifesto = fixtures / "FIXTURES.json"
-    pasta = fixtures / reg.conector
+    if pasta is not None:
+        validar_pasta(pasta)
+    rel = pasta or reg.conector
+    _exigir_pasta_confinada(fixtures, rel)  # antes de gravar qualquer arquivo
+    pasta = fixtures / rel
     with _bloqueio(fixtures):
         _recuperar(fixtures)
+        _exigir_pasta_confinada(fixtures, rel)  # de novo sob o bloqueio: nada muda entre a conferência e a gravação
         dados, nl = _ler_manifesto(manifesto)
         chave_reg = f"{chave}__captura"
         if chave in dados or chave_reg in dados:
@@ -529,7 +757,7 @@ def registrar_fixture(reg: RegistroCaptura, chave: str, fixtures: Path) -> None:
         registro_bytes = json.dumps(reg.meta(), ensure_ascii=False, indent=1).encode("utf-8")
         entrada_corpo = {
             "bytes": reg.bytes, "capturado_em": reg.capturado_em, "categoria": "captura_real",
-            "content_type": reg.content_type, "file": f"{reg.conector}/{nome_corpo}",
+            "content_type": reg.content_type, "file": f"{rel}/{nome_corpo}",
             "origem_metadados": ORIGEM_METADADOS, "sha256": reg.sha256, "status": reg.status,
             "url": reg.url, "url_final": reg.url_final,
         }
@@ -538,7 +766,7 @@ def registrar_fixture(reg: RegistroCaptura, chave: str, fixtures: Path) -> None:
                                  importacao_offline=reg.importacao_offline)
         entrada_registro = {
             "bytes": len(registro_bytes), "categoria": "metadados_captura", "descreve": chave,
-            "file": f"{reg.conector}/{registro.name}", "sha256": hashlib.sha256(registro_bytes).hexdigest(),
+            "file": f"{rel}/{registro.name}", "sha256": hashlib.sha256(registro_bytes).hexdigest(),
         }
         pares = [(_nome_tmp(corpo), corpo), (_nome_tmp(registro), registro)]
         diario = fixtures / "FIXTURES.json.pendente"

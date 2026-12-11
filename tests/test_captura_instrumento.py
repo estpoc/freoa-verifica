@@ -304,8 +304,9 @@ def _urls_permitidas():
 
 
 @pytest.mark.parametrize("cid,url", _urls_permitidas())
-def test_get_simples_usa_allowlist_limites_e_ua_do_conector(envios, tmp_path, cid, url):
+def test_get_simples_usa_allowlist_limites_e_ua_do_conector(envios, tmp_path, monkeypatch, cid, url):
     classe = registry()[cid]
+    monkeypatch.setattr(captura, "_dormir", lambda s: None)  # o intervalo do portão `stj` não pode custar segundos de teste
     if cid == "planalto":
         with pytest.raises(Unavailable, match="acervo_legado_sem_nova_captura"):
             captura.capturar(cid, url=url, destino=tmp_path, sonda=True, chave="g")
@@ -333,6 +334,14 @@ def test_get_simples_usa_allowlist_limites_e_ua_do_conector(envios, tmp_path, ci
         assert envios[0]["allowed_mimes"] == frozenset({"text/plain"})
         assert envios[0]["max_redirects"] == 0 and envios[0]["repeticao"] == 0
         assert envios[0]["headers"] == httputil.ua_header(classe.user_agent)
+        return
+    if cid == "stj":
+        # passa pelo portão: o primeiro pedido é o robots, que o corpo JSON do teste não satisfaz (não é texto simples)
+        reg = captura.capturar(cid, url=url, destino=tmp_path, sonda=True, chave="g")
+        assert reg.unavailable and reg.motivo.startswith("robots")
+        assert envios[0]["url"] == "https://dadosabertos.web.stj.jus.br/robots.txt" and len(envios) == 1
+        assert envios[0]["allowed_mimes"] == frozenset({"text/plain"}) and envios[0]["max_redirects"] == 0
+        assert envios[0]["headers"] == httputil.ua_header("identified")
         return
     reg = captura.capturar(cid, url=url, destino=tmp_path, sonda=True, chave="g")
     assert not reg.unavailable and reg.metodo == "GET" and reg.parametros is None

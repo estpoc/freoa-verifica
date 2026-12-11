@@ -411,3 +411,24 @@ def test_parser_isolado_falha_local_continua_tipado(monkeypatch):
         isolated.parse_ou_indisponivel("normas_leg", "<html/>", 1)
     assert exc.value.evidencia["perfil"] == "normas_leg"
     assert exc.value.evidencia["causa"] == "criacao_processo"
+
+
+def test_ganchos_do_portao_comum_nao_mudam_normas_nem_camara(tmp_path):
+    """O portão do STJ estende o comum por ganchos opcionais de rota; sem uso, Normas e Câmara seguem como antes:
+    limites e prefixos do portão, 60 s, marca do ritmo no INÍCIO do pedido (formato simples) e nada depois do pedido."""
+    from freoa_verifica.connectors import camara_portao as cp
+    clock = RelogioFalso()
+    tr = Transporte(clock, {ROBOTS: resposta(ROBOTS, b"User-agent: *\nAllow: /\n", mime="text/plain"),
+                            api(): resposta(api(), json.dumps(payload()).encode(), mime="application/json")})
+    gate = nl.NormasPortao(tr, home=tmp_path, relogio=clock)
+    gate.obter(api())
+    url, kw, mono = tr.chamadas[-1]
+    recurso = gate.admitir(api())["recurso"]
+    assert url == api() and kw["timeout"] == 60 and kw["path_prefixes"] == gate.prefixos
+    assert kw["max_bytes"] == cp._LIMITE_BYTES.get(recurso, 30 * 1024**2)
+    marca = json.loads((tmp_path / "normas_leg" / f"ritmo-{nl.HOST}.json").read_text(encoding="utf-8"))
+    assert set(marca) == {"inicio", "mono"} and marca["mono"] == mono  # medida pelo início, não pelo fim
+    assert gate._referencia_do_ritmo(nl.HOST)[2] == 0.0  # sem avanço
+    antes = (tmp_path / "normas_leg" / f"ritmo-{nl.HOST}.json").read_bytes()
+    assert gate._depois_do_pedido(nl.HOST) is None
+    assert (tmp_path / "normas_leg" / f"ritmo-{nl.HOST}.json").read_bytes() == antes  # o gancho não grava nada

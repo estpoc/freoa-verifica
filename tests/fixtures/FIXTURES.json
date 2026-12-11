@@ -2342,6 +2342,90 @@
   "url": "https://dadosabertos.web.stj.jus.br/dataset/a927747a-2fc9-46f7-be25-c3f12e7d560c/resource/f3eeebe9-48ef-4879-a0bf-c2ee71386695/download/20260831.json",
   "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a927747a-2fc9-46f7-be25-c3f12e7d560c/resource/f3eeebe9-48ef-4879-a0bf-c2ee71386695/download/20260831.json"
  },
+ "stj_integras_2022_s2_metadados": {
+  "bytes": 1631,
+  "categoria": "sintetica",
+  "file": "stj_integras/2022-s2/stj_integras_2022_s2_metadados.json",
+  "gerador": "scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "metadados inventados, época 2022_2023, no formato que o leitor reconhece (valores fictícios; sem nome de pessoa, de parte ou de relator e com números de processo fictícios): os `seqDocumento` dos textos do ZIP vizinho de textos inventados (stj_integras_2022_s2_textos.zip) são os dele, para o cruzamento; o resto é inventado. Idêntico byte a byte ao JSON interno metadados20221223.json desse ZIP, que o leitor exige. Não é captura de fonte real. Do metadado real só ficam os `seqDocumento` do cruzamento, o `tipoDocumento` e a `dataPublicacao` do pacote (data pública); `teor`, `recurso`, `descricaoMonocratica` e as datas de recebimento e distribuição são inventados",
+  "sha256": "1ada2dd82bc832745da6c835dd9ffbec32d34d06ed33f30c84d6f7131da542d8"
+ },
+ "stj_integras_2022_s2_textos": {
+  "bytes": 1537,
+  "categoria": "sintetica",
+  "file": "stj_integras/2022-s2/stj_integras_2022_s2_textos.zip",
+  "gerador": "textos inventados por procedimento descrito em docs/operacao/stj-integras-captura.md (item 5); JSON interno: scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "ZIP de 1 texto(s) INVENTADO(S) na disposição do pacote oficial 20221223.zip (arquivo oficial de referência, sha256 60410befc0ba5c354fba6223e27f0165d51fc112f0d22e396152378728f6647e, 157731 bytes; o conteúdo oficial NÃO está aqui): mantidos a ordem e os nomes de membro, a estrutura de diretórios, os atributos de cada entrada, o marcador de tipo no início de cada texto, os separadores `<br>`, CR e LF, o número de segmentos e os `seqDocumento` do cruzamento com o `*_metadados.json` vizinho (lista fixa de scripts/recortar_stj_integras.py); o texto de cada membro é português jurídico genérico escrito para o teste, sem nome de pessoa, sem número de processo e sem trecho de decisão. O JSON interno `metadados<dia>.json`, quando existe, é o metadado inventado (scripts/recortar_stj_integras.py:metadados_sinteticos), idêntico ao arquivo `*_metadados.json` vizinho. `sha256_recorte_oficial` é o sha256 que o recorte OFICIAL (textos reais, gerado fora do repositório por scripts/recortar_stj_integras.py) deve ter; este arquivo NÃO é esse recorte. Não é captura nem recorte de fonte real. A recaptura oficial e a regeneração dos recortes ficam com os mantenedores, via scripts/recortar_stj_integras.py",
+  "sha256": "ba7f5c0fca147a1b2501def9286c2ea1ccbc72bdd8910b805d4632a9a3ca252e",
+  "sha256_recorte_oficial": "ed2d9efa1abeb671d275160e3e7c9c14351dbf89dc68a371afbf2c2bc4aff859"
+ },
+ "stj_integras_2023_s1_metadados": {
+  "bytes": 1703,
+  "categoria": "sintetica",
+  "file": "stj_integras/2023-s1/stj_integras_2023_s1_metadados.json",
+  "gerador": "scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "metadados inventados, época 2022_2023, no formato que o leitor reconhece (valores fictícios; sem nome de pessoa, de parte ou de relator e com números de processo fictícios): os `seqDocumento` dos textos do ZIP vizinho de textos inventados (stj_integras_2023_s1_textos.zip) são os dele, para o cruzamento; o resto é inventado. Idêntico byte a byte ao JSON interno metadados20230104.json desse ZIP, que o leitor exige. Não é captura de fonte real. Do metadado real só ficam os `seqDocumento` do cruzamento, o `tipoDocumento` e a `dataPublicacao` do pacote (data pública); `teor`, `recurso`, `descricaoMonocratica` e as datas de recebimento e distribuição são inventados",
+  "sha256": "6bcddc48031ba86510baf847d7344bf19a5be0dc701dc00ff64e9068448ad10d"
+ },
+ "stj_integras_2023_s1_textos": {
+  "bytes": 2831,
+  "categoria": "sintetica",
+  "file": "stj_integras/2023-s1/stj_integras_2023_s1_textos.zip",
+  "gerador": "textos inventados por procedimento descrito em docs/operacao/stj-integras-captura.md (item 5); JSON interno: scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "ZIP de 2 texto(s) INVENTADO(S) na disposição do pacote oficial 20230104.zip (arquivo oficial de referência, sha256 c35baccaeea8ee6d63b64a1b3a640951e865fe00a671968b2fe7c7dd1903a69f, 38663 bytes; o conteúdo oficial NÃO está aqui): mantidos a ordem e os nomes de membro, a estrutura de diretórios, os atributos de cada entrada, o marcador de tipo no início de cada texto, os separadores `<br>`, CR e LF, o número de segmentos e os `seqDocumento` do cruzamento com o `*_metadados.json` vizinho (lista fixa de scripts/recortar_stj_integras.py); o texto de cada membro é português jurídico genérico escrito para o teste, sem nome de pessoa, sem número de processo e sem trecho de decisão. O JSON interno `metadados<dia>.json`, quando existe, é o metadado inventado (scripts/recortar_stj_integras.py:metadados_sinteticos), idêntico ao arquivo `*_metadados.json` vizinho. `sha256_recorte_oficial` é o sha256 que o recorte OFICIAL (textos reais, gerado fora do repositório por scripts/recortar_stj_integras.py) deve ter; este arquivo NÃO é esse recorte. Não é captura nem recorte de fonte real. A recaptura oficial e a regeneração dos recortes ficam com os mantenedores, via scripts/recortar_stj_integras.py",
+  "sha256": "ab8fa62f5f4eb29f1916c1bd0c4cd871baf610d7613bcf22489b59aefba9b37a",
+  "sha256_recorte_oficial": "a17244e4a3538d47dd6840fc83832948245d2e4a3798c138acf7113c9f358ef7"
+ },
+ "stj_integras_2023_s2_metadados": {
+  "bytes": 2487,
+  "categoria": "sintetica",
+  "file": "stj_integras/2023-s2/stj_integras_2023_s2_metadados.json",
+  "gerador": "scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "metadados inventados, época 2022_2023, no formato que o leitor reconhece (valores fictícios; sem nome de pessoa, de parte ou de relator e com números de processo fictícios): os `seqDocumento` dos textos do ZIP vizinho de textos inventados (stj_integras_2023_s2_textos.zip) são os dele, para o cruzamento; o resto é inventado. Idêntico byte a byte ao JSON interno metadados20230711.json desse ZIP, que o leitor exige. Não é captura de fonte real. Do metadado real só ficam os `seqDocumento` do cruzamento, o `tipoDocumento` e a `dataPublicacao` do pacote (data pública); `teor`, `recurso`, `descricaoMonocratica` e as datas de recebimento e distribuição são inventados",
+  "sha256": "8d37c32a70d78f4b12f43f8fdbab6b0a73ef83153bbcdb32b222360b7922d1e3"
+ },
+ "stj_integras_2023_s2_textos": {
+  "bytes": 1994,
+  "categoria": "sintetica",
+  "file": "stj_integras/2023-s2/stj_integras_2023_s2_textos.zip",
+  "gerador": "textos inventados por procedimento descrito em docs/operacao/stj-integras-captura.md (item 5); JSON interno: scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "ZIP de 2 texto(s) INVENTADO(S) na disposição do pacote oficial 20230711.zip (arquivo oficial de referência, sha256 e02c58e35f73b5449a06ffa9d2e6cde38c2b206b3ac495cbd5fca043c5373fde, 31495 bytes; o conteúdo oficial NÃO está aqui): mantidos a ordem e os nomes de membro, a estrutura de diretórios, os atributos de cada entrada, o marcador de tipo no início de cada texto, os separadores `<br>`, CR e LF, o número de segmentos e os `seqDocumento` do cruzamento com o `*_metadados.json` vizinho (lista fixa de scripts/recortar_stj_integras.py); o texto de cada membro é português jurídico genérico escrito para o teste, sem nome de pessoa, sem número de processo e sem trecho de decisão. O JSON interno `metadados<dia>.json`, quando existe, é o metadado inventado (scripts/recortar_stj_integras.py:metadados_sinteticos), idêntico ao arquivo `*_metadados.json` vizinho. `sha256_recorte_oficial` é o sha256 que o recorte OFICIAL (textos reais, gerado fora do repositório por scripts/recortar_stj_integras.py) deve ter; este arquivo NÃO é esse recorte. Não é captura nem recorte de fonte real. A recaptura oficial e a regeneração dos recortes ficam com os mantenedores, via scripts/recortar_stj_integras.py",
+  "sha256": "9fc7d05c6cb59103aad106451d77f811ef0c82b943474afae11eee7071d9227c",
+  "sha256_recorte_oficial": "452bf2083d7126a5fa9b04a6cbd55b42b45cb43c72fb9e9960ccc39d6cdf4da3"
+ },
+ "stj_integras_2024_s2_metadados": {
+  "bytes": 2896,
+  "categoria": "sintetica",
+  "file": "stj_integras/2024-s2/stj_integras_2024_s2_metadados.json",
+  "gerador": "manual",
+  "proposito": "metadados inventados, época atual, no formato que o leitor reconhece (6 itens, valores fictícios; sem nome de pessoa, de parte ou de relator): os identificadores `SeqDocumento` de 285998080, 289406858 e 289486810 são os dos 3 textos do ZIP vizinho de textos inventados (stj_integras_2024_s2_textos.zip), para o cruzamento; o resto é inventado. Não é captura de fonte real. Do metadado real só ficam os `seqDocumento` do cruzamento, o `tipoDocumento` e a `dataPublicacao` do pacote (data pública); `teor`, `recurso`, `descricaoMonocratica` e as datas de recebimento e distribuição são inventados (2099-xx-xx na época atual, para não coincidir com data real)",
+  "sha256": "86c0b384007b2904624a12a4c1cd30c7a36f030005420d05a8cd3825d4bb05b9"
+ },
+ "stj_integras_2024_s2_textos": {
+  "bytes": 4163,
+  "categoria": "sintetica",
+  "file": "stj_integras/2024-s2/stj_integras_2024_s2_textos.zip",
+  "gerador": "textos inventados por procedimento descrito em docs/operacao/stj-integras-captura.md (item 5); este ZIP não tem JSON interno (época atual)",
+  "proposito": "ZIP de 3 texto(s) INVENTADO(S) na disposição do pacote oficial textos20241226.zip (arquivo oficial de referência, sha256 e21853fe5457484da74aecbce632dbdd68d691a4dec78c91241b50833d2ca134, 1388960 bytes; o conteúdo oficial NÃO está aqui): mantidos a ordem e os nomes de membro, a estrutura de diretórios, os atributos de cada entrada, o marcador de tipo no início de cada texto, os separadores `<br>`, CR e LF, o número de segmentos e os `seqDocumento` do cruzamento com o `*_metadados.json` vizinho (lista fixa de scripts/recortar_stj_integras.py); o texto de cada membro é português jurídico genérico escrito para o teste, sem nome de pessoa, sem número de processo e sem trecho de decisão. `sha256_recorte_oficial` é o sha256 que o recorte OFICIAL (textos reais, gerado fora do repositório por scripts/recortar_stj_integras.py) deve ter; este arquivo NÃO é esse recorte. Não é captura nem recorte de fonte real. A recaptura oficial e a regeneração dos recortes ficam com os mantenedores, via scripts/recortar_stj_integras.py",
+  "sha256": "6cd82750f0c5d02c665f0b63895383feeeae419ff5d2c07068c0688e1d25341b",
+  "sha256_recorte_oficial": "55850559c69e40ab440f869e8ef04566f14698d6777abd57a22b7f7c23564253"
+ },
+ "stj_integras_metadados": {
+  "bytes": 904,
+  "categoria": "sintetica",
+  "file": "stj_integras/metadados.json",
+  "gerador": "manual",
+  "proposito": "metadados inventados, época atual (2 itens, 1 acórdão e 1 decisão monocrática; valores fictícios, sem relator, processo, registro, datas ou descrição reais: só os `SeqDocumento` e o tipo coincidem com a amostra do ramo), no formato que o leitor reconhece; os `SeqDocumento` são os dos 2 textos do ZIP vizinho (textos.zip), para o cruzamento. NÃO é idêntico ao `metadados.json` do ramo `feat/stj-integras-1.4`, que traz 3 itens de uma amostra oficial: aqui são 2 itens inventados (o item cujo texto identificava pessoa natural como parte saiu junto com o texto). Não é captura de fonte real. Do metadado real só ficam os `SeqDocumento` do cruzamento e o `tipoDocumento`; `teor`, `recurso`, `descricaoMonocratica`, as datas de recebimento e distribuição e a `dataPublicacao` (2026-11-03, não a da amostra) são inventados. A preservação da data pública do pacote vale só para as quatro pastas de semestre",
+  "sha256": "ca294670912a245c644815bc3233ff62e38221578220c744e522e02f37982033"
+ },
+ "stj_integras_textos": {
+  "bytes": 2552,
+  "categoria": "sintetica",
+  "file": "stj_integras/textos.zip",
+  "gerador": "textos inventados por procedimento descrito em docs/operacao/stj-integras-captura.md (item 5)",
+  "proposito": "ZIP de textos INVENTADOS na disposição do par herdado do ramo `feat/stj-integras-1.4` (2 membros, na ordem e com os nomes e os `seqDocumento` do `metadados.json` vizinho, para o cruzamento; texto de cada membro: português jurídico genérico escrito para o teste, sem nome de pessoa, sem número de processo e sem trecho de decisão; mantidos o marcador de tipo no início, os separadores `<br>`, CR e LF e o número de segmentos de cada membro). Não é captura nem recorte de fonte real, e NÃO é idêntico ao `textos.zip` do ramo `feat/stj-integras-1.4` (tests/test_stj_integras.py e tests/test_stj_integras_epocas.py, decisão 0044 do ramo). A recaptura oficial e a regeneração ficam com os mantenedores",
+  "sha256": "1999d3dbda4d7dd51ba0f19bdc80e881f7aa25783761c80716646db4007e92ea"
+ },
  "stj_package_primeira_turma": {
   "bytes": 42159,
   "capturado_em": "2026-10-17T21:41:10.308641+00:00",
