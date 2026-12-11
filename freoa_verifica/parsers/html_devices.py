@@ -28,7 +28,8 @@ from freoa_verifica.parsers.paths import (
     supplement_scope_from_heading,
 )
 
-PARSER_VERSION = "1.2.8"  # 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
+PARSER_VERSION = "1.2.9"  # 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a).
+# 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
 # 1.2.5: marcas defensivas (0094); 1.2.4: fonte órfã sob o body (0091).
 
 DEFAULT_MAX_INPUT_BYTES = 30 * 1024 * 1024
@@ -90,6 +91,57 @@ _ANNOT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(r"\(\s*Renumerado\s+.+?\)", re.I | re.S),
     ),
 ]
+
+# A1–A5 são aditivos: não estreitar nem alargar _ANNOT_PATTERNS (R1).
+_ATO_EDITORIAL = (
+    r"(?:Lei(?:\s+Complementar|\s+Delegada)?|Decreto(?:-Lei|\s+Legislativo)?|"
+    r"Emenda\s+Constitucional(?:\s+de\s+Revisão)?|Medida\s+Provisória|"
+    r"Resolução|Portaria|Instrução\s+Normativa|Ato\s+Complementar|Ato\s+Institucional|Convênio)"
+    r"\s+n[ºo°]\s*\d[\d.\-]*"
+)
+_MES_EDITORIAL = r"(?:janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)"
+_DATA_EDITORIAL = (
+    r"(?:,\s*de\s+(?:\d{4}|\d{1,2}\s+de\s+" + _MES_EDITORIAL + r"\s+de\s+\d{4}|"
+    r"\d{1,2}\.\d{1,2}\.\d{4})|,\s*\d{1,2}\.\d{1,2}\.\d{4}|/\d{4})?"
+)
+_ART_EDITORIAL = r"\d+[ºo°]?(?:-[A-Z])?"
+_REM_EDITORIAL = (
+    r"(?:(?:[oa]s?\s+)?arts?\.\s*" + _ART_EDITORIAL
+    + r"(?:\s*(?:,|e|a)\s*" + _ART_EDITORIAL + r")*\s+d[ao]\s+)?"
+    + _ATO_EDITORIAL + r"(?:\s*\(ementa\))?"
+)
+_ADDITIVE_ANNOT_PATTERNS = [
+    ("regulamento", re.compile(r"\(\s*Regulamento\s*\)", re.I)),
+    ("incluido", re.compile(r"\(\s*Incluíd[oa]s?\s+(" + _ATO_EDITORIAL + _DATA_EDITORIAL + r")\s*\)", re.I)),
+    ("redacao_dada", re.compile(r"\(\s*Redação\s+da\s+pel[ao]\s+(" + _ATO_EDITORIAL + _DATA_EDITORIAL + r")\s*\)", re.I)),
+    ("vide", re.compile(r"\(\s*Vide(?::\s*|\s+)(" + _REM_EDITORIAL + _DATA_EDITORIAL + r")\s*\)", re.I)),
+]
+# Prefixos de datas: só tokens enumerados e números limitados, nunca prosa livre.
+_DATA_PONTOS_PARTIDA = r"\d{1,2}\.(?:\d{1,2}(?:\.(?:\d{1,4})?)?)?"
+_DATA_EXTENSO_PARTIDA = (
+    r"\d{1,2}(?:\s+de(?:\s+" + _MES_EDITORIAL + r"(?:\s+de(?:\s+\d{1,4})?)?)?)?"
+)
+_DATA_EDITORIAL_PARTIDA = (
+    r"(?:,\s*(?:de(?:\s+(?:\d{1,4}|" + _DATA_EXTENSO_PARTIDA + r"|" + _DATA_PONTOS_PARTIDA
+    + r"))?|" + _DATA_PONTOS_PARTIDA + r")?|/(?:\d{1,4})?)?"
+)
+_OPEN_EDITORIAL = re.compile(
+    r"\(\s*(?:(?:Redação\s+(?:dada|da)|Incluíd[oa]|Acrescid[oa]|Renumerad[oa])"
+    r"\s+(?:pel[ao]\s+)?" + _ATO_EDITORIAL
+    + r"|Vide(?::\s*|\s+)" + _REM_EDITORIAL + r")" + _DATA_EDITORIAL_PARTIDA + r"\s*$",
+    re.I,
+)
+
+
+def _extract_open_editorial(cleaned: str, annotations: list[Annotation]) -> str:
+    match = _OPEN_EDITORIAL.search(cleaned)
+    if match is None:
+        return cleaned
+    raw = _preserve_numero_symbol(_normalize_ws(match.group(0)))
+    kind = "nota_sem_fecho" if re.search(r"\b\d{4}\s*$", raw) else "nota_truncada"
+    annotations.append(Annotation(kind=kind, raw=raw))
+    return cleaned[:match.start()]
+
 
 _ACT_REF_CLEAN = re.compile(r"\s+", re.S)
 _DATE_FULL = re.compile(
@@ -265,8 +317,17 @@ def extract_annotations_from_element(
     full = paragraph_plain_text(el)
     annotations: list[Annotation] = []
     cleaned = full
+    open_tail = _OPEN_EDITORIAL.search(full)
+    if open_tail:
+        cleaned = full[:open_tail.start()]
 
-    for kind, pat in _ANNOT_PATTERNS:
+    # Remoção e precedência temporal são independentes: limpar aditivos primeiro,
+    # mas manter as anotações legadas como prefixo, na ordem original (R1/R3).
+    for _, pat in [*_ADDITIVE_ANNOT_PATTERNS, *_ANNOT_PATTERNS]:
+        for m in pat.finditer(full):
+            cleaned = cleaned.replace(m.group(0), " ")
+
+    for kind, pat in [*_ANNOT_PATTERNS, *_ADDITIVE_ANNOT_PATTERNS]:
         for m in list(pat.finditer(full)):
             raw = _normalize_ws(m.group(0))
             act_ref = None
@@ -291,8 +352,11 @@ def extract_annotations_from_element(
                     act_date=act_date,
                 )
             )
-            cleaned = cleaned.replace(m.group(0), " ")
 
+    # Protege a cauda original de remoções parciais pelo vide legado, inclusive
+    # quando o mesmo prefixo aparece em outra nota. A limpeza não pode fabricar A5.
+    if open_tail:
+        cleaned = _extract_open_editorial(cleaned + open_tail.group(0), annotations)
     cleaned = _normalize_ws(cleaned)
     seen: set[tuple[str, str]] = set()
     uniq: list[Annotation] = []
@@ -309,7 +373,16 @@ def extract_annotations_from_text(full: str) -> tuple[str, list[Annotation]]:
     """Variante sem elemento (texto já plano)."""
     annotations: list[Annotation] = []
     cleaned = full
-    for kind, pat in _ANNOT_PATTERNS:
+    open_tail = _OPEN_EDITORIAL.search(full)
+    if open_tail:
+        cleaned = full[:open_tail.start()]
+    # Remoção e precedência temporal são independentes: limpar aditivos primeiro,
+    # mas manter as anotações legadas como prefixo, na ordem original (R1/R3).
+    for _, pat in [*_ADDITIVE_ANNOT_PATTERNS, *_ANNOT_PATTERNS]:
+        for m in pat.finditer(full):
+            cleaned = cleaned.replace(m.group(0), " ")
+
+    for kind, pat in [*_ANNOT_PATTERNS, *_ADDITIVE_ANNOT_PATTERNS]:
         for m in list(pat.finditer(full)):
             raw = _preserve_numero_symbol(_normalize_ws(m.group(0)))
             act_ref = None
@@ -326,7 +399,8 @@ def extract_annotations_from_text(full: str) -> tuple[str, list[Annotation]]:
                     act_date=_parse_act_date(act_ref or raw),
                 )
             )
-            cleaned = cleaned.replace(m.group(0), " ")
+    if open_tail:
+        cleaned = _extract_open_editorial(cleaned + open_tail.group(0), annotations)
     cleaned = _normalize_ws(cleaned)
     seen: set[tuple[str, str]] = set()
     uniq: list[Annotation] = []
@@ -369,6 +443,7 @@ class _Ctx:
     inc_path: str | None = None
     ali_path: str | None = None
     provisions: dict[str, Provision] = field(default_factory=dict)
+    textos_legados: dict[tuple[str, int], str] = field(default_factory=dict)
     doc_parts: list[str] = field(default_factory=list)
     doc_len: int = 0
     issues: list[Issue] = field(default_factory=list)
@@ -424,6 +499,8 @@ def _append_redaction(
     struck: bool,
     annotations: list[Annotation],
     full_chunk: str,
+    *,
+    corpo_legado: str | None = None,
 ) -> None:
     _marcar_texto_alheio(ctx, path, full_chunk)
     start = ctx.doc_len
@@ -434,6 +511,10 @@ def _append_redaction(
     end = start + len(full_chunk)
     prov = _ensure_prov(ctx, path, label)
     order = len(prov.redactions)
+    legado = _texto_sem_notas_legadas(full_chunk if corpo_legado is None else corpo_legado)
+    if corpo_legado is None and (classificacao := _classify_line(legado)):
+        legado = _normalize_ws(classificacao[1].get("rest", legado))
+    ctx.textos_legados[(path, order)] = legado
     prov.redactions.append(
         Redaction(
             text=text,
@@ -682,7 +763,7 @@ _ARTIGO_MAIUSCULO = re.compile(r"\s*[\"“«]?\s*Art\.?\s*\d")
 # Nota editorial aberta e não fechada no fim da redação ("(Redação dada pela Emenda Constitucional no 40, de 2"):
 # o resto da nota ficou em outro nó (0094, achado 8).
 _NOTA_EDITORIAL_TRUNCADA = re.compile(
-    r"\((?:Reda[cç][aã]o\s+dada|Inclu[ií]d[oa]|Acrescid[oa]|Revogad[oa]|Vide|Renumerad[oa]|Vig[eê]ncia|Produ[cç][aã]o"
+    r"\(\s*(?:Reda[cç][aã]o\s+(?:dada|da)|Inclu[ií]d[oa]|Acrescid[oa]|Revogad[oa]|Vide|Renumerad[oa]|Vig[eê]ncia|Produ[cç][aã]o"
     r"\s+de\s+efeitos|Vetad[oa]|VETAD[OA]|Regulamento|Promulga[cç][aã]o)[^()]*$",
     re.I,
 )
@@ -828,7 +909,12 @@ def _iter_device_blocks(root, base_url: str | None = None) -> tuple[list, dict[i
         if nxt is None or getattr(nxt, "tag", None) != "font":
             continue
         extra_plain = paragraph_plain_text(nxt)
-        extra_clean, anns = extract_annotations_from_text(extra_plain)
+        _, anns = extract_annotations_from_text(extra_plain)
+        # A divisão e a primeira nota são decisões de fluxo legadas (R9).
+        # A1–A5 só limpam depois da mesclagem; não podem antecipar a fronteira
+        # de um inciso nem apagar a origem usada pelas anotações e Issues da main.
+        extra_clean = _texto_sem_notas_legadas(extra_plain)
+        anns = [a for a in anns if not _anotacao_nova(a)]
         # Corpo do artigo até o primeiro inciso/alínea de linha nova (após . ou :)
         extra = re.split(
             r"(?<=[:.])\s+(?=(?:[IVXLCDM]+(?:-[A-Za-z])?\s*[-–—]|§\s*\d|Par[aá]grafo\s|[a-z]\)))",
@@ -1059,6 +1145,10 @@ def _append_continuation(ctx: _Ctx, text: str, full_chunk: str) -> bool:
     extra = _normalize_ws(text)
     if extra:
         target.text = _normalize_ws(f"{target.text} {extra}")
+        chave = (prov.path, target.order)
+        ctx.textos_legados[chave] = _normalize_ws(
+            f"{ctx.textos_legados[chave]} {_texto_sem_notas_legadas(full_chunk)}"
+        )
     target.span = (target.span[0], end)
     return True
 
@@ -1385,9 +1475,9 @@ def parse_html_devices(
                 # Anotações vão na redação vigente
                 s_clean, _ = extract_annotations_from_text(s_body)
                 l_clean, l_anns = extract_annotations_from_text(l_body)
-                anns = annotations or l_anns
-                _append_redaction(ctx, path, label, s_clean, True, [], full_plain)
-                _append_redaction(ctx, path, label, l_clean or body, False, anns, full_plain)
+                anns = _reconciliar_anotacoes_mistas(annotations, l_anns)
+                _append_redaction(ctx, path, label, s_clean, True, [], full_plain, corpo_legado=s_body)
+                _append_redaction(ctx, path, label, l_clean or body, False, anns, full_plain, corpo_legado=l_body)
                 ctx.issues.append(
                     Issue(
                         "MIXED_STRIKE",
@@ -1501,7 +1591,12 @@ def parse_html_devices(
 
     doc_text = "".join(ctx.doc_parts)
     provisions = list(ctx.provisions.values())
-    ctx.issues.extend(_marcas_de_redacao(provisions))
+    # A redação está completa, inclusive notas associadas por nós posteriores.
+    # Partição estável: o legado mantém sua ordem; A1–A4 exclusivas e A5 vão ao fim.
+    for prov in provisions:
+        for red in prov.redactions:
+            red.annotations.sort(key=_anotacao_nova)
+    ctx.issues.extend(_marcas_de_redacao(provisions, ctx.textos_legados))
     return (
         title,
         ementa,
@@ -1513,7 +1608,47 @@ def parse_html_devices(
     )
 
 
-def _marcas_de_redacao(provisions: list) -> list[Issue]:
+def _anotacao_exclusivamente_aditiva(ann: Annotation) -> bool:
+    """Identifica A1–A4 sem reclassificar a nota também produzida pelo legado."""
+    return (
+        any(kind == ann.kind and pat.fullmatch(ann.raw) for kind, pat in _ADDITIVE_ANNOT_PATTERNS)
+        and not any(kind == ann.kind and pat.fullmatch(ann.raw) for kind, pat in _ANNOT_PATTERNS)
+    )
+
+
+def _anotacao_nova(ann: Annotation) -> bool:
+    return ann.kind in {"nota_sem_fecho", "nota_truncada"} or _anotacao_exclusivamente_aditiva(ann)
+
+
+def _reconciliar_anotacoes_mistas(
+    completas: list[Annotation], vivas: list[Annotation],
+) -> list[Annotation]:
+    """R7: mantém a escolha legada P/V e acrescenta apenas as notas novas."""
+    base = [a for a in completas if not _anotacao_nova(a)]
+    if not base:
+        base = [a for a in vivas if not _anotacao_nova(a)]
+    resultado = list(base)
+    vistos = {(a.kind, a.raw) for a in resultado}
+    for ann in [*completas, *vivas]:
+        chave = (ann.kind, ann.raw)
+        if _anotacao_nova(ann) and chave not in vistos:
+            resultado.append(ann)
+            vistos.add(chave)
+    return resultado
+
+
+def _texto_sem_notas_legadas(original: str) -> str:
+    """Texto anterior a A1–A5, apenas para conservar as marcas da main (I1c)."""
+    texto = original
+    for _, pat in _ANNOT_PATTERNS:
+        for match in pat.finditer(original):
+            texto = texto.replace(match.group(0), " ")
+    return _normalize_ws(texto)
+
+
+def _marcas_de_redacao(
+    provisions: list, textos_legados: dict[tuple[str, int], str] | None = None,
+) -> list[Issue]:
     """Redação vigente que não pode ser servida (0094, achados 1 e 8 do colega); nunca corrige o texto."""
     marcas = []
     for prov in provisions:
@@ -1522,16 +1657,24 @@ def _marcas_de_redacao(provisions: list) -> list[Issue]:
         vigente = next((r for r in reversed(prov.redactions) if not r.struck and not r.superseded_without_strike), None)
         if vigente is None:
             continue
+        texto_legado = (textos_legados or {}).get((prov.path, vigente.order), vigente.text)
+        marca_legada = _NOTA_EDITORIAL_TRUNCADA.search(texto_legado)
+        detalhe = vigente.text[-80:]
+        if marca_legada and not re.search(r"\b\d{4}\s*$", marca_legada.group(0)):
+            detalhe = texto_legado[-80:]
+            marcas.append(Issue("NOTA_EDITORIAL_TRUNCADA", prov.path, detalhe, blocking_scope="provision"))
         notas = {a.kind for a in vigente.annotations}
         if (not vigente.text.strip() and any(r.struck for r in prov.redactions)
                 and not notas & {"revogado", "veto"}):
             # Texto novo perdido (</font> órfão tirou o fim do <p>): a redação viva vazia não é a vigente.
             marcas.append(Issue("REDACAO_VIVA_VAZIA", prov.path, "redação viva vazia depois de redação riscada",
                                 blocking_scope="provision"))
-        elif (m := _NOTA_EDITORIAL_TRUNCADA.search(vigente.text)) and not re.search(r"\b\d{4}\s*$", m.group(0)):
-            # Só nota cortada no meio ("..., de 2", "(Vigência"); nota completa a que falta o ")" final não esconde
-            # texto normativo (Lei 11.076, 29 provisões) e fica como estava.
-            marcas.append(Issue("NOTA_EDITORIAL_TRUNCADA", prov.path, vigente.text[-80:], blocking_scope="provision"))
+        elif "nota_truncada" in notas or _NOTA_EDITORIAL_TRUNCADA.search(vigente.text):
+            # A5 cortada nasce da anotação; abertura fora de A5 fica no texto e bloqueia,
+            # mesmo terminando em ano. nota_sem_fecho não traz sinal temporal (Task 3.7b).
+            marca = Issue("NOTA_EDITORIAL_TRUNCADA", prov.path, detalhe, blocking_scope="provision")
+            if marca not in marcas:
+                marcas.append(marca)
     return marcas
 
 
@@ -1550,9 +1693,9 @@ def _append_mixed(
     l_body = _normalize_ws(lk[1].get("rest", live_txt) if lk else live_txt)
     s_clean, _ = extract_annotations_from_text(s_body)
     l_clean, l_anns = extract_annotations_from_text(l_body)
-    anns = annotations or l_anns
-    _append_redaction(ctx, path, label, s_clean, True, [], full_plain)
-    _append_redaction(ctx, path, label, l_clean, False, anns, full_plain)
+    anns = _reconciliar_anotacoes_mistas(annotations, l_anns)
+    _append_redaction(ctx, path, label, s_clean, True, [], full_plain, corpo_legado=s_body)
+    _append_redaction(ctx, path, label, l_clean, False, anns, full_plain, corpo_legado=l_body)
     ctx.issues.append(
         Issue(
             "MIXED_STRIKE",
