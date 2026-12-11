@@ -11,6 +11,8 @@ dispositivo próprio texto citado, ou dispositivo posterior a anúncio de altera
 sem delimitação segura. Acrescenta `REGULAMENTO_ANEXO` quando materializa
 dispositivos depois de cabeçalho de regulamento ou fecho do ato.
 
+O cabeçalho de anexo (`ANEXO`, `ANEXO ÚNICO`, `ANEXO I`…, nu ou com complemento curto; nos títulos com complemento, o detector normaliza a abreviação de número e rejeita letras minúsculas latinas (a-z, à-ö, ø-ÿ)), fora de célula de tabela e depois de artigo do ato, tem o mesmo efeito (#102); `Artigo único` conta como início do corpo para os três gatilhos de `REGULAMENTO_ANEXO` (cabeçalho de anexo, `REGULAMENTO` e fecho do ato). O parser preserva a redação e os caminhos; quando a nova marca bloqueia a leitura, a fachada pode responder `unknown` com `texto: null`. Havendo `DUPLICATE_CURRENT`, o motivo principal na fachada pode passar a ser `REGULAMENTO_ANEXO`. `ANEXO (Revogado pela Lei nº 9)` chega ao detector como `ANEXO` (a nota é retirada antes) e marca: falso positivo restritivo e perda de cobertura aceitos.
+
 As marcas têm `blocking_scope="provision"`: identidade, texto e tempo ficam
 `unknown`, inclusive nos ancestrais e descendentes, pelos consumidores existentes.
 Ambas entram no contrato de estrutura incompleta: a negativa de dispositivo ausente
