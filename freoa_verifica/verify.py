@@ -717,7 +717,7 @@ def verificar(
                        and modo == "normalizado" else modo)
     from freoa_verifica.identity import IdentityMismatch, validate_identity, requested_date
     try:
-        declared = validate_identity(cite.work, rw.document, requested_date(cite.raw))
+        declared = validate_identity(cite.work, rw.document, requested_date(cite.raw), requested_text=cite.raw)
         if declared is None and rw.document.profile in {"planalto","cvm_docx","cvm_pdf","cvm_html","bcb_json","senado_norma"}:
             return _persist(repo,citacao,trecho,data,modo,VerificationResult(
                 identity=Dimension("unknown","IDENTIDADE_NAO_DECLARADA"),

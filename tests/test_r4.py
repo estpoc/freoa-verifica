@@ -1,4 +1,4 @@
-﻿"""Casos sintéticos independentes de conjuntos de medição."""
+"""Casos sintéticos independentes de conjuntos de medição."""
 import pytest
 from freoa_verifica.citation import parse_one
 from freoa_verifica.aliases import WorkKey
@@ -117,7 +117,8 @@ def test_repair_preserves_capture_and_detaches_key(tmp_path):
         assert not s.conn.execute('PRAGMA foreign_key_check').fetchall()
 
 
-def test_planalto_nao_repete_por_conta_propria(monkeypatch):
+def test_planalto_nao_repete_por_conta_propria(monkeypatch, tmp_path):
+    monkeypatch.setenv("FV_HOME", str(tmp_path))
     # FIX5/F-02: a repetição é política do transporte; o conector faz uma chamada por URL.
     from freoa_verifica.connectors import planalto
     from freoa_verifica.connectors.base import Candidate,Unavailable
@@ -131,7 +132,8 @@ def test_planalto_nao_repete_por_conta_propria(monkeypatch):
     assert calls[0][1]['timeout']==180 and calls[0][1]['min_bytes_per_second']==256
 
 
-def test_planalto_challenge_not_retried(monkeypatch):
+def test_planalto_challenge_not_retried(monkeypatch, tmp_path):
+    monkeypatch.setenv("FV_HOME", str(tmp_path))
     from freoa_verifica.connectors import planalto
     from freoa_verifica.connectors.base import Candidate,Unavailable
     calls=[]
@@ -183,7 +185,7 @@ def test_cnj_invalid_never_fetches(tmp_path,monkeypatch):
 
 @pytest.mark.parametrize('symbol',['Nº','N°','No','no','n.'])
 def test_captured_number_symbols(symbol):
-    d=ParsedDocument('test','1',f'Resolução CMN {symbol} 9.876',None,'[tipo=Resolução CMN; numero=9876.0; data=1999-05-07; situacao=vigente]')
+    d=ParsedDocument('bcb_json','1',f'Resolução CMN {symbol} 9.876',None,'[tipo=Resolução CMN; numero=9876.0; data=1999-05-07; situacao=vigente]')
     assert validate_identity(WorkKey('cmn','resolucao','9876',1999),d)
 
 
