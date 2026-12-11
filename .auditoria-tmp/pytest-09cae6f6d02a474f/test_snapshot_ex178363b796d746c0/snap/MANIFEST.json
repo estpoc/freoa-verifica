@@ -1,0 +1,300 @@
+{
+  "arquivos_sha256": {
+    "blobs/ae/01/ae0112c8e2ffc09a6ef5b171a1463a45e45cbd589934ec2d36569cdf70aeff5f": "ae0112c8e2ffc09a6ef5b171a1463a45e45cbd589934ec2d36569cdf70aeff5f",
+    "freoa-verifica-corpus-20261211.db": "141ffb06ec954810b8ea661d54b1ba9b31385b93c56dd2be7239185dff013bfc",
+    "freoa-verifica-corpus-20261211.db.gz": "df230afbae475cda0cf669c59a933e256894ec66c025f94c1ee3a93f2888ee62",
+    "verifica.sqlite3": "141ffb06ec954810b8ea661d54b1ba9b31385b93c56dd2be7239185dff013bfc"
+  },
+  "atribuicoes": {
+    "bcb": "domínio público / uso oficial",
+    "cvm": "ODbL quando aplicável (metadados/índices); textos oficiais em domínio público",
+    "planalto": "domínio público (Lei 9.610/98, art. 8º, IV)",
+    "stf": "domínio público / uso oficial",
+    "stj": "CC BY — atribuição ao STJ Dados Abertos",
+    "tcu": "domínio público / uso oficial"
+  },
+  "autenticidade": "Checksums demonstram integridade. `vinculado: true` significa que o sha256 do snapshot consta da lista embutida no pacote; a origem do pacote se prova pela attestation do wheel (`gh attestation verify`), conferida pelo instalador quando o GitHub CLI existe. Não há assinatura própria do snapshot.",
+  "blob_refs": [],
+  "blob_sha256": {
+    "ae0112c8e2ffc09a6ef5b171a1463a45e45cbd589934ec2d36569cdf70aeff5f": "ae0112c8e2ffc09a6ef5b171a1463a45e45cbd589934ec2d36569cdf70aeff5f"
+  },
+  "blobs_completos": true,
+  "capturas": 1,
+  "cobertura_por_fonte": {
+    "planalto": {
+      "acesso": {
+        "assistido": {
+          "capturas": 0,
+          "habilitado": true
+        },
+        "automatico": {
+          "capturas": 1
+        },
+        "contagem_parcial": false,
+        "modalidade_desconhecida": {
+          "capturas": 0
+        },
+        "navegador_automatizado": {
+          "capturas": 0
+        },
+        "publico_humano": {
+          "declarado": true
+        }
+      },
+      "capturas": 1,
+      "fetched_at_max": "2026-10-17T20:46:06.787313+00:00",
+      "fetched_at_min": "2026-10-17T20:46:06.787313+00:00"
+    }
+  },
+  "db_arquivo": "freoa-verifica-corpus-20261211.db",
+  "db_compactado": "freoa-verifica-corpus-20261211.db.gz",
+  "db_sha256": "141ffb06ec954810b8ea661d54b1ba9b31385b93c56dd2be7239185dff013bfc",
+  "decisoes": 0,
+  "decisoes_ids_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "derived_version": "9",
+  "esquema": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19
+  ],
+  "esquema_minimo": 19,
+  "formato": "freoa-verifica-snapshot-1",
+  "gerado_em": "2026-12-11T04:10:38.740921+00:00",
+  "hashes_blobs": [
+    "ae0112c8e2ffc09a6ef5b171a1463a45e45cbd589934ec2d36569cdf70aeff5f"
+  ],
+  "inventario_colunas": {
+    "alias": [
+      "id",
+      "work_id",
+      "scheme",
+      "value",
+      "origin",
+      "resolution_status",
+      "created_at"
+    ],
+    "capture": [
+      "id",
+      "source_id",
+      "edition_id",
+      "url",
+      "final_url",
+      "fetched_at",
+      "status",
+      "headers_json",
+      "redirects_json",
+      "sha256",
+      "mime",
+      "size",
+      "outcome",
+      "content_type",
+      "codificacao",
+      "origem_da_codificacao",
+      "modalidade_acesso",
+      "assistida_json"
+    ],
+    "decision": [
+      "id",
+      "proceeding_id",
+      "court",
+      "class",
+      "number",
+      "uf",
+      "organ",
+      "rapporteur",
+      "judgment_date",
+      "publication_date",
+      "kind",
+      "official_id",
+      "identity_status",
+      "authority_attrs_json",
+      "authority_label",
+      "created_at",
+      "nivel_prova"
+    ],
+    "decision_document": [
+      "id",
+      "decision_id",
+      "capture_id",
+      "extract_id",
+      "kind",
+      "text",
+      "sha256",
+      "created_at",
+      "nivel_prova"
+    ],
+    "edition": [
+      "id",
+      "work_id",
+      "kind",
+      "publication_date",
+      "created_at"
+    ],
+    "event": [
+      "id",
+      "kind",
+      "provision_id",
+      "redaction_id",
+      "source_work_id",
+      "publication_date",
+      "effective_date",
+      "effects_date",
+      "scope_json",
+      "rule",
+      "evidence_occurrence_id",
+      "state",
+      "created_at"
+    ],
+    "extract": [
+      "id",
+      "capture_id",
+      "parser_version",
+      "text_sha256",
+      "quality",
+      "created_at"
+    ],
+    "occurrence": [
+      "id",
+      "redaction_id",
+      "extract_id",
+      "anchor_json",
+      "editorial_json"
+    ],
+    "parsed_document": [
+      "capture_id",
+      "profile",
+      "parser_version",
+      "quarantined",
+      "issues_json",
+      "ambiguous_paths_json",
+      "editorial_json",
+      "model_json",
+      "work_id",
+      "work_date",
+      "amending_texts_json",
+      "events_json",
+      "candidato_ao_vivo",
+      "interpretacao_codificacao",
+      "interpretacao_origem",
+      "interpretacao_conferencia"
+    ],
+    "proceeding": [
+      "id",
+      "court",
+      "number",
+      "cnj_number",
+      "uf",
+      "class",
+      "created_at"
+    ],
+    "provision": [
+      "id",
+      "work_id",
+      "scope",
+      "path",
+      "parent_id"
+    ],
+    "redaction": [
+      "id",
+      "provision_id",
+      "text",
+      "text_sha256",
+      "created_at"
+    ],
+    "relation": [
+      "id",
+      "from_edition",
+      "to_edition",
+      "kind",
+      "evidence_occurrence_id"
+    ],
+    "source": [
+      "id",
+      "authority",
+      "profile",
+      "hosts_json",
+      "reuse_policy",
+      "policy_version",
+      "created_at"
+    ],
+    "theme": [
+      "id",
+      "court",
+      "number",
+      "title",
+      "thesis",
+      "created_at"
+    ],
+    "work": [
+      "id",
+      "jurisdiction",
+      "authority",
+      "kind",
+      "number",
+      "year",
+      "label",
+      "created_at"
+    ],
+    "work_status": [
+      "work_id",
+      "situacao",
+      "texto_oficial",
+      "ato_revogador",
+      "data_efeito",
+      "captura_id",
+      "sha256",
+      "lido_em"
+    ],
+    "work_year_issue": [
+      "work_id",
+      "reason",
+      "capture_id"
+    ]
+  },
+  "licenca_metadados": "CC-BY-4.0",
+  "obras": 1,
+  "obras_ids": [
+    "federal:lei:6404/1976"
+  ],
+  "obras_ids_sha256": "4f26bce0982e6a7099b2ef83a2d05a774aa1a599e15f2ee691a038a3dbc33ad3",
+  "parser_version_por_capture": {
+    "01M9HMQG37YTF02FW14W833858": "1.2.8"
+  },
+  "tabelas": [
+    "source",
+    "work",
+    "alias",
+    "edition",
+    "capture",
+    "extract",
+    "provision",
+    "redaction",
+    "occurrence",
+    "event",
+    "relation",
+    "proceeding",
+    "decision",
+    "decision_document",
+    "theme",
+    "parsed_document",
+    "work_year_issue",
+    "work_status"
+  ],
+  "versao_pacote": "1.4.0a13"
+}

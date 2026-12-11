@@ -1,0 +1,2 @@
+{"v":1,"id":"69a6079e3fcb4375aad4db928e419f0c","inicio":"2026-12-11T04:09:11+00:00","status":"iniciada","falhas":false,"h":"e2f70d8cb3842f7ca6ace12592415b84fa958c446c70a8e1eb003b59dcaca0ec"}
+{"v":1,"id":"69a6079e3fcb4375aad4db928e419f0c","inicio":"2026-12-11T04:09:11+00:00","fim":"2026-12-11T04:09:11+00:00","status":"indisponivel","falhas":true,"erro":"RuntimeError","h":"558f915dc0c710e3b8dd157819193ef1b911b24b48f275a2585a249cfa93aebf"}
