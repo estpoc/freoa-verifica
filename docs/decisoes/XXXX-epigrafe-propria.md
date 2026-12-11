@@ -115,3 +115,21 @@ Preserva a regra de epigrafe completa; nao amplia a gramatica nem a lista de mes
 A exigencia original de copia identica de `identity.py` cede neste delta a correcao
 expressamente solicitada. Os dois arquivos de testes de identidade da r3 permanecem
 intactos; as regressoes ficam no arquivo de integracao.
+
+
+## Correção D5, rodada 3, 2026-12-11
+
+O número da epígrafe deve ser reconhecido por inteiro. Pontos internos só
+separam sequências de dígitos; pontos repetidos, pontos antes da barra do ano
+e demais separadores malformados exigem recusa, sem aproveitar um prefixo.
+Além da gramática, o confronto exige que a citação extraída cubra o número
+inteiro e que sua chave corresponda a todos os dígitos desse número.
+
+Correção do bloqueador da auditoria de `aa95585`, autorizada na task t35ax4r3.
+A restrição original de cópia idêntica de `identity.py` cede neste delta à
+correção expressamente solicitada. Preservados os perfis especiais, a
+Constituição por ano, os ofícios e os dois arquivos de testes de identidade.
+Regressões sintéticas em memória no arquivo de integração cobrem os quatro
+perfis compartilhados, parsers Planalto/PDF, caminho público com artigo e
+texto e controles de números inteiros e pontuados válidos. Nenhuma captura
+real, gramática de citação ou lista de espécies foi alterada.

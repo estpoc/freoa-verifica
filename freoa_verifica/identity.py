@@ -20,7 +20,7 @@ _ATO_EPIGRAFE = re.compile(
     r'(?:LEI(?:\s+COMPLEMENTAR)?|DECRETO(?:[\s-]+LEI)?|MEDIDA\s+PROVIS[ÓO]RIA|'
     r'RESOLU[ÇC][ÃA]O|INSTRU[ÇC][ÃA]O|DELIBERA[ÇC][ÃA]O|PARECER(?:\s+DE\s+ORIENTA[ÇC][ÃA]O)?)'
     r'(?:\s+(?:CVM|CMN|BCB))?\s+(?:N\.?\s*[º°o]?\.?\s*)?'
-    r'\d[\d.]*(?:/\d{2,4})?(?:\s*,?\s+DE\s+' + _DATA_EPIGRAFE + r')?\s*[.,]?', re.I)
+    r'(?P<numero>\d+(?:\.\d+)*)(?:/\d{2,4})?(?:\s*,?\s+DE\s+' + _DATA_EPIGRAFE + r')?\s*[.,]?', re.I)
 
 
 def _normalizar_cabecalho(texto):
@@ -118,6 +118,12 @@ def declared_identity(document):
         # A gramática da epígrafe não autoriza aproveitar uma espécie interna
         # que o extrator reconheça isoladamente (DECRETO LEI -> LEI).
         cites = [c for c in cites if c.span[0] == 0]
+        ato = _ATO_EPIGRAFE.fullmatch(title)
+        if ato:
+            # A extração deve consumir e representar o número inteiro da epígrafe.
+            numero = ato['numero'].replace('.', '').lstrip('0')
+            cites = [c for c in cites if c.span[1] >= ato.end('numero')
+                     and c.work.number.lstrip('0') == numero]
     if cites:
         key = cites[0].work
         date = None

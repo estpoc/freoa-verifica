@@ -85,3 +85,80 @@ def test_mes_desconhecido_nao_confirma(perfil, mes, conflitante):
     res = verificar(citacao, resolver=resolver, persistir=False)
     assert res.identity.status == "unknown"
     assert all(d.status != "verified" for d in (res.identity, res.text, res.temporal, res.support))
+
+
+# Sintéticos em memória: matriz local, PDF ASCII e ParsedDocument.
+# Propósito: nenhum prefixo de número malformado identifica a obra.
+@pytest.mark.parametrize("numero", [
+    "44..999", "44...999", "44....999", "44.999..888", "44..999.888",
+    "44..", "44...", "44./2021", "44../2021", "44..999/2021",
+    "44.999..888/2021", "44 .999", "44. .999", "44,999", "44//999",
+])
+@pytest.mark.parametrize("perfil", ["planalto", "cvm_pdf", "cvm_docx", "cvm_html"])
+def test_numero_malformado_nao_confirma_prefixo(perfil, numero):
+    doc, key, citacao, url = _documento_numero(perfil, numero)
+    from freoa_verifica.identity import declared_identity
+
+    assert declared_identity(doc) == (None, None)
+    resolver = MemoryResolver()
+    resolver.add(ResolvedWork(
+        "w", key, doc, None, "c", "0" * 64, url,
+        "2026-12-05T00:00:00+00:00", False,
+    ))
+    res = verificar("art. 1 da " + citacao, trecho="Texto.", resolver=resolver, persistir=False)
+    assert res.identity.status == "unknown"
+    assert all(d.status != "verified" for d in (res.identity, res.text, res.temporal, res.support))
+
+
+def _documento_numero(perfil, numero, pedido="44"):
+    from freoa_verifica.connectors.cvm_normas import parse_pdf_direto
+    from tests.test_110_pdf_real import _pdf
+
+    federal = perfil == "planalto"
+    especie = "LEI" if federal else "RESOLUCAO CVM"
+    titulo = f"{especie} N. {numero}, DE 23 DE AGOSTO DE 2021"
+    key = WorkKey("federal" if federal else "cvm", "lei" if federal else "resolucao", pedido, 2021)
+    if federal:
+        doc = parse_planalto(f"<html><body><p>{titulo}</p><p>Art. 1 Texto.</p></body></html>")
+    elif perfil == "cvm_pdf":
+        doc = parse_pdf_direto(_pdf([[(600, titulo), (580, "Art. 1 Texto.")]]))
+    else:
+        doc = ParsedDocument(perfil, "sintetico-numero", titulo, None, titulo + "\nArt. 1 Texto.")
+    url = "https://www.planalto.gov.br/x.htm" if federal else "https://conteudo.cvm.gov.br/x.pdf"
+    return doc, key, f"{especie} {pedido}/2021", url
+
+
+@pytest.mark.parametrize("numero,pedido", [("44", "44"), ("44.999", "44999"), ("44.999.888", "44999888")])
+@pytest.mark.parametrize("perfil", ["planalto", "cvm_pdf", "cvm_docx", "cvm_html"])
+def test_numero_completo_preservado(perfil, numero, pedido):
+    from freoa_verifica.identity import IdentityMismatch, declared_identity, validate_identity
+
+    doc, key, _, _ = _documento_numero(perfil, numero, pedido)
+    assert declared_identity(doc) == (key, "2021-08-23")
+    assert validate_identity(key, doc) == key
+    if pedido != "44":
+        with pytest.raises(IdentityMismatch):
+            validate_identity(WorkKey(key.authority, key.kind, "44", key.year), doc)
+
+
+@pytest.mark.parametrize("perfil", ["planalto", "cvm_pdf", "cvm_docx", "cvm_html"])
+@pytest.mark.parametrize("falha", ["consumo_parcial", "numero_divergente"])
+def test_extracao_deve_cobrir_e_conferir_numero_inteiro(monkeypatch, perfil, falha):
+    from dataclasses import replace
+    from freoa_verifica import identity
+
+    doc, _, _, _ = _documento_numero(perfil, "44.999", "44999")
+    original = identity.extract
+
+    def extracao_incompleta(texto):
+        cites = original(texto)
+        for c in cites:
+            if c.work:
+                if falha == "consumo_parcial":
+                    c.span = (c.span[0], texto.index("44.999") + 2)
+                else:
+                    c.work = replace(c.work, number="44")
+        return cites
+
+    monkeypatch.setattr(identity, "extract", extracao_incompleta)
+    assert identity.declared_identity(doc) == (None, None)
