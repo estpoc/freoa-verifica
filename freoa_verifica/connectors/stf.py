@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import re
-from datetime import datetime, timezone
-from typing import Any
+import threading
+import time
+from datetime import date, datetime, timezone
+from typing import Any, Callable, Iterator
 from urllib.parse import urlencode, urljoin
 
 
+from freoa_verifica.connectors import stf_api, stf_portao
 from freoa_verifica.connectors.base import (
     Candidate,
     Connector,
@@ -19,6 +24,7 @@ from freoa_verifica.connectors.base import (
     register,
 )
 from freoa_verifica.connectors.challenge import detect_challenge, unavailable_from_challenge
+from freoa_verifica.connectors.guarda import BLOQUEIAM_A_FONTE, ativa as guarda_ativa, da_chamada
 from freoa_verifica.connectors.httputil import connector_fetch
 from freoa_verifica.identidade_http import UA_POR_CONECTOR
 from freoa_verifica.texto_resposta import arvore_html, corpo_binario, texto_do_response
@@ -31,6 +37,7 @@ _HOSTS = frozenset(
         "jurisprudencia.stf.jus.br",
     }
 )
+_HOSTS_SEM_API = _HOSTS - {"jurisprudencia.stf.jus.br"}  # destinos admitidos fora da API (nunca levam ao host da API)
 _PREFIXES = {
     "portal.stf.jus.br": (
         "/processos/",
@@ -51,6 +58,247 @@ _SUMULA_RE = re.compile(r"^(Súmula(?: Vinculante)?)\s+(\d+)\s*(?:\((\w+)\))?$")
 _MAINTENANCE = re.compile(r"em\s+manuten[cç][aã]o|sistema\s+indispon[ií]vel|maintenance", re.I)
 
 _MIMES = frozenset({"text/html", "application/json", "application/pdf", "text/plain", "application/octet-stream"})
+
+# -- API de jurisprudência: coleta por janela de data --------------------------------------------------------------
+
+RITMO_API_S = 5.0  # intervalo mínimo entre dois pedidos a jurisprudencia.stf.jus.br (plano 1.5.0: STF, 5 s por host)
+TAMANHO_PAGINA = stf_api.TAMANHO_MAX  # documentos por página da janela (testes reduzem)
+MAX_PAGINAS_JANELA = 400  # teto de páginas (dados + a vazia final) de uma base numa janela: ~99.750 documentos; com o total exato
+# da 1ª página, uma janela maior é recusada antes de entregar qualquer documento da base
+# Página da API: 250 acórdãos pesam ~7 MB; teto folgado, abaixo do máximo do transporte (50 MiB).
+API_MAX_BYTES = 48 * 1024 * 1024
+API_TIMEOUT_S = 120.0  # tempo-limite de UM pedido à API: o mesmo na coleta e na captura
+# O texto de uma ementa/decisão pode citar "captcha": só o desafio de BORDA (AWS WAF: o cabeçalho `x-amzn-waf-action`)
+# vale nesta API (e o 202); marcadores de corpo de outras famílias dariam falso desafio em texto jurídico.
+API_IGNORA_DESAFIO = frozenset({"captcha", "f5", "tspd", "bobcmn", "cloudflare", "aws_waf"})
+API_CABECALHOS = {"Content-Type": "application/json", "Accept": "application/json"}
+API_MIMES = frozenset({"application/json"})  # a API só responde JSON: HTML de 200 (SPA, desafio) nunca é resposta válida
+API_MAX_REDIRECTS = 0  # um pedido, um destino: o 3xx não é seguido (o transporte recusa), nem para outro caminho `/api/`
+_dormir = time.sleep  # trocáveis nos testes
+_relogio = time.time  # relógio de parede: o instante do último envio é partilhado entre processos pelo estado do portão
+_ESTADO = threading.local()  # por THREAD: `pedido` = o portão do pedido em curso desta thread (a trava de arquivo é dele); `em_ritmo` = esta thread está dentro de `ritmo_api`
+_TRAVA_API = threading.Lock()  # autorização + pedido + marca do fim formam uma unidade: coletas concorrentes do processo se enfileiram
+
+
+def _pedido_ativo() -> stf_portao.PortaoApi | None:
+    return getattr(_ESTADO, "pedido", None)
+
+
+def reclassificar_api(exc: Unavailable) -> Unavailable:
+    """202 na API (corpo vazio ou `x-amzn-waf-action`) é desafio de borda: motivo próprio, nunca contornado.
+
+    Com prova da AWS (cabeçalho ou marcador) o motivo é `stf_api_desafio_waf`; 202 nu ou com evidência de outra família fica no genérico
+    `stf_api_desafio_202`, mantida a categoria que o transporte provou (decisão 0045: categoria só por prova)."""
+    if exc.evidencia.get("status") == 202 or exc.reason in {"desafio_aws_waf", "stf_api_desafio_waf"}:
+        prova = exc.categoria == "ambiental_desafio" and exc.reason in {"desafio_aws_waf", "stf_api_desafio_waf"}  # outra família (ex.: CAPTCHA) não é diagnóstico de WAF
+        return Unavailable("stf_api_desafio_waf" if prova else "stf_api_desafio_202", exc.categoria,
+                           {**exc.evidencia, "fonte": "jurisprudencia.stf.jus.br/api"})
+    return exc
+
+
+@contextlib.contextmanager
+def ritmo_api() -> Iterator[None]:
+    """UM pedido à API, do portão à marca do fim: vale para a coleta e para a captura por consulta (a captura por URL e `fetch` recusam o host da API).
+
+    A trava de arquivo do estado fica tomada durante o pedido inteiro (`PortaoApi.pedido`): rota desligada, host bloqueado, teto diário e
+    intervalo de 5 s (do FIM do último pedido, também entre processos) recusam ou esperam sob a trava, e só então o pedido é debitado.
+    Falha que bloqueia a fonte (desafio de borda, recusa do identificador) é gravada no estado ANTES de qualquer outro processamento da
+    resposta, para valer entre janelas e processos."""
+    stf_portao.exigir_ligada()
+    if getattr(_ESTADO, "em_ritmo", False):  # reentrada na mesma thread (ex.: callback de robots): recusa já, sem esperar a trava que ela mesma tem
+        raise Unavailable("stf_api_reentrada", None, {"fonte": "jurisprudencia.stf.jus.br/api"})
+    _ESTADO.em_ritmo = True  # ANTES de esperar a trava: um tratador de sinal que reentre durante a espera é recusado, em vez de esperar e ser admitido depois
+    try:
+        with _TRAVA_API:
+            with stf_portao.PortaoApi().pedido(lambda: _relogio(), lambda s: _dormir(s), RITMO_API_S) as portao:
+                _ESTADO.pedido = portao
+                try:
+                    yield
+                except Unavailable as exc:
+                    if desafio_provado_ou_resposta_ilegivel(exc):
+                        try:
+                            portao.bloquear(exc, forcar=True)
+                        except Exception as falha:  # noqa: BLE001 - o motivo original (403, resposta ilegível) é o que sobe
+                            exc.add_note(f"falha ao gravar o bloqueio ({falha!r}); a marca pendente mantém o host parado")
+                    raise
+                finally:
+                    _ESTADO.pedido = None
+    finally:
+        _ESTADO.em_ritmo = False
+
+
+def _registrar_resposta_da_api(status: int) -> None:
+    """`ao_responder=` de `connector_fetch` nas chamadas da API (a coleta e a captura por consulta só pedem `API_URL`, sem redirecionamento): registra o
+    status da resposta que o transporte DEVOLVEU ou da falha de status que ele levantou, antes de `httputil` mapear qualquer coisa, no pedido em curso.
+    O registro é a PROVA POSITIVA de resposta que deixa o portão liberar o host; resposta ou falha reaproveitada da guarda não chama esta função."""
+    portao = _pedido_ativo()
+    if portao is not None:
+        portao.registrar_resposta(status)
+
+
+def desafio_provado_ou_resposta_ilegivel(exc: Unavailable) -> bool:
+    """Quando uma falha no host da API para o host (por estado persistente): desafio provado (cabeçalho da AWS, 202, recusa do identificador)
+    ou resposta que NÃO é um envelope JSON legível (tipo recusado, corpo que não decodifica, JSON inválido, envelope fora do esquema). O que este
+    critério não bloqueia (5xx, 4xx comuns) ainda passa pelo portão, que bloqueia todo desfecho SEM resposta HTTP (rede, prazo, erro interno: falha fechada); envelope válido nunca bloqueia por palavras do conteúdo (a ementa pode citar "captcha")."""
+    status = exc.evidencia.get("status")
+    return (exc.categoria in BLOQUEIAM_A_FONTE or exc.categoria == "resposta_inesperada"
+            or exc.reason in {"stf_api_desafio_waf", "stf_api_desafio_202"}
+            or status == 429  # limite de taxa do host: para o host
+            or (type(status) is int and 200 < status < 300))  # qualquer outro 2xx (204, 206...): só 200 com envelope válido é sucesso
+
+
+def _bloquear_host(exc: Unavailable) -> None:
+    """Resposta ilegível vista FORA do pedido (captura): o host para na guarda da chamada e no estado persistente."""
+    guarda = guarda_ativa()
+    if guarda is not None and exc.categoria in BLOQUEIAM_A_FONTE:
+        guarda.bloqueios.setdefault(stf_portao.HOST, exc)
+    portao = _pedido_ativo() or stf_portao.PortaoApi()  # só o pedido DESTA thread; fora dele, portão novo que toma a trava (nunca o de outra thread)
+    try:
+        portao.bloquear(exc, forcar=True)
+    except Exception as falha:  # noqa: BLE001 - o motivo original (resposta ilegível) é o que sobe; a marca pendente (se dentro do pedido) mantém o host parado
+        exc.add_note(f"falha ao gravar o bloqueio ({falha!r})")
+
+
+def ler_envelope_da_resposta(resp: Any) -> stf_api.Envelope:
+    """Ponto único de interpretação de uma resposta da API: `application/json` e envelope legível, ou a resposta é ilegível e o host para."""
+    try:
+        if getattr(resp, "status", 200) != 200:  # só 200 com envelope JSON válido é sucesso
+            raise stf_api.invalido("stf_api_status_inesperado")
+        _exigir_json(resp)
+        return stf_api.ler_envelope(texto_do_response(resp))
+    except Unavailable as exc:
+        if desafio_provado_ou_resposta_ilegivel(exc):
+            _bloquear_host(exc)
+        raise
+
+
+def total_exato_da_primeira_pagina(envelope: stf_api.Envelope, base: str) -> int:
+    """A 1ª página tem de trazer o total EXATO (`relation: eq`); sem ele nem "zero documentos" vale como zero. Total acima do teto de
+    páginas da coleta (`MAX_PAGINAS_JANELA` de `TAMANHO_PAGINA`, a vazia final contada) é recusado aqui: coleta e captura, o mesmo teto."""
+    if envelope.total is None or not envelope.total_exato:
+        raise stf_api.invalido("stf_api_total_ausente_ou_inexato")
+    if -(-envelope.total // TAMANHO_PAGINA) + 1 > MAX_PAGINAS_JANELA:
+        raise Unavailable("stf_api_limite_de_paginas", None, {"base": base, "total": envelope.total})
+    return envelope.total
+
+
+def _resumo_da_fonte(fonte: dict[str, Any]) -> str:
+    """sha256 do `_source` INTEIRO em forma canônica (chaves ordenadas), sem o `id` da API: o mesmo identificador jurídico (uma súmula)
+    pode ter ids diferentes e é isso que se confere; qualquer outro campo diferente muda o resumo."""
+    canonico = json.dumps({k: v for k, v in fonte.items() if k != "id"}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
+
+
+def recusa_da_leitura(ler: Callable[[stf_api.Envelope], Any], envelope: stf_api.Envelope) -> Unavailable | None:
+    """Lê a página DENTRO do pedido (`ritmo_api`), antes de o portão limpar a marca `pendente`. Recusa de dado (`Unavailable`: página que a
+    coleta não aceita) é DEVOLVIDA, para o chamador levantá-la depois do pedido: ela encerra a janela mas não bloqueia o host. Qualquer outra
+    exceção sobe pelo portão do pedido, que grava `stf_api_sem_resposta_<Tipo>` antes de propagar (e, se a gravação falhar, a marca
+    `pendente` fica e mantém o host parado), exatamente como numa falha dentro da chamada."""
+    try:
+        ler(envelope)
+    except Unavailable as recusa:
+        return recusa
+    return None
+
+
+def conferir_pagina(envelope: stf_api.Envelope, *, base: str, de: str, ate: str, campo_data: str, tamanho: int, vistos: int,
+                    total: int, cursor: str | None, conteudos: dict[str, str] | None = None) -> list[ParsedDecision]:
+    """Tudo o que se confere numa página ANTES de entregar qualquer documento dela; é a mesma função da coleta e da captura (a
+    captura não grava o que a coleta recusaria). Devolve os documentos lidos; recusa com `Unavailable` de marcador próprio.
+
+    Ordem estrita dos ids e cursor que avança; contagem exata (`min(tamanho, total - vistos)`); todos os hits lidos pelo esquema;
+    data de cada um dentro da janela; mesmo `official_id` com `_source` diferente na janela: por identificador só se retém o RESUMO
+    (sha256, 64 caracteres) do `_source`, nunca o conteúdo, e o dicionário `conteudos` só é atualizado se a página inteira passa."""
+    ids = [h["id"] for h in envelope.hits]
+    if ids and (any(a >= b for a, b in zip(ids, ids[1:])) or (cursor is not None and ids[0] <= cursor)):
+        raise stf_api.invalido("stf_api_sem_progresso")  # a API repetiu ou desordenou: parar, nunca repetir
+    if len(ids) != min(tamanho, total - vistos):
+        raise stf_api.invalido("stf_api_total_divergente")
+    pagina = [stf_api.parse_hit(base, h) for h in envelope.hits]  # tudo ou nada: nenhum hit sai de página inválida
+    retido = {} if conteudos is None else conteudos
+    novos: dict[str, str] = {}  # só o desta página: nada de copiar o que já se reteve
+    for p, h in zip(pagina, envelope.hits):
+        dia = p.judgment_date if campo_data == "julgamento" else p.publication_date
+        if dia is None or not de <= dia <= ate:  # a API ignorou o filtro: a coleta não pode virar varredura da base
+            raise stf_api.invalido("stf_api_filtro_ignorado")
+        resumo = _resumo_da_fonte(h["source"])
+        if novos.setdefault(p.official_id, resumo) != resumo or retido.get(p.official_id, resumo) != resumo:
+            raise Unavailable("resposta_inesperada", "resposta_inesperada",  # o mesmo identificador jurídico com dois `_source`
+                              {"marcador": "stf_api_identificador_repetido", "official_id": p.official_id})
+    retido.update(novos)
+    return pagina
+
+
+def _exigir_json(resp: Any) -> None:
+    """A API só responde `application/json`: qualquer outro tipo, com envelope válido ou não, é `stf_api_tipo_inesperado`."""
+    if str(getattr(resp, "mime", "") or "").split(";")[0].strip().lower() != "application/json":
+        raise stf_api.invalido("stf_api_tipo_inesperado")
+
+
+class LeituraDaPrimeiraPagina:
+    """A conferência da primeira página da captura por consulta, a mesma da coleta (`conferir_pagina`), feita pelo pedido: `sob_trava(resp)` roda
+    DENTRO de `ritmo_api` (antes de a marca `pendente` sair) e `validar()` levanta, depois dele, a recusa de dado que a leitura devolveu.
+    HTML, desafio, corpo vazio, JSON de outra forma ou página que a coleta recusaria = `Unavailable` com motivo, nunca captura."""
+
+    def __init__(self, *, base: str, desde: Any, ate: Any, campo_data: str, tamanho: int) -> None:
+        self._args = dict(base=base, de=stf_api.data_iso(desde, "desde"), ate=stf_api.data_iso(ate, "ate"),
+                          campo_data=campo_data, tamanho=tamanho)
+        self._recusa: Unavailable | None = None
+
+    def _ler(self, envelope: stf_api.Envelope) -> None:
+        total = total_exato_da_primeira_pagina(envelope, self._args["base"])
+        conferir_pagina(envelope, vistos=0, total=total, cursor=None, **self._args)
+
+    def sob_trava(self, resp: Any) -> None:
+        self._recusa = recusa_da_leitura(self._ler, ler_envelope_da_resposta(resp))  # envelope ilegível levanta aqui e bloqueia, como antes
+
+    def validar(self, resp: Any) -> None:
+        if self._recusa is not None:
+            raise self._recusa
+
+
+def _janela(inicio: Any, fim: Any) -> tuple[str, str]:
+    de, ate = stf_api.data_iso(inicio, "inicio"), stf_api.data_iso(fim, "fim")
+    if de > ate:
+        raise stf_api.LimiteDaApi("stf_api_janela_invertida")
+    stf_api.dia_seguinte(ate)  # `date.max` não tem dia seguinte: erro de argumento aqui, não no primeiro `next()`
+    return de, ate
+
+
+def _percorrer_janela(con: "StfConnector", de: str, ate: str, bases: tuple[str, ...],
+                      campo_data: str) -> Iterator[ParsedDecision]:
+    """Corpo de `StfConnector.coletar_janela`: cada página é pedida sob a guarda da chamada (nunca uma guarda aberta entre dois
+    `yield`)."""
+    for base in bases:
+        cursor: str | None = None
+        vistos, total = 0, 0
+        conteudos: dict[str, str] = {}
+        for _ in range(MAX_PAGINAS_JANELA):
+            lidas: list[ParsedDecision] = []
+
+            def ler(envelope: stf_api.Envelope) -> None:  # roda DENTRO do pedido: a marca `pendente` só sai depois desta leitura
+                nonlocal total
+                if cursor is None:
+                    total = total_exato_da_primeira_pagina(envelope, base)  # inclui o teto de páginas (dados + a vazia final)
+                elif envelope.total is not None and (not envelope.total_exato or envelope.total != total):
+                    raise stf_api.invalido("stf_api_total_mudou")  # `total` que VEM tem de ser `eq` e o da 1ª página; ausente é permitido
+                lidas.extend(conferir_pagina(envelope, base=base, de=de, ate=ate, campo_data=campo_data, tamanho=TAMANHO_PAGINA,
+                                             vistos=vistos, total=total, cursor=cursor, conteudos=conteudos))
+
+            with da_chamada():
+                envelope = con._pagina_api(stf_api.montar_consulta(
+                    base, tamanho=TAMANHO_PAGINA, depois_de=cursor, desde=de, ate=ate, campo_data=campo_data, total=cursor is None), ler)
+            pagina = lidas
+            if not pagina:
+                break
+            cursor = envelope.hits[-1]["id"]
+            vistos += len(pagina)
+            yield from pagina
+        else:
+            raise Unavailable("stf_api_limite_de_paginas", None, {"base": base})
+        if total != vistos:  # `relation: eq` e a conta não fecha: documentos faltaram ou sobraram
+            raise stf_api.invalido("stf_api_total_divergente")
+
 
 @register
 class StfConnector(Connector):
@@ -118,6 +366,48 @@ class StfConnector(Connector):
             return self.resolve_tema(int(filtros["tema"]))
         raise Unavailable("stf_busca_textual_sob_waf")
 
+    # -- API de jurisprudência (POST JSON pela porta única do transporte) -------------------------------------------
+
+    def _pagina_api(self, consulta: dict[str, Any], ler: Callable[[stf_api.Envelope], Any] | None = None) -> stf_api.Envelope:
+        """Um POST (sem repetição: o transporte não repete POST) e o envelope validado. Desafio ou corpo que não é o
+        JSON esperado = `Unavailable` com motivo; nunca "zero resultados". `ler` (a leitura dos documentos da página) roda DENTRO do pedido,
+        antes de o portão limpar a marca `pendente`: exceção inesperada nela segue o caminho de falha do pedido (`recusa_da_leitura`)."""
+        stf_api.conferir_corpo(consulta)  # nenhuma cláusula fora da lista fechada (nunca texto) chega à rede
+        recusa = None
+        with ritmo_api():  # nenhum outro pedido da API sai (deste processo) entre a espera e a marca do fim deste
+            with da_chamada():
+                resp = connector_fetch(
+                    stf_api.API_URL, method="POST", body=stf_api.corpo_bytes(consulta), headers=API_CABECALHOS,
+                    hosts=self.hosts, path_prefixes=self.path_prefixes, mimes=API_MIMES, user_agent=self.user_agent,
+                    timeout=API_TIMEOUT_S, max_bytes=API_MAX_BYTES, ignore_challenge_kinds=API_IGNORA_DESAFIO,
+                    reclassificar=reclassificar_api, max_redirects=API_MAX_REDIRECTS,
+                    repeticao=0, waf_estrito=True, ao_responder=_registrar_resposta_da_api,
+                )
+            envelope = ler_envelope_da_resposta(resp)  # interpretação única; resposta ilegível bloqueia o host antes de soltar a trava
+            if ler is not None:
+                recusa = recusa_da_leitura(ler, envelope)
+        if recusa is not None:
+            raise recusa  # recusa de dado: encerra a janela depois do pedido, sem bloquear o host
+        return envelope
+
+    def coletar_janela(self, inicio: date, fim: date, *, bases: tuple[str, ...] = stf_api.BASES,
+                       campo_data: str = "julgamento") -> Iterator[ParsedDecision]:
+        """Documentos de `bases` cujo `campo_data` ("julgamento" ou "publicacao") cai em [inicio, fim], datas inclusivas.
+
+        Coleta SEMPRE por faixa de data; nada aqui recebe termo de pesquisa. Argumento inválido levanta na chamada, antes de
+        qualquer pedido. Paginação por `search_after` sobre `sort: id`, 250 por página, uma página por vez e >= 5 s entre
+        pedidos. Cada página é lida inteira antes de entregar seus documentos. A base só termina em página vazia. Falha
+        (desafio, corpo inesperado, identidade divergente, total que não fecha) levanta `Unavailable` e a coleta PARA e não há nova tentativa. Um documento já entregue pode ser contradito por página seguinte (`stf_api_identificador_repetido`, com o `official_id` na evidência): a janela é interrompida e a validade do que já saiu com esse identificador fica indeterminada, a critério do chamador."""
+        de, ate = _janela(inicio, fim)
+        bases = tuple(bases)
+        if not bases or any(b not in stf_api.BASES for b in bases):
+            raise stf_api.LimiteDaApi("stf_api_base_fora_da_coleta")
+        if len(set(bases)) != len(bases):  # base repetida duplicaria a coleta (e reiniciaria a contagem de páginas)
+            raise stf_api.LimiteDaApi("stf_api_base_repetida")
+        if campo_data not in stf_api.CAMPOS_DATA:
+            raise stf_api.LimiteDaApi(f"stf_api_campo_de_data_invalido:{campo_data}")
+        return _percorrer_janela(self, de, ate, bases, campo_data)
+
     def resolve(self, key: Any) -> Candidate | None:
         self.last_not_found_response = None
         if isinstance(key, dict) and key.get("tema") is not None:
@@ -132,7 +422,7 @@ class StfConnector(Connector):
         )
         resp = connector_fetch(
             url,
-            hosts=self.hosts,
+            hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,
             mimes=self.mimes,
             user_agent=self.user_agent,
@@ -169,15 +459,11 @@ class StfConnector(Connector):
             url = candidate.url
         if not url:
             raise Unavailable("sem_url")
-        return connector_fetch(
-            url,
-            hosts=self.hosts,
-            path_prefixes=self.path_prefixes,
-            mimes=self.mimes,
-            user_agent=self.user_agent,
-            timeout=60.0,
-            max_bytes=30 * 1024 * 1024,
-        )
+        if stf_portao.eh_host_da_api(url):  # a API só se pede pela coleta e pela captura por consulta, que passam pelo portão
+            raise Unavailable("stf_api_fora_do_fetch", None, {"fonte": "jurisprudencia.stf.jus.br/api"})
+        # nenhum outro host do conector pode levar ao host da API por redirecionamento: ele não entra na lista de destinos admitidos
+        return connector_fetch(url, hosts=_HOSTS_SEM_API, path_prefixes=self.path_prefixes, mimes=self.mimes, user_agent=self.user_agent,
+                               timeout=60.0, max_bytes=30 * 1024 * 1024)
 
     def parse(self, resp: Response) -> ParsedDecision:
         if "sumariosumulas.asp" in (resp.final_url or ""):
@@ -236,7 +522,7 @@ class StfConnector(Connector):
         url = f"https://portal.stf.jus.br/processos/abaDecisoes.asp?incidente={incidente}"
         resp = connector_fetch(
             url,
-            hosts=self.hosts,
+            hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,
             mimes=self.mimes,
             user_agent=self.user_agent,
@@ -250,7 +536,7 @@ class StfConnector(Connector):
         url = f"{_SUMARIO}?base={base}"
         resp = connector_fetch(
             url,
-            hosts=self.hosts,
+            hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,
             mimes=self.mimes,
             user_agent=self.user_agent,
@@ -278,7 +564,7 @@ class StfConnector(Connector):
         url = f"https://sistemas.stf.jus.br/repgeral/votacao?tema={int(tema)}"
         resp = connector_fetch(
             url,
-            hosts=self.hosts,
+            hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,
             mimes=self.mimes,
             user_agent=self.user_agent,
@@ -428,3 +714,8 @@ def _leading_cases(value):
     if not all(isinstance(item,dict) for item in cases):
         raise Unavailable('resposta_inesperada')
     return cases
+
+
+def coletar_janela(inicio: date, fim: date, **kw: Any) -> Iterator[ParsedDecision]:
+    """Atalho de `StfConnector().coletar_janela` (Task J3.1): documentos do STF numa janela de datas, nunca por termo."""
+    return StfConnector().coletar_janela(inicio, fim, **kw)

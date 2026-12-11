@@ -1995,6 +1995,7 @@ def _percorrer(
     sink: BinaryIO | None = None,
     antes_do_salto: Callable[[str], None] | None = None,
     fonte: str | None = None,
+    waf_estrito: bool = False,
 ) -> Response:
     """Percurso bruto dos saltos: levanta a exceção original; `_fetch_once` a classifica."""
     original = url
@@ -2071,6 +2072,11 @@ def _percorrer(
             estado.ultimo_status = response.status
             estado.http = _failure_http(response)
             saltos.append({"url": url, "status": response.status})
+            if waf_estrito and response.getheader("x-amzn-waf-action") is not None:
+                # Só a pedido do conector (STF, API): o cabeçalho de borda da AWS, em QUALQUER status e com qualquer corpo, é desafio
+                # provado, conferido antes de qualquer leitura do corpo.
+                saltos[-1]["desafio"] = "aws_waf"
+                raise HTTPStatusError(response.status, http=_failure_http(response), desafio="aws_waf")
             if session is not None:
                 session.absorb_response(url, response)
             cru, estado.cru = bytes(estado.cru or b""), None
@@ -2261,6 +2267,7 @@ def fetch(
     idempotente: bool = False,
     antes_do_salto: Callable[[str], None] | None = None,
     fonte: str | None = None,
+    waf_estrito: bool = False,
 ) -> Response:
     """Baixa URL HTTPS com IP fixado, validando cada redirecionamento.
 
@@ -2347,6 +2354,7 @@ def fetch(
                                 estado=estado,
                                 antes_do_salto=antes_do_salto,
                                 **({"fonte": fonte} if fonte is not None else {}),
+                                **({"waf_estrito": True} if waf_estrito else {}),
                                 **({"sink": output} if output is not None else {}),
                             )
                             break

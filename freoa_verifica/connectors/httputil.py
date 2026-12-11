@@ -16,6 +16,7 @@ from freoa_verifica.connectors.guarda import ativa as guarda_ativa
 from freoa_verifica.identidade_http import user_agent_do_modo
 from freoa_verifica.limites import restante
 from freoa_verifica.transport import (
+    HTTPStatusError,
     Response,
     RespostaInvalida,
     Session,
@@ -92,7 +93,7 @@ def _politica(kw: Mapping[str, Any]) -> tuple:
         kw.get("max_bytes", _MAX_BYTES), kw.get("max_redirects", _MAX_REDIRECTS),
         kw.get("check_challenge", True), kw.get("ignore_challenge_kinds") or frozenset(),
         kw.get("expected_content"),
-        kw.get("fonte"),
+        kw.get("fonte"), kw.get("waf_estrito", False),
     )
 
 
@@ -143,6 +144,8 @@ def _connector_fetch(
     antes_do_salto: Any = None,
     repeticao: int | None = None,
     fonte: str | None = None,
+    waf_estrito: bool = False,
+    ao_responder: Callable[[int], None] | None = None,  # aviso do status da resposta que o transporte devolveu ou levantou NESTA chamada (nunca do cache)
 ) -> Response:
     timeout = restante(timeout)
     if timeout <= 0:
@@ -168,12 +171,17 @@ def _connector_fetch(
             **({"antes_do_salto": antes_do_salto} if antes_do_salto is not None else {}),
             **({"repeticao": repeticao} if repeticao is not None else {}),  # None = padrão do transporte
             **({"fonte": fonte} if fonte is not None else {}),
+            **({"waf_estrito": True} if waf_estrito else {}),
         )
     except Unavailable:
         raise  # recusa de salto pela guarda: já classificada
     except Exception as exc:
+        if ao_responder is not None and isinstance(exc, HTTPStatusError):  # falha de status vinda do próprio transporte, antes de virar `Unavailable`
+            ao_responder(exc.status)
         raise _mapear_erro(exc, url) from exc
 
+    if ao_responder is not None:  # resposta devolvida pelo transporte, antes de qualquer verificação de desafio
+        ao_responder(resp.status)
     _checar_desafio(
         resp, url, sink=sink, check_challenge=check_challenge,
         ignore_challenge_kinds=ignore_challenge_kinds, expected_content=expected_content,
