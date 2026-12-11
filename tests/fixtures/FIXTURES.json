@@ -1186,6 +1186,17 @@
   "url": "https://api-publica.datajud.cnj.jus.br/api_publica_tjsp/_search",
   "url_final": "https://api-publica.datajud.cnj.jus.br/api_publica_tjsp/_search"
  },
+ "html_devices_legado_669e11f": {
+  "bytes": 58683,
+  "caminho_origem": "freoa_verifica/parsers/html_devices.py",
+  "categoria": "sintetica",
+  "commit_origem": "669e11fa7aecf409c52951023aeff392b3c4bcae",
+  "file": "html_devices_legado_669e11f.py.txt",
+  "gerador": "git show 669e11fa7aecf409c52951023aeff392b3c4bcae:freoa_verifica/parsers/html_devices.py (exportacao literal offline)",
+  "git_blob": "4dfbb3fe47a27dbcf0322eab0a3203e0bf89b1b5",
+  "proposito": "Oraculo historico independente de R8/I1; codigo de teste, nao captura de fonte juridica.",
+  "sha256": "a356d6b968daefb6a1f50b829f42e22aff15a7c40ee78f3e79b4f07431899422"
+ },
  "il3c_10406_atualizado": {
   "bytes": 1571920,
   "capturado_em": "2026-11-09T06:16:03.440408+00:00",

@@ -428,19 +428,30 @@ def _i1(antes, depois, *, issues_antes=None):
     assert all(i in depois.issues for i in (antes.issues if issues_antes is None else issues_antes))
 
 
+def test_oraculo_legado_independe_de_checkout(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "repositorio_inexistente"))
+    oraculo = parser_main.__wrapped__()
+    try:
+        modulo = next(oraculo)
+        assert callable(modulo.parse_html_devices)
+    finally:
+        oraculo.close()
+
+
 @pytest.fixture(scope="module")
 def parser_main():
-    import subprocess
     import sys
     import types
 
-    source = subprocess.check_output([
-        "git", "show", "origin/main:freoa_verifica/parsers/html_devices.py",
-    ]).decode("utf-8")
+    from tests.fixture_util import load_fixture
+
+    # Snapshot literal da base anterior à mudança editorial; origem e hash no manifesto.
+    source = load_fixture("html_devices_legado_669e11f").decode("utf-8")
     modulo = types.ModuleType("freoa_verifica.parsers._main_editorial_test")
     sys.modules[modulo.__name__] = modulo
     # Código local versionado, usado como oráculo independente exigido pela task.
-    exec(compile(source, "<origin/main:html_devices.py>", "exec"), modulo.__dict__)  # noqa: S102
+    exec(compile(source, "<html_devices_legado_669e11f>", "exec"), modulo.__dict__)  # noqa: S102
     yield modulo
     del sys.modules[modulo.__name__]
 
