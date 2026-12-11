@@ -32,7 +32,7 @@ def _sint(corpo: str):
 
 
 def test_versao_do_parser():
-    assert PARSER_VERSION == "1.2.10"
+    assert PARSER_VERSION == "1.2.11"
 
 
 def test_regulamento_sai_do_texto_na_lei_6385():
