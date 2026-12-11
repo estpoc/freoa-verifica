@@ -46,6 +46,8 @@ No Linux e no macOS, [`scripts/instalar-freoa-verifica.sh`](scripts/instalar-fre
 }
 ```
 
+Registro automático (idempotente; backup do arquivo antes de editá-lo, inclusive `~/.claude.json` antes do `claude mcp add`; entrada divergente nunca é sobrescrita e vira falha): `fv config --registrar-mcp claude_desktop claude_code codex`.
+
 Alternativa sem instalação permanente:
 
 ```bash

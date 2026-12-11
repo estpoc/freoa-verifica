@@ -85,6 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--navegador", required=True, metavar="URL")
     p = sub.add_parser("config", help="opções locais do home")
     p.add_argument("--planalto-navegador", choices=("ligado", "desligado"))
+    p.add_argument("--registrar-mcp", nargs="+", metavar="DESTINO",
+                   choices=("claude_desktop", "claude_code", "codex"),
+                   help="registra o servidor MCP: claude_desktop, claude_code, codex (idempotente, com backup)")
 
     p = sub.add_parser("sessao", help="sessão assistida no terminal do titular (0089)")
     p.add_argument("fonte", choices=("planalto", "normas_leg"))
@@ -240,6 +243,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="libera também os bloqueios por recurso causados pela leitura antiga de encoding (0093)")
     _add_json_flag(pab)
 
+    psem = ac.add_parser("semana", help="avalia a semana de manutenção (D2)")
+    _add_json_flag(psem)
+
     pmt = ac.add_parser("manter", help="revalida e renova o acervo; grava manutencao.json (0091A)")
     pmt.add_argument("--dias", type=int, default=21, help="idade mínima da captura para renovação (padrão: 21)")
     pmt.add_argument("--limite", type=int, default=None, help="máximo de obras por execução")
@@ -318,6 +324,17 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--sem-registro e --registro-completo são excludentes")
     registro = "completo" if args.registro_completo else ("sem_conteudo" if args.sem_registro else None)
 
+    if args.cmd == "config" and args.registrar_mcp:
+        if args.planalto_navegador is not None:
+            parser.error("--registrar-mcp não se combina com --planalto-navegador; rode um de cada vez")
+        from freoa_verifica import registro_mcp
+
+        resultado = registro_mcp.registrar(set(args.registrar_mcp), registro_mcp.comando_servidor(home=args.home))
+        _print_result({"registrar_mcp": resultado}, as_json=True)
+        if any(v.startswith("falhou:") for v in resultado.values()):
+            raise SystemExit(2)
+        return
+
     if args.cmd in {"captura", "config"}:
         from freoa_verifica.assistida.automatizada import config_ler, config_gravar
         from freoa_verifica.assistida.ambiente import RecusaSessao
@@ -381,6 +398,14 @@ def main(argv: list[str] | None = None) -> None:
 
         run_api(host=args.host, port=args.port, token=args.token, home=args.home, registro=registro)
         return
+
+    if args.cmd == "acervo" and args.acervo_cmd == "semana":
+        from freoa_verifica.acervo_semana import semana
+        from freoa_verifica.store.db import data_home
+
+        data = semana(Path(args.home) if args.home else data_home())
+        _print_result(data, as_json=as_json, titulo="Semana de manutenção")
+        raise SystemExit(0 if data["status"] == "aprovada" else 1)
 
     if args.cmd == "acervo" and args.acervo_cmd == "conferir":
         # Fora de `Verifica`: ele migra o banco e grava registro; a bateria é só leitura.

@@ -32,3 +32,6 @@ freoa-verifica-snapshot-*.tar.gz
 
 saude-fontes.json
 live.xml
+/.tmp-*/
+/entrega-*/
+/.auditoria-tmp*/

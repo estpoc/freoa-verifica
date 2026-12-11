@@ -126,6 +126,14 @@ class BcbConnector(Connector):
         )
 
     def search(self, q: str, **filtros: Any) -> list[Candidate]:
+        return self._pagina(q, **filtros)[0]
+
+    def _pagina(self, q: str, _percurso: bool = False, **filtros: Any) -> tuple[list[Candidate], int, int, list]:
+        """Uma página: (candidatos, linhas lidas da fonte, `TotalRows` da fonte, identidades das linhas lidas).
+
+        `_percurso`: chamada do percurso paginado, que classifica sozinho a página vazia com total positivo e a
+        página inteiramente filtrada; sem ele valem a `resposta_invalida` e a proteção de página única.
+        """
         terms = (q or "").strip()
         tipo = filtros.get("tipo")
         numero = filtros.get("numero")
@@ -188,11 +196,14 @@ class BcbConnector(Connector):
         if total == 0:
             if rows:
                 raise Unavailable("resposta_invalida")
-            return []
+            return [], 0, 0, []
         if total > 0 and not rows:
+            if _percurso:
+                return [], 0, total, []
             raise Unavailable("resposta_invalida")
         out = CandidateList()
         descartadas = 0
+        ids: list[tuple[str, str, str]] = []
         for row in rows:
             if not isinstance(row, dict):
                 raise Unavailable("resposta_invalida")
@@ -200,6 +211,7 @@ class BcbConnector(Connector):
             num = _clean_numero(row.get("NumeroOWSNMBR"))
             if not tipo_row or not num:
                 raise Unavailable("resposta_invalida")
+            ids.append((tipo_row, num, str(row.get("listItemId") or "")))
             if tipos_aceitos is not None and tipo_row not in tipos_aceitos:
                 descartadas += 1
                 continue
@@ -232,13 +244,66 @@ class BcbConnector(Connector):
         # Só a primeira página que cobre o total examina o conjunto inteiro; a última página não
         # demonstra leitura das anteriores (auditoria 0085, conferência).
         examinadas_todas = startrow == 0 and len(rows) >= total
-        if descartadas and not out and not examinadas_todas:
+        if descartadas and not out and not examinadas_todas and not _percurso:
             # Página inteira de outro tipo/número com resultados ainda não examinados: não é ausência
             # explícita e não autoriza o candidato sintético (zero falso; auditoria 0085, B2).
             raise Unavailable("resposta_parcial_sem_correspondencia")
         # Com filtragem local, só a contagem examinada por inteiro é exata; senão vale o total da fonte
         # (cota superior), que mantém `truncado` e não inventa um número de correspondências.
         out.total = len(out) if descartadas and examinadas_todas else max(total, len(out))
+        return out, len(rows), total, ids
+
+    def search_paginado(self, q: str, *, max_paginas: int = 20, **filtros: Any) -> CandidateList:
+        """Percorre as páginas e confere a soma das linhas lidas contra o `TotalRows` da fonte.
+
+        A lista devolvida traz `parcial_motivo`. Só é completa (`parcial_motivo=None`, `total_exato=True`,
+        `total` = candidatos que passaram o filtro local) quando a soma das linhas lidas fecha com o total, as
+        identidades das linhas são todas distintas e o total anunciado não variou durante a travessia. Motivos:
+        `truncamento` (página vazia antes do total, teto de páginas ou orçamento esgotado), `soma_divergente`,
+        `identidade_repetida` (linha vista duas vezes: o deslocamento não foi honrado) e `total_variavel`. Em
+        qualquer parcial, `total` é a cota superior da fonte e `total_exato` é falso. A primeira página vazia
+        com total positivo segue `resposta_invalida`. Página só de linhas filtradas não interrompe o percurso.
+        """
+        from freoa_verifica.limites import restante
+
+        limite = min(MAX_ROWS, max(1, int(filtros.get("limite") or filtros.get("rowlimit") or 15)))
+        filtros = {k: v for k, v in filtros.items() if k not in ("startrow", "limite", "rowlimit")}
+        todos: list[Candidate] = []
+        vistos: set[tuple[str, str, str]] = set()
+        lidas = 0
+        total0: int | None = None
+        motivo: str | None = None
+        for _ in range(max(1, max_paginas)):
+            if lidas and restante(1.0) <= 0:
+                motivo = "truncamento"  # orçamento da operação esgotado: devolve o lido, declarado parcial
+                break
+            cands, n_rows, total, ids = self._pagina(q, _percurso=True, limite=limite, startrow=lidas, **filtros)
+            if total0 is None:
+                total0 = total
+            elif total != total0:
+                motivo = "total_variavel"
+                break
+            if n_rows == 0:
+                if lidas == 0 and total > 0:
+                    raise Unavailable("resposta_invalida")
+                motivo = "truncamento" if total > lidas else None
+                break
+            if len(set(ids)) != len(ids) or vistos.intersection(ids):
+                motivo = "identidade_repetida"
+                break
+            vistos.update(ids)
+            todos.extend(cands)
+            lidas += n_rows
+            if lidas >= total or n_rows < limite:
+                break
+        else:
+            motivo = "truncamento"
+        if motivo is None and lidas != total0:
+            motivo = "soma_divergente"
+        if motivo is None:
+            out = CandidateList(todos, total=len(todos), total_exato=True)
+        else:
+            out = CandidateList(todos, total=total0, total_exato=False, parcial_motivo=motivo)
         return out
 
     def resolve(self, key: Any) -> Candidate | None:

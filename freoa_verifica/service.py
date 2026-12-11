@@ -4356,7 +4356,10 @@ class Verifica:
         try:
             filtros = {"tipo": tipo} if tipo else {}
             connector = self._get(source)
-            cands = _com_prazo(prazo, connector.search, q, **filtros)
+            if hasattr(connector, "search_paginado"):
+                cands = _com_prazo(prazo, connector.search_paginado, q, max_paginas=4, **filtros)
+            else:
+                cands = _com_prazo(prazo, connector.search, q, **filtros)
         except Unavailable as exc:
             return {"status": "indisponivel", "motivo": exc.reason, "reason_code": exc.reason, "itens": [],
                     "fonte": {"status": "unavailable", "motivo": exc.reason, **exc.classificacao()},
@@ -5045,42 +5048,60 @@ class Verifica:
 
     def manter_acervo(self, dias: int = _acervo.IDADE_RENOVACAO_DIAS, limite: int | None = None) -> dict[str, Any]:
         from datetime import datetime, timezone
+        from uuid import uuid4
+
+        from freoa_verifica import acervo_semana as historico
 
         inicio = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        # Duas chamadas de fachada guardadas e independentes (achado 6 das auditorias r1/r2): cada uma abre a própria
-        # guarda, com o próprio teto por chamada; `manter_acervo` não abre guarda, para não aninhá-las numa só.
-        reval = self.revalidar_acervo(limite=limite)
-        renov = self.renovar_acervo(dias=dias, limite=limite)
-        fim = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        estados = {reval.get("status"), renov.get("status")}
-        contagens = reval.get("contagens") or {}
-        progresso = (sum(v for k, v in contagens.items() if k not in ("adiado", "indisponivel"))
-                     + len(renov.get("renovadas") or []) + len(renov.get("sem_renovacao") or []))
-        if estados == {"ok"}:
-            status = "ok"
-        elif estados == {"indisponivel"}:
-            status = "indisponivel"
-        elif estados <= {"ok", "adiado"} and not progresso:
-            status = "adiado"  # só adiamentos e nada concluído: não é sucesso
-        else:
-            status = "parcial"
-        falhas_reais = bool(contagens.get("indisponivel")) or bool(renov.get("falhas")) or "indisponivel" in estados
-        registro = {
-            "inicio": inicio,
-            "fim": fim,
-            "status": status,
-            "falhas": falhas_reais,
-            "revalidacao": {"status": reval.get("status"), "contagens": reval.get("contagens"), "obras": reval.get("obras")},
-            "renovacao": {"status": renov.get("status"), "candidatas": renov.get("candidatas"),
-                          "renovadas": len(renov.get("renovadas") or []), "falhas": renov.get("falhas"),
-                          "sem_renovacao": len(renov.get("sem_renovacao") or []),
-                          "adiadas": len(renov.get("adiadas") or [])},
-        }
-        alvo = self.home / "manutencao.json"
-        tmp = self.home / "manutencao.json.tmp"
-        tmp.write_text(json.dumps(registro, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, alvo)
-        return {"status": status, "manutencao": registro, "revalidacao": reval, "renovacao": renov}
+        identificador = uuid4().hex
+        historico.acrescentar(self.home, {"v": 1, "id": identificador, "inicio": inicio,
+                                         "status": "iniciada", "falhas": False})
+        try:
+            # Duas chamadas de fachada guardadas e independentes (achado 6 das auditorias r1/r2): cada uma abre a própria
+            # guarda, com o próprio teto por chamada; `manter_acervo` não abre guarda, para não aninhá-las numa só.
+            reval = self.revalidar_acervo(limite=limite)
+            renov = self.renovar_acervo(dias=dias, limite=limite)
+            fim = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            estados = {reval.get("status"), renov.get("status")}
+            contagens = reval.get("contagens") or {}
+            progresso = (sum(v for k, v in contagens.items() if k not in ("adiado", "indisponivel"))
+                         + len(renov.get("renovadas") or []) + len(renov.get("sem_renovacao") or []))
+            if estados == {"ok"}:
+                status = "ok"
+            elif estados == {"indisponivel"}:
+                status = "indisponivel"
+            elif estados <= {"ok", "adiado"} and not progresso:
+                status = "adiado"  # só adiamentos e nada concluído: não é sucesso
+            else:
+                status = "parcial"
+            falhas_reais = bool(contagens.get("indisponivel")) or bool(renov.get("falhas")) or "indisponivel" in estados
+            registro = {
+                "inicio": inicio,
+                "fim": fim,
+                "status": status,
+                "falhas": falhas_reais,
+                "revalidacao": {"status": reval.get("status"), "contagens": reval.get("contagens"), "obras": reval.get("obras")},
+                "renovacao": {"status": renov.get("status"), "candidatas": renov.get("candidatas"),
+                              "renovadas": len(renov.get("renovadas") or []), "falhas": renov.get("falhas"),
+                              "sem_renovacao": len(renov.get("sem_renovacao") or []),
+                              "adiadas": len(renov.get("adiadas") or [])},
+            }
+            alvo = self.home / "manutencao.json"
+            tmp = self.home / "manutencao.json.tmp"
+            tmp.write_text(json.dumps(registro, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, alvo)
+            historico.acrescentar(self.home, {"v": 1, "id": identificador, **registro})
+            return {"status": status, "manutencao": registro, "revalidacao": reval, "renovacao": renov}
+        except BaseException as exc:
+            try:
+                historico.acrescentar(self.home, {
+                    "v": 1, "id": identificador, "inicio": inicio,
+                    "fim": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                    "status": "indisponivel", "falhas": True, "erro": type(exc).__name__,
+                })
+            except BaseException:  # noqa: BLE001 -- N2: a exceção original sempre prevalece.
+                raise exc from None
+            raise
 
     def abrir_normas_leg(self, decisao: str, liberar_recursos_do_parser: bool = False) -> dict[str, Any]:
         from freoa_verifica.connectors.normas_leg import HOST
