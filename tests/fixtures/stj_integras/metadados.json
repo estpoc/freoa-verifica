@@ -1,0 +1,30 @@
+[
+ {
+  "SeqDocumento": 403805548,
+  "dataPublicacao": "2026-11-03",
+  "tipoDocumento": "ACÓRDÃO",
+  "numeroRegistro": "209900000001",
+  "processo": "AREsp 9000101",
+  "dataRecebimento": "2026-02-11",
+  "dataDistribuição": "2026-02-27",
+  "NM_MINISTRO": "RELATOR FICTÍCIO A",
+  "recurso": "RFB  ",
+  "teor": "Resultado fictício A",
+  "descricaoMonocratica": null,
+  "assuntos": "90001.90001.90002."
+ },
+ {
+  "SeqDocumento": 403437651,
+  "dataPublicacao": "2026-11-03",
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209900000002",
+  "processo": "AREsp 9000102",
+  "dataRecebimento": "2026-03-04",
+  "dataDistribuição": "2026-03-20",
+  "NM_MINISTRO": "RELATOR FICTÍCIO B",
+  "recurso": null,
+  "teor": "Resultado fictício B",
+  "descricaoMonocratica": "Recurso inadmitido por ausência de pressuposto genérico, conforme texto inventado para o teste",
+  "assuntos": "90003.90003.90004."
+ }
+]

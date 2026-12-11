@@ -366,11 +366,14 @@ class Portao:
     def _esperar(self, host, intervalo) -> None:
         """Espera o resto do intervalo medido pela marca persistida: vale o MENOR entre o decorrido monotônico e o
         civil; recuo do relógio civil ou reinício da marca monotônica contam como nada decorrido (conservador)."""
-        marca = self.estado.ultimo_inicio(host)
+        marca = self._referencia_do_ritmo(host)
         if marca is None:
             return
-        civil, mono = marca
-        decorrido = max(0.0, min((self.relogio.agora() - civil).total_seconds(), self.relogio.monotonic() - mono))
+        civil, mono, avanco = marca
+        decorrido = min((self.relogio.agora() - civil).total_seconds(), self.relogio.monotonic() - mono) - avanco
+        # nunca pior que "nada decorrido": marca monotônica de outro boot (ou relógio que recuou) não vira espera gigante,
+        # no máximo o intervalo mais o avanço (tempo-limite do pedido em curso)
+        decorrido = max(decorrido, -avanco)
         espera = intervalo - decorrido
         if espera <= 0:
             return
@@ -380,6 +383,19 @@ class Portao:
         if espera > restante(3600):
             raise Unavailable("orcamento")
         self.relogio.sleep(espera)
+
+    def _referencia_do_ritmo(self, host) -> tuple | None:
+        """(instante civil, marca monotônica, avanço em s) de onde o intervalo conta. O avanço é 0 aqui (a marca é o início
+        do último pedido); a rota do STJ o usa para tratar um pedido sem fim gravado como terminado só no tempo-limite."""
+        marca = self.estado.ultimo_inicio(host)
+        return None if marca is None else (*marca, 0.0)
+
+    def _marcar_inicio(self, host) -> None:
+        """Marca do ritmo imediatamente antes do envio (sob a trava do host). Ponto de extensão das rotas com orçamento próprio."""
+        self.estado.marcar_inicio(host, self.relogio.agora(), self.relogio.monotonic())
+
+    def _depois_do_pedido(self, host, tolerante: bool = False) -> None:
+        """Gancho depois do pedido (resposta ou falha). A Câmara e as Normas medem o ritmo pelo início e nada fazem aqui."""
 
     def _reservar(self, escopo: Escopo) -> bool:
         """Reserva atômica da vaga nos tetos (sessão e chamada, somando os hosts) ANTES de esperar e emitir."""
@@ -455,18 +471,26 @@ class Portao:
             else:
                 raise Unavailable("politica_de_robots_nao_estabilizou")
             if not cache:
-                self.estado.marcar_inicio(host, self.relogio.agora(), self.relogio.monotonic())
+                self._marcar_inicio(host)
         except BaseException:
             if reservou:
                 self._devolver(escopo, chamada)
             raise
         try:
             resp = self.transporte(
-                url, hosts=self.hosts, path_prefixes=PREFIXOS_TERMO if recurso == "termo" else self.prefixos,
+                url, hosts=self.hosts, path_prefixes=PREFIXOS_TERMO if recurso == "termo" else rota.get("prefixos", self.prefixos),
                 mimes=rota.get("mimes", frozenset({rota["mime"]})), user_agent="identified", max_redirects=0, repeticao=0,
-                max_bytes=_LIMITE_BYTES.get(recurso, 30 * 1024**2), timeout=60)
+                max_bytes=rota.get("max_bytes", _LIMITE_BYTES.get(recurso, 30 * 1024**2)), timeout=rota.get("timeout", 60))
         except Unavailable as exc:
+            if not cache:
+                self._depois_do_pedido(host, tolerante=True)
             raise self._registrar_falha(exc, url, host, recurso) from exc
+        except BaseException:
+            if not cache:
+                self._depois_do_pedido(host, tolerante=True)
+            raise
+        if not cache:
+            self._depois_do_pedido(host)
         invalida = self._resposta_invalida(resp, url, rota)
         if invalida is not None:
             raise self._registrar_falha(invalida, url, host, recurso) from None

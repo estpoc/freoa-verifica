@@ -1,0 +1,58 @@
+[
+ {
+  "seqDocumento": 174210849,
+  "dataPublicacao": 1671760800000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209974210849",
+  "processo": "HC 9000001     ",
+  "dataRecebimento": 1671500000000,
+  "dataDistribuicao": 1671590000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": null,
+  "teor": "Resultado fictício A",
+  "descricaoMonocratica": "Descrição fictícia 1",
+  "assuntos": "1001;1001"
+ },
+ {
+  "seqDocumento": 910000001,
+  "dataPublicacao": 1671760800000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209910000001",
+  "processo": "HC 9000002     ",
+  "dataRecebimento": 1671510000000,
+  "dataDistribuicao": 1671600000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": null,
+  "teor": "Resultado fictício D",
+  "descricaoMonocratica": "Descrição fictícia 2",
+  "assuntos": "1002"
+ },
+ {
+  "seqDocumento": 910000002,
+  "dataPublicacao": 1671760800000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209910000002",
+  "processo": "HC 9000003     ",
+  "dataRecebimento": 1671520000000,
+  "dataDistribuicao": 1671610000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": null,
+  "teor": null,
+  "descricaoMonocratica": "Descrição fictícia 1",
+  "assuntos": "1001;1003"
+ },
+ {
+  "seqDocumento": 910000003,
+  "dataPublicacao": 1671760800000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209910000003",
+  "processo": "RHC 9000004     ",
+  "dataRecebimento": 1671530000000,
+  "dataDistribuicao": 1671620000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": null,
+  "teor": "Resultado fictício B",
+  "descricaoMonocratica": "Descrição fictícia 3",
+  "assuntos": "1004"
+ }
+]
