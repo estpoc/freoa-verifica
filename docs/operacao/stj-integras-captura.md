@@ -122,14 +122,25 @@ python scripts/capturar_stj_integras.py --executar --saida DIR       # RECAPTURA
    nenhuma entrada `stj_integras_*` pode ser `captura_real` (um teste confere). Uma recaptura oficial como evidência é decisão
    do projeto: vai para OUTRA chave e OUTRA pasta (por exemplo `tests/fixtures/stj_integras_oficial/...`, ou fora do
    repositório com `--saida DIR`), com recibo, sem tocar as oito chaves sintéticas, e com os testes de leitura próprios dela.
-   Este PR não traz nenhuma.
+   A recaptura de 11/12/2026 (item 7) é a primeira.
+7. **Recortes da recaptura oficial de 11/12/2026** (autorizada pelo titular, que leu o Termo de Uso do portal na mesma data).
+   Os quatro pacotes (20221223, 20230104, 20230711 e textos20241226) foram recapturados com `--executar --saida` pelo portão do STJ,
+   e o tamanho e o sha256 de cada ZIP coincidiram com os declarados na descrição das fixtures sintéticas. Os originais completos
+   ficam fora do repositório. Em `tests/fixtures/stj_integras_oficial/<aaaa-sN>/` estão, sob as chaves `stj_oficial_<aaaa_sN>_textos`
+   (`captura_real`, `origem_metadados: recorte_de_captura_oficial`, com o recibo do original em `recibo_original` e no arquivo
+   `.captura.json`) e `stj_oficial_<aaaa_sN>_metadados` (`sintetica`), o recorte de cada ZIP (os mesmos `seqDocumento` de
+   `ESCOLHIDOS`, cujos textos foram relidos por inteiro: nenhuma parte é pessoa natural) e os metadados inventados do par. O sha256 do ZIP
+   recortado é o do arquivo gravado: com a zlib-ng do Python 3.14, o `scripts/recortar_stj_integras.py` não reproduz o
+   `sha256_recorte_oficial` das fixtures sintéticas (calculado com a zlib 1.3.1) e recusa gravar; o recorte foi gerado pelas mesmas funções
+   (`recortar_zip` e `metadados_sinteticos`) e conferido membro a membro contra o original. Os testes de leitura são
+   `tests/test_stj_integras_oficial.py`.
 
 ## 4. O que segue em aberto
 
 - Disjuntor por taxa de erro (D12 da 1.4.0): não está neste PR; o teto diário e o ritmo estão no portão.
 - Fronteiras das épocas e formato dos dias, das cargas mensais e dos recursos de nome `___` que não foram baixados (ver
   "Pontos abertos" da decisão).
-- Termo de Uso do portal: não lido (ver acima).
+- Termo de Uso do portal: lido e aprovado pelo titular em 11/12/2026 (a recaptura e os recortes do item 3.7 decorrem disso).
 - Recaptura oficial dos metadados: feita pelo projeto, sempre em OUTRA pasta e OUTRA chave, sem trocar as fixtures sintéticas (ver itens 5 e 6).
 
 ## 5. Fixtures de `tests/fixtures/stj_integras/`

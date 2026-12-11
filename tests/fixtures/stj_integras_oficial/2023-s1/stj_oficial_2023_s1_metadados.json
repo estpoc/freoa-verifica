@@ -1,0 +1,58 @@
+[
+ {
+  "seqDocumento": 173947926,
+  "dataPublicacao": 1672797600000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209973947926",
+  "processo": "REsp 9000005    ",
+  "dataRecebimento": 1558500000000,
+  "dataDistribuicao": 1559700000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": null,
+  "teor": "Resultado fictício C",
+  "descricaoMonocratica": "Descrição fictícia 4",
+  "assuntos": "2001;2001"
+ },
+ {
+  "seqDocumento": 174252854,
+  "dataPublicacao": 1672797600000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209974252854",
+  "processo": "AREsp 9000006    ",
+  "dataRecebimento": 1558510000000,
+  "dataDistribuicao": 1559710000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": "RECURSO FICTÍCIO A",
+  "teor": "Resultado fictício A",
+  "descricaoMonocratica": "Descrição fictícia 5",
+  "assuntos": "2002"
+ },
+ {
+  "seqDocumento": 910000004,
+  "dataPublicacao": 1672797600000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209910000004",
+  "processo": "REsp 9000007    ",
+  "dataRecebimento": 1558520000000,
+  "dataDistribuicao": 1559720000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": "RECURSO FICTÍCIO B",
+  "teor": "Resultado fictício B",
+  "descricaoMonocratica": "Descrição fictícia 6",
+  "assuntos": "2003;2004"
+ },
+ {
+  "seqDocumento": 910000005,
+  "dataPublicacao": 1672797600000,
+  "tipoDocumento": "DECISÃO",
+  "numeroRegistro": "209910000005",
+  "processo": "RE 9000008    ",
+  "dataRecebimento": 1558530000000,
+  "dataDistribuicao": 1559730000000,
+  "ministro": "RELATOR FICTÍCIO A",
+  "recurso": "RECURSO FICTÍCIO C",
+  "teor": "Resultado fictício D",
+  "descricaoMonocratica": "Descrição fictícia 7",
+  "assuntos": "2005"
+ }
+]
