@@ -1,0 +1,37 @@
+{
+ "bytes": 23,
+ "content_type": "text/plain; charset=utf-8",
+ "crawl_delay": 0.0,
+ "decisoes": {
+  "/api/public/normas?urn=urn:lex:br:federal:lei.complementar:2005;118&tipo_documento=maior-detalhe": "permitido"
+ },
+ "grupos_considerados": [
+  [
+   "*"
+  ]
+ ],
+ "host": "normas.leg.br",
+ "mime": "text/plain",
+ "obtido_em": "2026-11-08T12:00:00+00:00",
+ "sha256": "16ceb5ee3e0dc13aa9adf31a3ebbe45a1d965b8c2b9f72eaf84e5911e140ed95",
+ "status": 200,
+ "tokens": [
+  "freoa-verifica",
+  "GPTBot",
+  "ChatGPT-User",
+  "Google-Extended",
+  "anthropic-ai",
+  "Claude-Web",
+  "ClaudeBot",
+  "Claude-User",
+  "Claude-SearchBot",
+  "Omgilibot",
+  "Omgili",
+  "FacebookBot",
+  "CCBot",
+  "PerplexityBot"
+ ],
+ "url": "https://normas.leg.br/robots.txt",
+ "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+ "valido_ate": "2026-11-09T12:00:00+00:00"
+}
