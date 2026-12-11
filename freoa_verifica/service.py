@@ -62,6 +62,7 @@ from freoa_verifica.texto_resposta import (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERID
                                            interpretar_legado_padrao)
 from freoa_verifica.transport import _CIRCUIT_BREAKERS, Response
 from freoa_verifica import situacao  # C2
+from freoa_verifica import vigencia
 from freoa_verifica import lexml_ids as _lexml  # decisão 0100, seção 2
 from freoa_verifica import qualificacao as _qualificacao  # A3
 from freoa_verifica.verify import (
@@ -5305,7 +5306,64 @@ def _recibo_da_obtencao(self, out, entrada):
     return out
 
 
-def _final_da_fachada(nome: str, out: Any, versao="vigente") -> Any:
+def _vigencia_tipada_na_saida(nome: str, out: Any, conn=None) -> None:
+    """Projeção aditiva do estado emitido; não modifica o estado nem seus recibos.
+
+    Só a captura do documento servido identifica a fonte. A evidência temporal
+    pode ser uma ficha cadastral acessória, por isso não substitui esse vínculo.
+    """
+    chave = {"obter_dispositivo": "vigencia", "verificar_citacao": "temporal"}.get(nome)
+    if not isinstance(out, dict) or chave is None or chave not in out:
+        return
+    dimensao = out[chave] if isinstance(out[chave], dict) else {}
+    status = dimensao.get("status")
+    bons = {"verified", "vigente_na_fonte"}
+    estado = ("revogada" if status == "revogado" else
+              "sem_revogacao_registrada" if status in bons else "nao_informada")
+
+    if nome == "obter_dispositivo":
+        capturas = [out.get("evidencia")]
+    else:
+        capturas = [e for campo in ("identity", "text")
+                    for e in (out.get(campo) or {}).get("evidence", [])]
+    capture_id = next((e.get("capture_id") for e in capturas
+                       if isinstance(e, dict) and isinstance(e.get("capture_id"), str) and e["capture_id"]), None)
+    captura = repo.get_capture(conn, capture_id) if conn is not None and capture_id is not None else None
+    fonte = captura["source_id"] if captura is not None else ""
+    evidencia = vigencia.Evidencia(estado, fonte, fonte in vigencia.FONTES_OFICIAIS,
+                                  "dispositivo", capture_id)
+    evidencias = [evidencia]
+    tipada = vigencia.combinar(evidencias)
+    alertas = set(vigencia.avisos(evidencias))
+
+    # S5: o marco do ato revogador não é necessariamente o início de seu efeito.
+    posterior = (situacao.POSTERIOR in (dimensao.get("flags") or [])
+                 or situacao.POSTERIOR in (dimensao.get("reason_code") or ""))
+    if status in bons and posterior:
+        tipada = "nao_informada"
+        alertas.add("revogacao_registrada_com_efeito_posterior")
+
+    # S8 / 0100 §4.5: o estado final restringe até um futuro produtor adicional.
+    if status == "revogado" and tipada not in {"revogada", "conflitante"}:
+        tipada = "revogada"
+    elif status not in bons and tipada in {"vigente_segundo_a_fonte", "sem_revogacao_registrada"}:
+        tipada = "nao_informada"
+
+    resumo = out.get("situacao_obra")
+    if tipada == "sem_revogacao_registrada" and (resumo is None or resumo.get("situacao") == "nao_aplicavel"):
+        alertas.add("situacao_da_obra_nao_examinada")
+    if out.get("abrangencia") == "integral" and tipada != "revogada" and any(
+        (filho.get("vigencia") or {}).get("status") == "revogado" for filho in out.get("subdispositivos", [])
+    ):
+        alertas.add("subdispositivo_revogado")
+    out["vigencia_tipada"] = tipada
+    if alertas:
+        out["avisos_vigencia"] = sorted(alertas)
+    else:
+        out.pop("avisos_vigencia", None)
+
+
+def _final_da_fachada(nome: str, out: Any, versao="vigente", *, conn=None) -> Any:
     """Último ponto antes da emissão de toda operação da fachada (Python, MCP e REST): campos aditivos de C4 em todo
     estado de `obter_dispositivo` e `verificar_citacao` (inclusive `formato_invalido`, `indisponivel`, `unknown` e a
     recusa pelos derivados) e `remissoes` (IL.3-a) em toda saída de `obter_dispositivo`: este é o ponto de emissão comum
@@ -5315,6 +5373,8 @@ def _final_da_fachada(nome: str, out: Any, versao="vigente") -> Any:
         if nome == "obter_dispositivo":
             out.setdefault("versao", versao)
             _remissoes_no_texto_emitido(out)
+        if conn is not None:
+            _vigencia_tipada_na_saida(nome, out, conn)
     return out
 
 
@@ -5366,7 +5426,8 @@ def _guardar(fn):
             with self._operacao(caro), da_chamada():
                 if fn.__name__ in _DEPENDENTES and not _derivados.compativel(self.conn):
                     recusa = _derivados.indisponivel(self.acervo_status())
-                    return _final_da_fachada(fn.__name__, _recibo_da_recusa(self, fn.__name__, recusa, entrada), entrada.get("versao", "vigente"))
+                    return _final_da_fachada(fn.__name__, _recibo_da_recusa(self, fn.__name__, recusa, entrada),
+                                            entrada.get("versao", "vigente"), conn=self.conn if externa else None)
                 try:
                     resposta = fn(self, *args, **kwargs)
                 except SourceAmbiguous as exc:
@@ -5393,7 +5454,8 @@ def _guardar(fn):
                     indicacao.atualizar(self.conn, fn.__name__, tentativas)
                 if fn.__name__ in set().union(*(p.operacoes for p in indicacao.PERFIS.values())):
                     indicacao.anexar(self.conn, fn.__name__, out)
-                return out
+                return _final_da_fachada(fn.__name__, out, entrada.get("versao", "vigente"),
+                                        conn=self.conn if externa else None)
         finally:
             indicacao.TENTATIVAS.reset(token_tentativas)
             _politica_atual.reset(token)

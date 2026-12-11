@@ -215,7 +215,7 @@ def test_obter_dispositivo_aceita_urn_e_devolve_campos(svc_lsa):
 def test_campos_antigos_intactos(svc_lsa):
     r = svc_lsa.obter_dispositivo(citacao="art. 116 da Lei 6.404/76")
     assert CHAVES_0099_OBTER_DISPOSITIVO <= set(r)
-    assert set(r) - CHAVES_0099_OBTER_DISPOSITIVO == NOVAS
+    assert set(r) - CHAVES_0099_OBTER_DISPOSITIVO == NOVAS | {"vigencia_tipada", "avisos_vigencia"}
 
 
 def test_campos_antigos_intactos_integral_e_subdispositivos(svc_lsa):
@@ -435,7 +435,7 @@ def test_negativa_sob_presuncao_traz_a_marca(svc_lsa):
 def test_verificar_citacao_traz_campos_e_preserva_as_chaves(svc_lsa):
     r = svc_lsa.verificar_citacao("art. 116 da Lei 6.404/76")
     assert CHAVES_0099_VERIFICAR_CITACAO <= set(r)
-    assert set(r) - CHAVES_0099_VERIFICAR_CITACAO == NOVAS
+    assert set(r) - CHAVES_0099_VERIFICAR_CITACAO == NOVAS | {"vigencia_tipada", "avisos_vigencia"}
     assert r["identity"]["status"] == "verified"
     assert r["id_lexml"] == "art116"
     assert r["urn_lexml"] == f"{URN_LSA}!art116"
