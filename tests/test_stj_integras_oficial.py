@@ -74,6 +74,7 @@ def test_texto_do_recorte_oficial_tem_o_marcador_do_tipo_e_o_hash_dos_bytes_do_m
         assert sha == hashlib.sha256(brutos[seq]).hexdigest()
         assert texto is not None and texto.startswith(tipos[seq])  # texto real, não os inventados
         assert len(texto) > 150
+        assert texto == brutos[seq].decode("utf-8")  # confronto integral: nenhum conteúdo perdido, truncado ou alterado
     # o recorte oficial tem texto real: não é o ZIP inventado publicado em `stj_integras/`
     inventado = (FIXTURES_DIR / "stj_integras" / pasta / f"stj_integras_{pasta.replace('-', '_')}_textos.zip").read_bytes()
     assert zip_bytes != inventado

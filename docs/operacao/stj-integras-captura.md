@@ -58,8 +58,9 @@ Decisão: [`XXXX-stj-integras-leitura-por-epoca`](../decisoes/XXXX-stj-integras-
   300 s por ela, e os downloads seguem em 60 s. Continua um pedido só, sem nova tentativa automática.
 - **Teto de bytes:** 2 MiB por arquivo baixado (o instrumento recusa o que passar) e 10 MiB para a página do conjunto.
   A listagem não traz tamanhos: dias cujos arquivos caibam nesse teto se descobrem pedindo.
-- Termo de Uso do portal (https://bdjur.stj.jus.br/jspui/handle/2011/179190, apontado na página inicial do portal): NÃO LIDO
-  por este PR; a leitura e a conferência da licença ficam com o projeto.
+- Termo de Uso do portal (https://bdjur.stj.jus.br/jspui/handle/2011/179190, apontado na página inicial do portal): na
+  redação original deste manual (PR #100) não havia sido lido. Situação atual: lido e aprovado pelo titular em
+  11/12/2026 (item 3.7 e fim deste manual).
 
 ## 2. O plano `stj` em `captura.py`
 
