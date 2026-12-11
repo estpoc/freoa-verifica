@@ -44,6 +44,8 @@ def connector_fetch(
     Dentro de uma guarda de execução (`connectors.guarda`), a mesma requisição efetiva não se repete
     e uma fonte que desafiou ou recusou não é consultada de novo.
     """
+    sem_cache = bool(kw.pop("sem_cache", False))  # sonda de saúde: consulta nova, nunca o desfecho guardado pela guarda
+
     def baixar(**extra: Any) -> Response:
         from freoa_verifica.assistida.indicacao import observar_tentativa
 
@@ -75,7 +77,7 @@ def connector_fetch(
         kw.get("method", "GET"),
         url,
         kw.get("body"),
-        cacheavel=kw.get("session") is None and kw.get("sink") is None,
+        cacheavel=kw.get("session") is None and kw.get("sink") is None and not sem_cache,
         baixar=lambda: baixar(antes_do_salto=guarda.antes_do_salto),
         revalidar=lambda resp: _revalidar(resp, url, **kw),
         entrada=lambda: _validar_entrada(url, kw["hosts"], kw.get("path_prefixes")),

@@ -913,6 +913,7 @@ class Verifica:
             if connector_id == "stj":
                 self._connectors[connector_id].db_path = self.home / "stj_fts.sqlite"
                 self._connectors[connector_id].resource_dir = self.home / "stj-resources"
+                self._connectors[connector_id].home = self.home
             if connector_id in {"camara_legin", "normas_leg", "planalto"}:
                 self._connectors[connector_id].home = self.home
         return self._connectors[connector_id]
@@ -4901,6 +4902,11 @@ class Verifica:
                     if max_itens is not None and cid == "tcu":
                         kwargs["quantidade"] = min(100, max_itens)
                         kwargs["max_pages"] = max(1, (max_itens + 99) // 100)
+                    if cid == "stj" and getattr(conn_obj, "sync_state", 1) is None:
+                        # 0106: o sync comum usa os checkpoints do home (como a semente); sem eles, todo mês é revalidado
+                        from freoa_verifica.semente import SyncState
+                        conn_obj.sync_state = SyncState(self.conn)
+                        conn_obj.resource_dir = self.home / "stj-resources"
                     result = conn_obj.sync(**kwargs)
                     # Com estado de sincronização (semente anterior na mesma instância), a falha por recurso fica
                     # em last_failures: a fonte não é declarada "ok" por silêncio (FIX17/F-23).

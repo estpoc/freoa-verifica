@@ -16,8 +16,8 @@ from freoa_verifica.transport import Response
 from tests.fixture_util import load_fixture
 
 _PKG = {"resources": [
-    {"name": "Temas.csv", "format": "CSV", "url": "https://dadosabertos.web.stj.jus.br/dataset/x/resource/1/download/temas.csv"},
-    {"name": "Processos.csv", "format": "CSV", "url": "https://dadosabertos.web.stj.jus.br/dataset/x/resource/2/download/processos.csv"},
+    {"name": "temas.csv", "format": "CSV", "url": "https://dadosabertos.web.stj.jus.br/dataset/x/resource/1/download/temas.csv"},
+    {"name": "processos.csv", "format": "CSV", "url": "https://dadosabertos.web.stj.jus.br/dataset/x/resource/2/download/processos.csv"},
 ]}
 _SUMARIO = "https://portal.stf.jus.br/jurisprudencia/sumariosumulas.asp"
 
@@ -47,7 +47,7 @@ def _fake_stf_fetch(url, **kw):
 def test_stj_sync_ingere_temas_no_mesmo_fts(tmp_path, monkeypatch):
     monkeypatch.setattr(stj_mod, "connector_fetch", _fake_stj_fetch)
     c = stj_mod.StjConnector(tmp_path / "stj.sqlite")
-    monkeypatch.setattr(c, "package_show", lambda pkg: _PKG)
+    monkeypatch.setattr(c, "listar_recursos", lambda pkg, portao=None: _PKG["resources"])
     # Tema 14, Tema 479, IAC 2 e Tema 1116; a Controvérsia é ignorada.
     assert c.sync(orgaos=["precedentes-qualificados"]) == 4
     hit = c.search("desvio de função")[0]
@@ -62,7 +62,7 @@ def test_stj_sync_ingere_temas_no_mesmo_fts(tmp_path, monkeypatch):
 
 def test_stj_sync_sem_recurso_csv_e_indisponivel(tmp_path, monkeypatch):
     c = stj_mod.StjConnector(tmp_path / "stj.sqlite")
-    monkeypatch.setattr(c, "package_show", lambda pkg: {"resources": []})
+    monkeypatch.setattr(c, "listar_recursos", lambda pkg, portao=None: [])
     with pytest.raises(Unavailable, match="stj_precedentes_recurso_ausente"):
         c.sync(orgaos=["precedentes-qualificados"])
 
@@ -72,7 +72,7 @@ def test_stj_tema_chega_com_autoridade_b(tmp_path, monkeypatch):
     monkeypatch.delenv("FV_OFFLINE", raising=False)
     with Verifica(tmp_path) as svc:
         conn = svc._get("stj")
-        monkeypatch.setattr(conn, "package_show", lambda pkg: _PKG)
+        monkeypatch.setattr(conn, "listar_recursos", lambda pkg, portao=None: _PKG["resources"])
         SementeSync(svc, rate_delay=0, fontes=["stj"]).sync_stj()
         monkeypatch.setenv("FV_OFFLINE", "1")
         out = svc.pesquisar_jurisprudencia("desvio de função", tribunais=["stj"])
@@ -159,7 +159,7 @@ def test_stj_linhas_repetidas_mesma_politica_no_sync_e_na_releitura(tmp_path, mo
     monkeypatch.setattr(stj_mod, "connector_fetch", lambda url, **kw: _resp(
         url, csv_dup if url.endswith("temas.csv") else load_fixture("stj_precedentes_processos"), "text/csv"))
     c = stj_mod.StjConnector(tmp_path / "stj.sqlite")
-    monkeypatch.setattr(c, "package_show", lambda pkg: _PKG)
+    monkeypatch.setattr(c, "listar_recursos", lambda pkg, portao=None: _PKG["resources"])
     assert c.sync(orgaos=["precedentes-qualificados"]) == 1
     hit = c.search("tema")[0]
     assert "TESE NOVA" in hit.metadata["ementa"] and "TESE ANTIGA" not in hit.metadata["ementa"]
@@ -173,7 +173,7 @@ def test_stj_linhas_repetidas_mesma_politica_no_sync_e_na_releitura(tmp_path, mo
 def test_stj_paradigma_adulterado_no_metadado_nao_entra_no_texto(tmp_path, monkeypatch):
     monkeypatch.setattr(stj_mod, "connector_fetch", _fake_stj_fetch)
     c = stj_mod.StjConnector(tmp_path / "stj.sqlite")
-    monkeypatch.setattr(c, "package_show", lambda pkg: _PKG)
+    monkeypatch.setattr(c, "listar_recursos", lambda pkg, portao=None: _PKG["resources"])
     c.sync(orgaos=["precedentes-qualificados"])
     hit = c.search("desvio de função")[0]
     assert "REsp 1091539" not in hit.metadata["ementa"]  # nem o verdadeiro: vem de outra captura
@@ -194,7 +194,7 @@ def test_situacao_estruturada_persiste_e_alerta(tmp_path, monkeypatch):
     monkeypatch.setattr(stf_mod, "connector_fetch", _fake_stf_fetch)
     monkeypatch.delenv("FV_OFFLINE", raising=False)
     with Verifica(tmp_path) as svc:
-        monkeypatch.setattr(svc._get("stj"), "package_show", lambda pkg: _PKG)
+        monkeypatch.setattr(svc._get("stj"), "listar_recursos", lambda pkg, portao=None: _PKG["resources"])
         SementeSync(svc, rate_delay=0, fontes=["stj"]).sync_stj()
         SementeSync(svc, rate_delay=0, max_itens=9, fontes=["stf"]).sync_stf()
     monkeypatch.setenv("FV_OFFLINE", "1")
@@ -246,7 +246,7 @@ def test_nova_versao_do_tema_reprocessa_texto_captura_situacao_e_fts(tmp_path, m
     monkeypatch.delenv("FV_OFFLINE", raising=False)
     with Verifica(tmp_path) as svc:
         conn = svc._get("stj")
-        monkeypatch.setattr(conn, "package_show", lambda pkg: _PKG)
+        monkeypatch.setattr(conn, "listar_recursos", lambda pkg, portao=None: _PKG["resources"])
         engine = SementeSync(svc, rate_delay=0, fontes=["stj"])
         engine.sync_stj()
         antes = svc.conn.execute("SELECT id FROM decision WHERE official_id='tema:14'").fetchone()["id"]

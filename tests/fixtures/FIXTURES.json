@@ -2786,6 +2786,14 @@
   "url": "https://dadosabertos.web.stj.jus.br/api/3/action/package_show?id=espelhos-de-acordaos-primeira-turma",
   "url_final": "https://dadosabertos.web.stj.jus.br/api/3/action/package_show?id=espelhos-de-acordaos-primeira-turma"
  },
+ "stj_portal_conjunto_sintetico": {
+  "bytes": 4575,
+  "categoria": "sintetica",
+  "file": "stj_portal_conjunto_sintetico.html",
+  "gerador": "tests/stj_portal_helper.py:pagina_sintetica",
+  "proposito": "página HTML INVENTADA de um conjunto do portal de dados abertos do STJ (lista de recursos com o link de download de cada um, mais links de API que o leitor deve ignorar), para provar a listagem pelo HTML (`stj_portal.listar_recursos`) sem rede: nomes de recurso, UUIDs e textos são inventados; nenhum dado de fonte real. Não é captura. A recaptura oficial da página e a conferência do molde com o portal real ficam com os mantenedores",
+  "sha256": "0fbb4b1a6b90c7aaed843120d92218a9d700ec82820632b7275aa9931e1e51da"
+ },
  "stj_precedentes_processos": {
   "bytes": 1627,
   "capturado_em": "2026-10-18T19:12:00+00:00",

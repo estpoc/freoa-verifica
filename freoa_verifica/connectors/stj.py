@@ -1,7 +1,8 @@
-"""Conector STJ — CKAN dados abertos + índice FTS local."""
+"""Conector STJ — portal de dados abertos (listagem pelo HTML, nunca `/api/`) + índice FTS local."""
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -22,10 +23,12 @@ from freoa_verifica.connectors.base import (
     ParsedDecision,
     Unavailable,
     register,
+    sob_guarda,
 )
 from freoa_verifica.authority import normalize_species
 from freoa_verifica.connectors.guarda import BLOQUEIAM_A_FONTE
 from freoa_verifica.connectors.httputil import connector_fetch
+from freoa_verifica.connectors.stj_portal import listar_recursos, novo_portao, recusar_api, url_do_conjunto
 from freoa_verifica.identidade_http import UA_POR_CONECTOR
 from freoa_verifica.texto_resposta import texto_do_response
 from freoa_verifica.transport import Response
@@ -35,18 +38,53 @@ _REVALIDAR_DIAS = 30
 _INTERROMPEM_A_FONTE = BLOQUEIAM_A_FONTE | {"fonte_fora"}
 
 
+# Condições terminais da rodada, além do desafio: bloqueio do host ou do recurso pelo portão (toda falha do portão
+# com `bloqueio` na evidência vale para o resto do escopo), falha local terminal e tetos. Nada mais é pedido nem marcado.
+_TERMINAIS_DO_PORTAO = frozenset({
+    "teto_diario", "relogio_recuou", "teto_de_sessao", "teto_de_chamada", "orcamento", "persistencia_local_falhou",
+    "interpretacao_local_falhou", "crawl_delay_acima_do_teto_operacional"})
+_LIMITE_PADRAO = 30 * 1024 * 1024  # fetch, health e listagem
+_LIMITE_SYNC = 40 * 1024 * 1024  # só os recursos do sync
+
+
 def _interrompe(exc: Exception) -> bool:
-    """Desafio, recusa ou fonte fora: a sincronização não segue para outro pacote/recurso do host (FIX17/F-23)."""
-    return isinstance(exc, Unavailable) and exc.categoria in _INTERROMPEM_A_FONTE
+    """Desafio, recusa, fonte fora, bloqueio ou condição terminal do portão: a sincronização encerra a rodada (FIX17/F-23)."""
+    if not isinstance(exc, Unavailable):
+        # falha de conteúdo de um recurso (JSON/CSV/texto inválido) não encerra; qualquer outra exceção inesperada, sim
+        return not isinstance(exc, (ValueError, KeyError, TypeError))
+    return (exc.categoria in _INTERROMPEM_A_FONTE or "bloqueio" in exc.evidencia
+            or exc.reason in _TERMINAIS_DO_PORTAO or exc.reason.startswith("robots"))
 
 
 def _agora() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _meta_ckan(res: dict[str, Any]) -> dict[str, Any]:
-    """Metadados CKAN do recurso que, ao mudar, invalidam o checkpoint."""
+def _meta_recurso(res: dict[str, Any]) -> dict[str, Any]:
+    """Metadados do recurso declarados pelo portal que, ao mudar, invalidam o checkpoint (a página do conjunto
+    não os declara hoje: o dicionário sai vazio e valem a revalidação dos meses recentes e a de 30 dias)."""
     return {k: res[k] for k in ("last_modified", "metadata_modified", "size", "hash") if res.get(k) not in (None, "")}
+
+
+def _meta_confere(guardado: dict[str, Any], atual: dict[str, Any]) -> bool:
+    """Compara só o que o portal declara hoje: o checkpoint gravado com metadados de outra época (CKAN) não é recusado."""
+    return all(guardado.get(k) == v for k, v in atual.items())
+
+
+def _novo_relogio():
+    """Relógio do portão do conector; os testes o trocam para que nada espere de verdade."""
+    from freoa_verifica.connectors.camara_estado import Relogio
+
+    return Relogio()
+
+
+def _criar_portao(conector: "StjConnector", max_bytes: int = _LIMITE_PADRAO):
+    """Portão do conector (robots, 10 s por host, teto diário), sobre o `connector_fetch` do módulo (lido a cada pedido)."""
+    return novo_portao(
+        transporte=conector._transporte, hosts=conector.hosts, caminhos=conector.path_prefixes,
+        mimes=conector.mimes, max_bytes=max_bytes, timeout=120.0, relogio=_novo_relogio(),
+        # estado do portão (robots, ritmo, teto, recibos) no home do serviço; conector sem home usa a pasta do próprio índice
+        home=conector.home if conector.home is not None else conector.db_path.parent)
 
 
 def _parse_ts(value: Any) -> datetime | None:
@@ -80,7 +118,6 @@ def resumo_atualizacao(conn: sqlite3.Connection) -> dict[str, Any] | None:
             "ultima_tentativa": max(tent).isoformat() if tent else None}
 
 
-ROBOTS_VETA_API = "robots_vetado_api"  # defeito 65; ver package_show
 _ESPELHOS = (
     "espelhos-de-acordaos-corte-especial",
     "espelhos-de-acordaos-primeira-secao",
@@ -155,39 +192,85 @@ class StjConnector(Connector):
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = Path(db_path) if db_path else _DEFAULT_DB
+        self.home: Path | None = None  # definido pelo serviço (como nos demais conectores)
         self.sync_state = None
         self._last_resource = None
         self._last_items = None
         self.resource_dir = self.db_path.parent / "stj-resources"
+        self._portao = None
+        self._health_ativo = False
+
+    @contextlib.contextmanager
+    def _operacao(self, max_bytes: int = _LIMITE_PADRAO):
+        """Escopo do portão de UMA operação (sync, listagem, pedido): bloqueios em memória e teto de sessão não passam
+        para a rodada seguinte; ritmo, teto diário e bloqueios persistentes continuam no estado do portão."""
+        if self._portao is not None:
+            yield
+            return
+        self._portao = _criar_portao(self, max_bytes)
+        try:
+            yield
+        finally:
+            self._portao = None
+
+    def _portao_do_conector(self):
+        return self._portao if self._portao is not None else _criar_portao(self)
+
+    @sob_guarda
+    def _transporte(self, url: str, **opcoes: Any) -> Response:
+        """Transporte do portão: o `connector_fetch` do módulo, sob a guarda de execução (garantia estrutural 1)."""
+        usuario = opcoes.pop("user_agent", "identified")  # o portão sempre pede o identificado
+        return connector_fetch(url, user_agent=usuario, sem_cache=self._health_ativo, **opcoes)
+
+    def _obter(self, url: str, portao=None) -> Response:
+        """Todo pedido do conector ao portal: `/api/` recusa antes da rede; o resto passa pelo `StjPortao`."""
+        recusar_api(url)
+        with self._operacao():
+            return (portao or self._portao_do_conector()).obter(url)
+
+    def listar_recursos(self, conjunto: str, portao=None) -> list[dict[str, Any]]:
+        """Recursos do conjunto pela página HTML do portal (decisão 0106), no formato que o `sync` consome."""
+        with self._operacao():
+            recursos = listar_recursos(conjunto, portao or self._portao_do_conector())
+        return [{k: v for k, v in {"id": r.id, "name": r.nome, "format": r.formato, "url": r.url,
+                                   "size": r.tamanho, "last_modified": r.data_declarada}.items() if v is not None}
+                for r in recursos]
 
     def health(self) -> HealthReport:
+        with self._operacao():  # um só escopo: o bloqueio de uma sonda vale para as seguintes (sem pedidos evitáveis)
+            self._health_ativo = True  # sondas são consultas novas pelo portão, nunca desfecho guardado pela guarda
+            try:
+                return self._health()
+            finally:
+                self._health_ativo = False
+
+    def _health(self) -> HealthReport:
+        """Regra única: qualquer exceção numa sonda encerra o health sem novo pedido; sonda que NESTA rodada não foi
+        consultada (inclusive por bloqueio persistido da própria URL) é `nao_consultada`, nunca `ok`."""
         probes: list[HealthProbe] = []
+
+        def encerrar() -> HealthReport:
+            for nome in ("positivo", "documento", "negativo"):
+                if nome not in {p.name for p in probes}:
+                    probes.append(HealthProbe(nome, "unavailable", "nao_consultada"))
+            return HealthReport(self.id, tuple(probes), checked_at=datetime.now(timezone.utc).isoformat())
+
         try:
-            meta = self.package_show(_ESPELHOS[0])
-            ok = bool(meta.get("resources"))
-            probes.append(HealthProbe("positivo", "ok" if ok else "failed", _ESPELHOS[0]))
+            recursos = self.listar_recursos(_ESPELHOS[0])
+            probes.append(HealthProbe("positivo", "ok" if recursos else "failed", _ESPELHOS[0]))
         except Exception as exc:
             probes.append(HealthProbe("positivo", "unavailable", str(exc)[:200]))
-        try:
-            # pacote inexistente
-            self.package_show("fv-pacote-inexistente-xyz")
-            probes.append(HealthProbe("negativo", "failed", "esperava erro"))
-        except Unavailable as exc:
-            # recusa do robots (defeito 65) não demonstra o comportamento negativo da fonte: nada foi consultado
-            estado = "unavailable" if exc.reason == ROBOTS_VETA_API else "ok"
-            probes.append(HealthProbe("negativo", estado, exc.reason))
-        except Exception as exc:
-            probes.append(HealthProbe("negativo", "unavailable", str(exc)[:200]))
+            return encerrar()
         try:
             # documento: baixar um JSON mensal pequeno se índice local vazio, senão FTS
-            if self.db_path.is_file() and self._count() > 0:
+            total = self._count(estrito=True) if self.db_path.is_file() else 0
+            if total > 0:
                 found = self.search("recurso especial", limite=1)
                 probes.append(
-                    HealthProbe("documento", "ok" if found else "zero", f"fts={self._count()}")
+                    HealthProbe("documento", "ok" if found else "zero", f"fts={total}")
                 )
             else:
-                meta = self.package_show(_ESPELHOS[4])  # primeira turma
-                resources = meta.get("resources") or []
+                resources = self.listar_recursos(_ESPELHOS[4])  # primeira turma
                 json_res = [
                     r
                     for r in resources
@@ -199,16 +282,7 @@ class StjConnector(Connector):
                 else:
                     # pega o mais recente
                     json_res.sort(key=lambda r: str(r.get("name") or ""), reverse=True)
-                    url = json_res[0]["url"]
-                    resp = connector_fetch(
-                        url,
-                        hosts=self.hosts,
-                        path_prefixes=self.path_prefixes,
-                        mimes=self.mimes,
-                        user_agent=self.user_agent,
-                        timeout=120.0,
-                        max_bytes=30 * 1024 * 1024,
-                    )
+                    resp = self._obter(json_res[0]["url"])
                     data = json.loads(texto_do_response(resp))
                     ok = isinstance(data, list) and bool(data)
                     probes.append(
@@ -220,19 +294,29 @@ class StjConnector(Connector):
                     )
         except Exception as exc:
             probes.append(HealthProbe("documento", "unavailable", str(exc)[:200]))
+            return encerrar()
+        emitidas = self._portao.emitidas if self._portao is not None else 0
+        try:
+            # pacote inexistente, por último (cada chamada abre o próprio escopo): só a ausência OFICIAL prova o negativo
+            self.listar_recursos("fv-pacote-inexistente-xyz")
+            probes.append(HealthProbe("negativo", "failed", "esperava erro"))
+        except Unavailable as exc:
+            # só a ausência oficial comprovada (404/410 da página) é o negativo; recusa local, bloqueio ou HTML
+            # inesperado não demonstram o comportamento da fonte
+            # e só vale se a negativa foi de fato pedida: bloqueio local repete o motivo (e a URL) da falha original
+            consultada = (exc.evidencia.get("url") == url_do_conjunto("fv-pacote-inexistente-xyz")
+                          and self._portao is not None and self._portao.emitidas > emitidas)
+            if exc.reason in {"http_404", "http_410"} and consultada:
+                probes.append(HealthProbe("negativo", "ok", exc.reason))
+            else:
+                probes.append(HealthProbe("negativo", "unavailable", exc.reason if consultada else "nao_consultada"))
+        except Exception as exc:
+            probes.append(HealthProbe("negativo", "unavailable", str(exc)[:200]))
         return HealthReport(
             self.id,
             tuple(probes),
             checked_at=datetime.now(timezone.utc).isoformat(),
         )
-
-    def package_show(self, package_id: str) -> dict[str, Any]:
-        """Suspenso (defeito 65): o robots de dadosabertos.web.stj.jus.br veta `/api/` (lido em 04/12/2026).
-
-        Recusa antes de qualquer rede e sem usar o cache, que guardaria metadados obtidos pelo caminho vetado. A
-        listagem pelo HTML do portal substitui esta rota na Task 0.1 do plano da 1.5.0 (decisão 0106).
-        """
-        raise Unavailable(ROBOTS_VETA_API)
 
     def search(self, q: str, **filtros: Any) -> list[Candidate]:
         """Busca = índice local FTS sobre o sincronizado."""
@@ -334,13 +418,16 @@ class StjConnector(Connector):
             digest = meta["_resource_sha256"]
             if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise Unavailable("stj_hash_recurso_invalido")
-            if self._last_resource is not None and self._last_resource.sha256 == digest:
-                return self._last_resource
+            url = meta["_resource_url"]
+            recusar_api(url)  # 0106: URL vetada do índice nunca vira recibo, nem pelo cache nem pelo disco
+            ult = self._last_resource
+            if (ult is not None and ult.sha256 == digest and ult.url == url
+                    and ult.fetched_at == meta["_resource_fetched_at"]):  # obtenção = SHA + URL + instante
+                return ult
             mime = "text/csv" if meta.get("_resource_kind") == "csv" else "application/json"
             body = (self.resource_dir / (digest + (".csv" if mime == "text/csv" else ".json"))).read_bytes()
             if hashlib.sha256(body).hexdigest() != digest:
                 raise Unavailable("stj_hash_recurso_diverge")
-            url = meta["_resource_url"]
             self._last_resource = Response(url, url, 200, {"content-type": mime}, body,
                             digest, meta["_resource_fetched_at"], [], mime)
             return self._last_resource
@@ -359,15 +446,7 @@ class StjConnector(Connector):
                 redirects=[],
                 mime="application/json",
             )
-        return connector_fetch(
-            url,
-            hosts=self.hosts,
-            path_prefixes=self.path_prefixes,
-            mimes=self.mimes,
-            user_agent=self.user_agent,
-            timeout=120.0,
-            max_bytes=30 * 1024 * 1024,
-        )
+        return self._obter(url)
 
     def parse_candidate(self, resp: Response, candidate: Candidate) -> ParsedDecision:
         if resp.mime == "text/csv":
@@ -439,6 +518,12 @@ class StjConnector(Connector):
 
     def sync(self, *, desde: str | None = None, orgaos: list[str] | None = None, max_itens: int | None = None,
              precedentes: bool | None = None) -> int:
+        """Uma rodada: portão novo (escopo e teto de sessão próprios) e limite de 40 MiB por recurso."""
+        with self._operacao(_LIMITE_SYNC):
+            return self._sync(desde=desde, orgaos=orgaos, max_itens=max_itens, precedentes=precedentes)
+
+    def _sync(self, *, desde: str | None = None, orgaos: list[str] | None = None, max_itens: int | None = None,
+              precedentes: bool | None = None) -> int:
         """JSONs mensais recentes; max_itens por recurso; desde explícito amplia o recorte."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path))
@@ -463,7 +548,7 @@ class StjConnector(Connector):
             ymin = int(desde.replace("-", "")[:6]) if desde else 0
             for pkg in packages:
                 try:
-                    meta = self.package_show(pkg)
+                    recursos = self.listar_recursos(pkg)
                 except Exception as exc:
                     if self.sync_state is None:
                         raise
@@ -475,7 +560,7 @@ class StjConnector(Connector):
                     continue
                 if self.sync_state:
                     self.sync_state.set("stj_resource", f"package:{pkg}", "metadados")
-                monthly = [r for r in meta.get("resources", [])
+                monthly = [r for r in recursos
                            if _monthly_name(str(r.get("name", "")))
                            and str(r.get("format", "")).upper() == "JSON"
                            and int(r["name"][:6]) >= ymin]
@@ -501,7 +586,7 @@ class StjConnector(Connector):
                         continue
                     rid = res.get("id") or url
                     checkpoint = f"resource:{rid}:{max_itens}"
-                    meta_ckan = _meta_ckan(res)
+                    meta_recurso = _meta_recurso(res)
                     agora = _agora()
                     estados = self._estados_recurso(rid)
                     ultimo_ok = max((t for t in (_ts_ok(e) for e in estados) if t), default=None)
@@ -512,8 +597,9 @@ class StjConnector(Connector):
                     saved_info = (saved or {}).get("info") or {}
                     saved_ok = bool(saved and saved["status"] == "capturado"
                                     and self._bytes_ok(saved_info.get("sha256")))
-                    if saved_ok and not forcar and saved_info.get("meta", {}) == meta_ckan:
-                        continue
+                    if (saved_ok and not forcar and _meta_confere(saved_info.get("meta", {}), meta_recurso)
+                            and saved_info.get("url") in (None, url)):
+                        continue  # checkpoint preservado: URL, hash e bytes conferem
                     novo_ok, novo_rev, tentativa = agora.isoformat(), agora.isoformat(), agora.isoformat()
                     try:
                         resp = None
@@ -521,7 +607,7 @@ class StjConnector(Connector):
                             # O limite de indexação não muda o recurso oficial capturado.
                             for old in estados:
                                 info = old["info"]
-                                if old["status"] != "capturado" or info.get("meta", {}) != meta_ckan:
+                                if old["status"] != "capturado" or not _meta_confere(info.get("meta", {}), meta_recurso):
                                     continue
                                 cached_body = self._bytes_ok(info.get("sha256"))
                                 receipt = self.sync_state.conn.execute(
@@ -535,23 +621,20 @@ class StjConnector(Connector):
                                     tentativa = info.get("ultima_tentativa") or novo_ok
                                     break
                         if resp is None:
-                            resp = connector_fetch(
-                                url, hosts=self.hosts, path_prefixes=self.path_prefixes,
-                                mimes=self.mimes, user_agent=self.user_agent,
-                                timeout=120.0, max_bytes=40 * 1024 * 1024)
+                            resp = self._obter(url)
                         rows = json.loads(texto_do_response(resp))
                         if not isinstance(rows, list):
                             raise Unavailable("stj_recurso_nao_lista")
                         self.resource_dir.mkdir(parents=True, exist_ok=True)
                         # Versões antigas permanecem em resource_dir (nome = sha256).
                         (self.resource_dir / (resp.sha256 + ".json")).write_bytes(resp.body)
-                        selo = {"meta": meta_ckan, "ultima_tentativa": tentativa,
+                        selo = {"meta": meta_recurso, "ultima_tentativa": tentativa,
                                 "ultima_captura_ok": novo_ok, "revalidado_em": novo_rev}
                         if saved_ok and saved_info.get("sha256") == resp.sha256:
                             # Mesmo conteúdo: só carimba a revalidação, sem reprocessar registros.
                             if self.sync_state:
                                 self.sync_state.set("stj_resource", checkpoint, "capturado",
-                                                    payload={**saved_info, **selo})
+                                                    payload={**saved_info, **selo, "url": url})
                             continue
                         resource_count = 0
                         for item in rows:
@@ -641,23 +724,24 @@ class StjConnector(Connector):
         rows_by_key[key] = [cursor.lastrowid]
 
     def _sync_precedentes(self, conn: sqlite3.Connection, rows_by_key: dict, max_itens: int | None) -> int:
-        """Temas.csv + Processos.csv (CKAN) -> mesmo FTS dos espelhos; paradigmas = leadingCase 'S'."""
-        res = {r.get("name"): r.get("url") for r in self.package_show(_PRECEDENTES).get("resources", [])}
-        got = {}
-        for name in ("Temas.csv", "Processos.csv"):
-            if not res.get(name):
-                raise Unavailable("stj_precedentes_recurso_ausente")
-            got[name] = connector_fetch(
-                res[name], hosts=self.hosts, path_prefixes=self.path_prefixes, mimes=self.mimes,
-                user_agent=self.user_agent, timeout=120.0, max_bytes=40 * 1024 * 1024)
+        """Temas.csv + Processos.csv (portal) -> mesmo FTS dos espelhos; paradigmas = leadingCase 'S'."""
+        res: dict[str, str | None] = {}
+        for r in self.listar_recursos(_PRECEDENTES):
+            nome = str(r.get("name") or "").casefold()  # o portal registra `temas.csv`; a caixa não distingue
+            if nome in res and res[nome] != r.get("url"):
+                raise Unavailable("stj_precedentes_recurso_ambiguo")
+            res[nome] = r.get("url")
+        if not all(res.get(n) for n in ("temas.csv", "processos.csv")):  # os DOIS antes do primeiro download
+            raise Unavailable("stj_precedentes_recurso_ausente")
+        got = {name: self._obter(res[name]) for name in ("temas.csv", "processos.csv")}
         self.resource_dir.mkdir(parents=True, exist_ok=True)
         for r in got.values():
             (self.resource_dir / (r.sha256 + ".csv")).write_bytes(r.body)
         para: dict[str, list[str]] = {}
-        for row in _csv_rows(texto_do_response(got["Processos.csv"])):
+        for row in _csv_rows(texto_do_response(got["processos.csv"])):
             if (row.get("leadingCase") or "").strip() == "S" and (row.get("Processo") or "").strip():
                 para.setdefault(row["sequencialPrecedente"].strip(), []).append(row["Processo"].strip())
-        temas = got["Temas.csv"]
+        temas = got["temas.csv"]
         n = 0
         for key, item in _precedentes_do_csv(texto_do_response(temas)).items():
             if max_itens is not None and n >= max_itens:
@@ -668,7 +752,7 @@ class StjConnector(Connector):
                 "processosParadigmaNaoAutenticados": para.get(item["_seq"], []),
                 "_resource_sha256": temas.sha256, "_resource_url": temas.final_url,
                 "_resource_fetched_at": temas.fetched_at, "_resource_kind": "csv",
-                "_processos_sha256": got["Processos.csv"].sha256})
+                "_processos_sha256": got["processos.csv"].sha256})
             n += 1
         conn.commit()
         if self.sync_state:
@@ -676,11 +760,15 @@ class StjConnector(Connector):
                                 payload={"sha256": temas.sha256, "url": temas.final_url, "n": n})
         return n
 
-    def _count(self) -> int:
+    def _count(self, estrito: bool = False) -> int:
+        """Linhas do índice. `estrito` (health): erro de leitura do índice propaga, em vez de virar zero e disparar download;
+        só a ausência da própria `fts_stj` (índice ainda não criado) conta como vazio."""
         conn = sqlite3.connect(str(self.db_path))
         try:
             return int(conn.execute("SELECT COUNT(*) FROM fts_stj").fetchone()[0])
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            if estrito and str(exc) not in ("no such table: fts_stj", "no such table: main.fts_stj"):
+                raise
             return 0
         finally:
             conn.close()

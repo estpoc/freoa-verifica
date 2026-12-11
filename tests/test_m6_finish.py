@@ -114,11 +114,11 @@ def test_stj_monthly_resource_limit_cache_and_proof(tmp_path, monkeypatch):
     calls=[]
     def response(url, **kwargs):
         calls.append(url)
-        body = json.dumps({'success':True, 'result':{'resources':resources}}).encode() if 'package_show' in url else json.dumps([{'id':url.rsplit('/',1)[-1]+'-'+str(i),'ementa':'EMENTA '+str(i)} for i in range(3)]).encode()
+        body = json.dumps([{'id':url.rsplit('/',1)[-1]+'-'+str(i),'ementa':'EMENTA '+str(i)} for i in range(3)]).encode()
         return Response(url,url,200,{},body,hashlib.sha256(body).hexdigest(),datetime.now(timezone.utc).isoformat(),[],'application/json')
     monkeypatch.setattr(stj, 'connector_fetch', response)
-    # defeito 65: package_show (API vetada) simulado como a listagem que o substituirá (Task 0.1 da 1.5.0)
-    monkeypatch.setattr(stj.StjConnector, 'package_show', lambda self, pid: {'resources': resources})
+    # a listagem pelo HTML do portal (0106) é simulada no lugar da página
+    monkeypatch.setattr(stj.StjConnector, 'listar_recursos', lambda self, pid, portao=None: resources)
     with Verifica(tmp_path) as svc:
         c=svc._get('stj'); c.sync_state=SyncState(svc.conn)
         assert c.sync(orgaos=['pkg'],max_itens=2) == 24
@@ -150,18 +150,17 @@ def test_bench_supports_false_decision_without_changing_gold(tmp_path):
     assert result['casos'][0]['resultado']['citacoes'][0]['status'] == 'indisponivel'
 
 
-def test_stj_api_vetada_recusa_sem_rede_nem_cache(tmp_path, monkeypatch):
-    # defeito 65: robots de dadosabertos.web.stj.jus.br veta /api/; recusa antes da rede, mesmo com cache gravado
+def test_stj_api_vetada_recusa_sem_rede(tmp_path, monkeypatch):
+    # defeito 65: robots de dadosabertos.web.stj.jus.br veta /api/; recusa antes da rede e do portão
     import freoa_verifica.connectors.stj as stj
     from freoa_verifica.connectors.base import Unavailable
     calls=[]
     monkeypatch.setattr(stj,'connector_fetch',lambda url, **kw: calls.append(url))
     with Verifica(tmp_path) as svc:
-        c=svc._get('stj'); c.sync_state=SyncState(svc.conn)
-        c.sync_state.set('stj_cache','package_show:pkg','metadados',payload={'result':{'resources':[]}})
+        c=svc._get('stj')
         with pytest.raises(Unavailable) as exc:
-            c.package_show('pkg')
-        assert exc.value.reason == stj.ROBOTS_VETA_API
+            c._obter('https://dadosabertos.web.stj.jus.br/api/3/action/package_show?id=pkg')
+        assert exc.value.reason == "robots_vetado_api"
         assert calls == []
 
 
@@ -260,6 +259,6 @@ def test_script_inclusion_alone_is_not_challenge(src):
 
 def test_stj_without_monthly_json_is_unavailable_not_zero(tmp_path,monkeypatch):
     c=StjConnector(tmp_path/'stj.sqlite')
-    monkeypatch.setattr(c,'package_show',lambda pkg:{'resources':[{'name':'historico.zip','format':'ZIP','url':'https://dadosabertos.web.stj.jus.br/dataset/archive'}]})
+    monkeypatch.setattr(c,'listar_recursos',lambda pkg, portao=None:[{'name':'historico.zip','format':'ZIP','url':'https://dadosabertos.web.stj.jus.br/dataset/archive'}])
     with pytest.raises(Unavailable,match='stj_sem_recursos_json_mensais_no_recorte'):
         c.sync(orgaos=['pkg'])

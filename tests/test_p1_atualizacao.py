@@ -1,6 +1,8 @@
 """Decisão 0039: atualização STJ/STF sem limpar checkpoint."""
 import hashlib
 import json
+
+import pytest
 from datetime import datetime, timedelta, timezone
 
 import freoa_verifica.connectors.stj as stj
@@ -13,7 +15,7 @@ T0 = datetime(2026, 10, 18, tzinfo=timezone.utc)
 
 
 class Fonte:
-    """CKAN falso: meses 202601..202610, corpo e metadados mutáveis por id."""
+    """Portal falso: meses 202601..202610, corpo e metadados mutáveis por id."""
 
     def __init__(self, monkeypatch):
         self.relogio = T0
@@ -24,18 +26,14 @@ class Fonte:
                            "url": f"https://dadosabertos.web.stj.jus.br/dataset/r{m}"} for m in range(1, 11)]
         monkeypatch.setattr(stj, "_agora", lambda: self.relogio)
         monkeypatch.setattr(stj, "connector_fetch", self.fetch)
-        # defeito 65: a API vetada sai; a listagem simulada ocupa o lugar dela (Task 0.1 da 1.5.0)
-        monkeypatch.setattr(stj.StjConnector, "package_show",
-                            lambda conector, pid: {"resources": [{**r, **self.meta.get(r["id"], {})} for r in self.resources]})
+        # a listagem pelo HTML do portal (0106) é simulada no lugar da página
+        monkeypatch.setattr(stj.StjConnector, "listar_recursos",
+                            lambda conector, pid, portao=None: [{**r, **self.meta.get(r["id"], {})} for r in self.resources])
 
     def fetch(self, url, **kw):
-        if "package_show" in url:
-            res = [{**r, **self.meta.get(r["id"], {})} for r in self.resources]
-            body = json.dumps({"success": True, "result": {"resources": res}}).encode()
-        else:
-            rid = url.rsplit("/", 1)[-1]
-            self.fetches.append(rid)
-            body = json.dumps([{"id": rid + "-a", "ementa": self.corpo.get(rid, "EMENTA ORIGINAL")}]).encode()
+        rid = url.rsplit("/", 1)[-1]
+        self.fetches.append(rid)
+        body = json.dumps([{"id": rid + "-a", "ementa": self.corpo.get(rid, "EMENTA ORIGINAL")}]).encode()
         return Response(url, url, 200, {}, body, hashlib.sha256(body).hexdigest(),
                         self.relogio.isoformat(), [], "application/json")
 
@@ -62,8 +60,6 @@ def test_last_modified_alterado_rebaixa_e_atualiza_indice(tmp_path, monkeypatch)
         assert "r3" not in f.fetches  # antigo, 1 dia, metadado igual
         f.meta["r3"] = {"last_modified": "2026-10-10"}
         f.corpo["r3"] = "EMENTA CORRIGIDA"
-        svc.conn.execute("UPDATE sync_state SET updated_at='2000-01-01T00:00:00+00:00' WHERE fonte='stj_cache'")  # expira o cache de 24 h do package_show
-        svc.conn.commit()
         c.sync(orgaos=["pkg"])
         assert "r3" in f.fetches
         assert _ementas(c, "CORRIGIDA") == ["EMENTA CORRIGIDA"]
@@ -134,11 +130,12 @@ def test_falha_preserva_ultima_captura_ok(tmp_path, monkeypatch):
             return real(url, **kw)
 
         monkeypatch.setattr(stj, "connector_fetch", quebra)
-        c.sync(orgaos=["pkg"])
+        with pytest.raises(RuntimeError):  # 0106: exceção inesperada encerra a rodada, depois de gravar o checkpoint
+            c.sync(orgaos=["pkg"])
         row = svc.conn.execute("SELECT status,payload_json FROM sync_state WHERE chave='resource:r10:None'").fetchone()
         info = json.loads(row["payload_json"])
         assert row["status"] == "indisponivel" and info["ultima_captura_ok"] == T0.isoformat()
-        assert stj.resumo_atualizacao(svc.conn)["atraso_dias"] == 0  # r9 foi revalidado; resumo = captura mais recente
+        assert stj.resumo_atualizacao(svc.conn)["atraso_dias"] == 2  # a rodada parou em r10: nada foi revalidado depois dele
 
 
 def test_stf_sumulas_revalidadas_apos_30_dias(tmp_path, monkeypatch):

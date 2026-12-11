@@ -156,14 +156,14 @@ def _verificar_citacao(svc, monkeypatch):
 
 
 def _listagem_stj_simulada(monkeypatch):
-    """Defeito 65: a API do portal (vetada pelo robots) sai; a listagem simulada (Task 0.1 da 1.5.0) entrega um
-    recurso mensal em /dataset/, que é o primeiro pedido de rede do sync e recebe o desafio."""
+    """A listagem pelo HTML do portal (0106) é simulada e entrega um recurso mensal em /dataset/, que é o primeiro
+    pedido de rede do sync e recebe o desafio."""
     from datetime import datetime, timezone
 
     mes = datetime.now(timezone.utc).strftime("%Y%m")
     recurso = {"id": "r1", "name": f"{mes}28.json", "format": "JSON",
                "url": "https://dadosabertos.web.stj.jus.br/dataset/r1/resource/r1/download/r1.json"}
-    monkeypatch.setattr(StjConnector, "package_show", lambda self, pid: {"resources": [recurso]})
+    monkeypatch.setattr(StjConnector, "listar_recursos", lambda self, pid, portao=None: [recurso])
 
 
 def _sincronizar_stj(svc, monkeypatch, tmp_path):
@@ -227,11 +227,11 @@ def test_stj_sync_listagem_com_desafio_nao_segue(monkeypatch, tmp_path):
     apply_migrations(db)
     listados: list[str] = []
 
-    def listagem(self, pid):
+    def listagem(self, pid, portao=None):
         listados.append(pid)
         raise Unavailable("desafio", categoria="ambiental_desafio", evidencia={"status": 403})
 
-    monkeypatch.setattr(StjConnector, "package_show", listagem)
+    monkeypatch.setattr(StjConnector, "listar_recursos", listagem)
     monkeypatch.setattr(stj, "connector_fetch", lambda url, **kw: pytest.fail(f"pedido inesperado: {url}"))
     conn = StjConnector(db_path=tmp_path / "stj.db")
     conn.sync_state = SyncState(db)
@@ -241,16 +241,6 @@ def test_stj_sync_listagem_com_desafio_nao_segue(monkeypatch, tmp_path):
     assert ei.value.categoria == "ambiental_desafio"
     assert listados == ["espelhos-de-acordaos-corte-especial"]
     assert [k for k, _ in conn.last_failures] == ["package:espelhos-de-acordaos-corte-especial"]
-
-
-def test_stj_health_robots_nao_e_ok(monkeypatch, tmp_path):
-    """Auditoria da 0106 (achado 2): sem consulta, a sonda negativa não se declara ok."""
-    import freoa_verifica.connectors.stj as stj
-
-    monkeypatch.setattr(stj, "connector_fetch", lambda url, **kw: pytest.fail(f"pedido inesperado: {url}"))
-    c = StjConnector(db_path=tmp_path / "indice-vazio.db")  # sem índice local: a sonda de documento iria à API
-    relatorio = c.health()
-    assert all(p.status != "ok" for p in relatorio.probes), relatorio.probes
 
 
 @pytest.mark.parametrize("cid", sorted(registry()))
