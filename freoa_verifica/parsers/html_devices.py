@@ -28,7 +28,7 @@ from freoa_verifica.parsers.paths import (
     supplement_scope_from_heading,
 )
 
-PARSER_VERSION = "1.2.9"  # 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a).
+PARSER_VERSION = "1.2.10"  # 1.2.10: epígrafe própria (XXXX, Task 3.5a). 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a).
 # 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
 # 1.2.5: marcas defensivas (0094); 1.2.4: fonte órfã sob o body (0091).
 
@@ -993,23 +993,27 @@ def _exigir_sequencia_de_artigos(ordered: list, merged_by_id: dict[int, str], id
 
 
 def extract_title_ementa(paragraphs: list) -> tuple[str, str | None]:
-    title = ""
+    from freoa_verifica.identity import epigrafe_propria
+
+    texts = [paragraph_plain_text(el) for el in paragraphs[:40]]
+    if paragraphs:
+        # Texto fora de <p> também pode ser a primeira linha do documento.
+        # Ignorá-lo permitiria substituir uma epígrafe em <h1>/<div> por remissão.
+        bodies = paragraphs[0].getroottree().xpath('//body')
+        if bodies:
+            texts = []
+            for node in bodies[0].xpath('.//p | .//text()[not(ancestor::p or ancestor::script or ancestor::style)]'):
+                if isinstance(node, etree._Element):
+                    texts.append(paragraph_plain_text(node))
+                elif str(node).strip():
+                    texts.append(str(node).strip())
+                if len(texts) >= 40:
+                    break
+    title = epigrafe_propria(texts, exigir_data=True)
+    title = re.sub(r"\bNo\b", "Nº", title)
     ementa = None
-    for el in paragraphs[:40]:
-        t = paragraph_plain_text(el)
+    for t in texts:
         if not t:
-            continue
-        if not title and re.match(r"CONSTITUI[ÇC][ÃA]O\s+DA\s+REP[ÚU]BLICA", t, re.I):
-            title = t
-            continue
-        if not title and re.search(
-            r"\b(LEI|DECRETO|MEDIDA\s+PROVIS[ÓO]RIA|RESOLU[ÇC][ÃA]O)\b",
-            t,
-            re.I,
-        ) and re.search(r"\bDE\s+\d", t, re.I):
-            title = t.rstrip(".")
-            title = re.sub(r"\bNo\b", "Nº", title)
-            title = re.sub(r"\bNº\b", "Nº", title)
             continue
         if title and ementa is None:
             if re.match(r"^(Disp[oõ]e|Institui|Altera|Cria|Regulamenta)\b", t, re.I):

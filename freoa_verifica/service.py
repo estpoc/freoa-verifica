@@ -2841,7 +2841,7 @@ class Verifica:
                 if isinstance(resolved, ResolvedWork):
                     if _urn is not None and not _urn_da_obra_confere(_urn, resolved):
                         raise IdentityMismatch("IDENTIDADE_DIVERGENTE")
-                    validate_identity(cite.work, resolved.document, requested_date(cite.raw))
+                    validate_identity(cite.work, resolved.document, requested_date(cite.raw), requested_text=cite.raw)
                     if resolved.capture_id:
                         self._authenticate_capture(resolved.capture_id)
             except (SourceUnavailable, IdentityMismatch) as exc:
