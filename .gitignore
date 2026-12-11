@@ -35,3 +35,6 @@ live.xml
 /.tmp-*/
 /entrega-*/
 /.auditoria-tmp*/
+.auditoria-tmp/
+.task-*
+.tmp-*
