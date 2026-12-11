@@ -4356,7 +4356,10 @@ class Verifica:
         try:
             filtros = {"tipo": tipo} if tipo else {}
             connector = self._get(source)
-            cands = _com_prazo(prazo, connector.search, q, **filtros)
+            if hasattr(connector, "search_paginado"):
+                cands = _com_prazo(prazo, connector.search_paginado, q, max_paginas=4, **filtros)
+            else:
+                cands = _com_prazo(prazo, connector.search, q, **filtros)
         except Unavailable as exc:
             return {"status": "indisponivel", "motivo": exc.reason, "reason_code": exc.reason, "itens": [],
                     "fonte": {"status": "unavailable", "motivo": exc.reason, **exc.classificacao()},
