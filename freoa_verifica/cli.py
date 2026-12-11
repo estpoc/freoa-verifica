@@ -85,6 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--navegador", required=True, metavar="URL")
     p = sub.add_parser("config", help="opções locais do home")
     p.add_argument("--planalto-navegador", choices=("ligado", "desligado"))
+    p.add_argument("--registrar-mcp", nargs="+", metavar="DESTINO",
+                   choices=("claude_desktop", "claude_code", "codex"),
+                   help="registra o servidor MCP: claude_desktop, claude_code, codex (idempotente, com backup)")
 
     p = sub.add_parser("sessao", help="sessão assistida no terminal do titular (0089)")
     p.add_argument("fonte", choices=("planalto", "normas_leg"))
@@ -317,6 +320,17 @@ def main(argv: list[str] | None = None) -> None:
     if args.sem_registro and args.registro_completo:
         parser.error("--sem-registro e --registro-completo são excludentes")
     registro = "completo" if args.registro_completo else ("sem_conteudo" if args.sem_registro else None)
+
+    if args.cmd == "config" and args.registrar_mcp:
+        if args.planalto_navegador is not None:
+            parser.error("--registrar-mcp não se combina com --planalto-navegador; rode um de cada vez")
+        from freoa_verifica import registro_mcp
+
+        resultado = registro_mcp.registrar(set(args.registrar_mcp), registro_mcp.comando_servidor(home=args.home))
+        _print_result({"registrar_mcp": resultado}, as_json=True)
+        if any(v.startswith("falhou:") for v in resultado.values()):
+            raise SystemExit(2)
+        return
 
     if args.cmd in {"captura", "config"}:
         from freoa_verifica.assistida.automatizada import config_ler, config_gravar
