@@ -220,6 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("acervo", help="manutenção do acervo local")
     ac = p.add_subparsers(dest="acervo_cmd", required=True)
     pi = ac.add_parser("indexar-federal", help="indexa candidatos federais; exige listagem completa")
+    pi.add_argument("--nucleo", action="store_true", help="semeia o núcleo por normas.leg.br")
     _add_json_flag(pi)
     ps = ac.add_parser("ressincronizar-situacao", help="relê a situação cadastral dos atos CVM/BCB/CMN (C2)")
     _add_json_flag(ps)
@@ -431,6 +432,16 @@ def main(argv: list[str] | None = None) -> None:
         home = Path(args.home) if args.home else data_home()
         conn = connect(home / "verifica.sqlite3")
         try:
+            if args.nucleo:
+                from freoa_verifica.connectors.normas_leg import NormasLegConnector
+                from freoa_verifica.indice_federal import semear_nucleo
+
+                resumo_nucleo = semear_nucleo(conn, NormasLegConnector(home=home))
+                _print_result({"status": "ok" if resumo_nucleo.completo else "parcial",
+                               **asdict(resumo_nucleo)}, as_json=as_json)
+                if not resumo_nucleo.completo:
+                    raise SystemExit(2)
+                return
             resumo = indexar(conn, SenadoConnector())
             _print_result({"status": "ok", **asdict(resumo)}, as_json=as_json)
         except (Unavailable, IndexacaoParcial) as exc:

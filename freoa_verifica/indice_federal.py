@@ -15,6 +15,8 @@ from datetime import date
 from importlib.resources import files
 from typing import Protocol
 
+from freoa_verifica.connectors.base import Candidate, Unavailable, sob_guarda
+
 NUCLEO_TITULAR = files("freoa_verifica").joinpath("data/nucleo_titular.json")
 _PRIORIDADES = {"lei_complementar": 1, "lei": 2, "decreto_lei": 3, "medida_provisoria": 4}
 _TIPOS_URN = {
@@ -53,6 +55,21 @@ class ResumoIndexacao:
     total_anunciado: int
     total_lido: int
     novos: int
+
+
+class ResolvedorNucleo(Protocol):
+    def resolve(self, key: dict) -> Candidate | None: ...
+
+
+@dataclass(frozen=True)
+class ResumoNucleo:
+    total_nucleo: int
+    presentes: int
+    semeados: int
+    pendentes_conferir: tuple[str, ...]
+    falhas: tuple[tuple[str, str], ...]
+    completo: bool
+    indisponibilidade: dict | None = None
 
 
 class IndexacaoParcial(Exception):
@@ -104,6 +121,100 @@ def _nucleo() -> set[str | tuple[str, str, int]]:
         if not conferir:
             identidades.add((especie, str(numero), ano))
     return identidades
+
+
+@sob_guarda
+def semear_nucleo(conn: sqlite3.Connection, resolvedor: ResolvedorNucleo) -> ResumoNucleo:
+    """Semeia candidatos com identidade literal da fonte, nunca captura ou selo.
+
+    Valida o arquivo inteiro antes de efeitos. Erros SQL são propagados após
+    reverter somente o item; SAVEPOINT não confirma a transação do chamador.
+    """
+    if not NUCLEO_TITULAR.is_file():
+        raise ValueError("nucleo_titular ausente")
+    texto = NUCLEO_TITULAR.read_text(encoding="utf-8")
+    _nucleo()
+    if texto != NUCLEO_TITULAR.read_text(encoding="utf-8"):
+        raise ValueError("nucleo_titular alterado durante a leitura")
+    entradas = json.loads(texto)
+    presentes = semeados = 0
+    pendentes: list[str] = []
+    falhas: list[tuple[str, str]] = []
+    vistas: set[tuple[str, str, int]] = set()
+    interrompido = False
+    indisponibilidade = None
+    for entrada in entradas:
+        # Gancho legado de _nucleo: sem objeto não há autorização de resolução.
+        if isinstance(entrada, str):
+            falhas.append((entrada, "nao_tentado" if interrompido else "resposta_inesperada"))
+            continue
+        rotulo = entrada["rotulo"]
+        if interrompido:
+            falhas.append((rotulo, "nao_tentado"))
+            if entrada["conferir"]:
+                pendentes.append(rotulo)
+            continue
+        if entrada["conferir"]:
+            pendentes.append(rotulo)
+            continue
+        especie, numero, ano = (entrada[c] for c in ("especie", "numero", "ano"))
+        identidade = (especie, str(numero), ano)
+        if identidade in vistas:
+            falhas.append((rotulo, "resposta_inesperada"))
+            continue
+        vistas.add(identidade)
+        if conn.execute("SELECT 1 FROM indice_federal WHERE especie=? AND numero=? AND ano=?",
+                        (especie, str(numero), ano)).fetchone() is not None:
+            presentes += 1
+            continue
+        try:
+            candidato = resolvedor.resolve({"tipo": especie, "numero": numero, "ano": ano})
+        except Unavailable as exc:
+            indisponibilidade = {"rotulo": rotulo, "motivo": exc.reason, **exc.classificacao()}
+            falhas.append((rotulo, f"unavailable:{exc.reason}"))
+            interrompido = True
+            continue
+        if candidato is None:
+            falhas.append((rotulo, "ausente_na_fonte"))
+            continue
+        urn = (candidato.metadata.get("urn") if isinstance(candidato, Candidate)
+               and isinstance(candidato.metadata, dict) else None)
+        if not isinstance(urn, str):
+            falhas.append((rotulo, "resposta_inesperada"))
+            continue
+        if re.fullmatch(r"urn:lex:br:federal:[a-z.]+:[0-9]{4};[^;]+", urn):
+            falhas.append((rotulo, "urn_sem_data"))
+            continue
+        partes = re.fullmatch(r"urn:lex:br:federal:([a-z.]+):([0-9]{4}-[0-9]{2}-[0-9]{2});([^;]+)", urn)
+        if partes is None:
+            falhas.append((rotulo, "resposta_inesperada"))
+            continue
+        tipo, data, numero_fonte = partes.groups()
+        if (tipo != _TIPOS_URN[especie] or numero_fonte != str(numero)
+                or int(data[:4]) != ano):
+            falhas.append((rotulo, "identidade_divergente"))
+            continue
+        item = ItemIndice(urn, especie, numero_fonte, ano, data, prioridade=0)
+        try:
+            _validar(item)
+        except IndexacaoParcial:
+            falhas.append((rotulo, "resposta_inesperada"))
+            continue
+        conn.execute("SAVEPOINT semear_nucleo_item")
+        try:
+            conn.execute(
+                "INSERT INTO indice_federal (urn, especie, numero, ano, data, situacao_fonte, "
+                "url_planalto, prioridade) VALUES (?, ?, ?, ?, ?, 'nao_informada', NULL, 0)",
+                (item.urn, item.especie, item.numero, item.ano, item.data),
+            )
+            conn.execute("RELEASE semear_nucleo_item")
+        except BaseException:
+            conn.execute("ROLLBACK TO semear_nucleo_item")
+            conn.execute("RELEASE semear_nucleo_item")
+            raise
+        semeados += 1
+    return ResumoNucleo(len(entradas), presentes, semeados, tuple(pendentes), tuple(falhas),
+                        presentes + semeados == len(entradas), indisponibilidade)
 
 
 def indexar(conn: sqlite3.Connection, fonte: SenadoLista) -> ResumoIndexacao:
