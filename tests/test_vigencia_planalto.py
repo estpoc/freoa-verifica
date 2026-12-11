@@ -717,3 +717,71 @@ def test_r4_mutacao(caso, monkeypatch):
     monkeypatch.setattr(vp, alvo, mutante)
     with pytest.raises(AssertionError):
         regressao()
+
+
+@pytest.mark.parametrize('fechamento', ['</body>', '</html>', '</BODY ></HTML>'])
+@pytest.mark.parametrize('quebra', ['\n', '\r\n'])
+@pytest.mark.parametrize('encoding', ['utf-8', 'cp1252'])
+def test_ci_fechamento_prematuro_preserva_corpo_sem_evidencia(fechamento, quebra, encoding, monkeypatch):
+    # Sintético em memória: fechamento dentro do preâmbulo, como na L10406.
+    from freoa_verifica import vigencia_planalto as vp
+
+    texto = pagina(depois='<p>Art. 2º Sentinela final.</p>').decode()
+    texto = texto.replace(PREAMBULO + '</p>', PREAMBULO + fechamento + '</p>')
+    texto = texto.replace('><', '>' + quebra + '<').replace('utf-8', encoding)
+    original = vp.html.document_fromstring
+    raizes = []
+
+    def observar(*args, **kwargs):
+        root = original(*args, **kwargs)
+        raizes.append(root)
+        return root
+
+    monkeypatch.setattr(vp.html, 'document_fromstring', observar)
+    assert_indicio(extrair(texto.encode(encoding)))
+    assert len(raizes) == 1
+    assert 'Sentinela final.' in raizes[0].text_content()
+
+
+@pytest.mark.parametrize('quebra', [b'\n', b'\r\n'])
+def test_ci_captura_codigo_civil_preserva_corpo_com_finais_de_linha(quebra, monkeypatch):
+    # Derivado em memória; a captura original e seu hash não são alterados.
+    from freoa_verifica import vigencia_planalto as vp
+
+    data = load_fixture('planalto_lei_10406_2002').replace(b'\r\n', b'\n').replace(b'\n', quebra)
+    original = vp.html.document_fromstring
+    raizes = []
+
+    def observar(*args, **kwargs):
+        root = original(*args, **kwargs)
+        raizes.append(root)
+        return root
+
+    monkeypatch.setattr(vp.html, 'document_fromstring', observar)
+    assert extrair(data) is None
+    assert len(raizes) == 1
+    assert 'revogad' in raizes[0].text_content().lower()
+
+
+@pytest.mark.parametrize('trecho', [
+    '<span title="</body></html>">Texto</span>',
+    '<!-- </body></html> -->',
+    '<script>var x = "</body></html>";</script>',
+    '<style>p:after{content:"</body></html>"}</style>',
+    '<![CDATA[ </body></html> ]]>',
+])
+def test_ci_fechamento_em_contexto_lexico_nao_e_reescrito(trecho):
+    from freoa_verifica import vigencia_planalto as vp
+
+    texto = pagina(NOTA + trecho).decode()
+    assert vp._sem_fechamentos_prematuros(texto) == texto
+    assert_indicio(extrair(texto.encode()))
+
+
+def test_ci_fechamento_nao_fabrica_marcacao_ou_entidade():
+    from freoa_verifica import vigencia_planalto as vp
+
+    texto = '<html><body><p><</body>s> &ati</html>lde;</p></body></html>'
+    assert vp._sem_fechamentos_prematuros(texto) == (
+        '<html><body><p><<!---->s> &ati<!---->lde;</p></body></html>'
+    )

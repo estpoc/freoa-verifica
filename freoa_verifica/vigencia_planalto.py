@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from lxml import etree, html
 
 from freoa_verifica.parsers.html_devices import DEFAULT_MAX_INPUT_BYTES, decode_html_bytes
+from freoa_verifica.parsers.html_paridade import _FECHAMENTO_BODY_HTML, _TOKEN
 
 _MARCADOR = re.compile(
     r'(?<![0-9A-Za-z\u00c0-\u00ff])(?:n\s*\.?\s*[\u00ba\u00b0o]?\s*s?\s*\.?|nro?s?\.?|n[\u00fau]m(?:eros?|\.)?)\s*[0-9]',
@@ -379,6 +380,22 @@ def _epigrafe_unica(root, blocos):
     return total == 1
 
 
+def _sem_fechamentos_prematuros(texto):
+    # Reusa o lexer da decisão 0096: não toca atributos, comentários ou script.
+    # Fechamentos terminais ficam intactos; os demais viram barreiras sem texto.
+    fim = len(texto)
+    for m in reversed(list(_TOKEN.finditer(texto))):
+        if (m.group('tag') is None or not _FECHAMENTO_BODY_HTML.fullmatch(m[0])
+                or texto[m.end():fim].strip()):
+            break
+        fim = m.start()
+    return _TOKEN.sub(
+        lambda m: '<!---->' if (m.start() < fim and m.group('tag') is not None
+                               and _FECHAMENTO_BODY_HTML.fullmatch(m[0])) else m[0],
+        texto,
+    )
+
+
 def extrair_revogacao(data: bytes, *, capture_id: str, url: str, ano_captura: int) -> Evidencia | Indicio | None:
     """Captura oficial e identidade ficam com o consumidor; ausência nunca é vigência."""
     try:
@@ -393,8 +410,9 @@ def extrair_revogacao(data: bytes, *, capture_id: str, url: str, ano_captura: in
     texto, issues = decode_html_bytes(data)
     if any(i.code != 'ENCODING_FALLBACK' or i.detail != 'decodificado como cp1252' for i in issues):
         return None
+    completo = _sem_fechamentos_prematuros(texto)
     try:
-        root = html.document_fromstring(texto, parser=html.HTMLParser(no_network=True, huge_tree=False, remove_pis=False))
+        root = html.document_fromstring(completo, parser=html.HTMLParser(no_network=True, huge_tree=False, remove_pis=False))
     except (etree.ParserError, ValueError):
         return None
     body = root.find('body')
@@ -412,7 +430,7 @@ def extrair_revogacao(data: bytes, *, capture_id: str, url: str, ano_captura: in
     # Examina antes da normalização: o parser pode apagar controles, enquanto
     # entidades HTML só aparecem decodificadas na árvore. Nenhuma das leituras
     # pode esconder caracteres que tornem os vetos globais ambíguos.
-    if (preambulo is None or not _caracteres(texto)
+    if (completo != texto or preambulo is None or not _caracteres(texto)
             or not _caracteres(root.text_content())
             or _veto_documento(root) or _veto_global(root)
             or any(not _href_admitido(el.attrib['href']) for el in root.iter()

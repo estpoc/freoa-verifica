@@ -300,3 +300,34 @@ nenhum teste anterior foi alterado. A base recebida foi `2b1a377`, posterior
 a `94dfbf6`, sem o módulo; os três arquivos foram recuperados de `0317d86`
 conforme autorização expressa. Nenhum arquivo da integração preexistente
 foi alterado nesta rodada.
+
+## Correção de paridade no CI do PR #108
+
+O log de CI aponta a linha 439 do teste de preservação da captura L10406:
+o corpo não contém mais `revogad`. A asserção anterior de retorno `None`
+passa. Portanto, o log não confirma o falso indício descrito no despacho.
+A captura contém `</body></html>` dentro do parágrafo do preâmbulo, antes
+dos artigos. A divergência de recuperação entre libxml2 2.11 (Windows) e
+2.14 (Linux) para fechamentos soltos já está documentada na decisão 0096.
+
+Para toda entrada, fechamentos de `body`/`html` que não pertençam à sequência
+terminal de fechamentos e espaços são substituídos por comentários vazios
+antes da leitura DOM. O lexer da 0096 é reutilizado sem alteração: atributos,
+comentários, CDATA, script e style não são reescritos. O separador impede
+concatenar fragmentos e fabricar marcação ou entidades. Não se aplica aqui
+a conversão de referências numéricas da 0096. Os bytes e o hash permanecem
+os da captura original; o cinto lexical continua examinando o texto original.
+
+Qualquer entrada que precise dessa reparação fica impedida de produzir
+`Evidencia`, mesmo que os demais guardas aprovem. A árvore completa serve
+para localizar o sinal de cabeçalho e preservar o corpo; nenhum guarda de
+N1–N10 é removido. Fechamentos terminais ordinários permanecem intactos.
+Isso acrescenta abstenção deliberada para documentos malformados, sem
+exceção por número de lei e sem transformar revogações do corpo em nota.
+
+Verificação local: fixture com `-text`, hash validado, 6.262 CRLF em 29.281
+LF; variantes em memória LF/CRLF produzem a mesma árvore no Windows.
+Decodificação pelo parser compartilhado: cp1252. Regressões sintéticas
+combinam LF/CRLF, UTF-8/cp1252 e três formas de fechamento; a captura real
+permanece sem nota. As fixtures não foram editadas. Linux nativo não foi
+executado localmente: WSL negou acesso; a confirmação na matriz fica no CI.
