@@ -33,7 +33,8 @@ _log = logging.getLogger(__name__)
 # 10 = Task 3.7a: anotação editorial aditiva, parser 1.2.9 (XXXX).
 # 11 = #102: cabeçalhos ANEXO e "Artigo único" na marca REGULAMENTO_ANEXO, parser 1.2.11.
 # 12 = #101: cinco fórmulas de anúncio a mais em N5, parser 1.2.12.
-DERIVED_VERSION = 12
+# 13 = #103: ressalva entre parênteses sem pontuação anterior vira continuação incerta, parser 1.2.13 (XXXX).
+DERIVED_VERSION = 13
 
 # Captura reprocessável com modelo e sem decisão de interpretação no recibo (0064) nem no derivado (0065), com ou
 # sem Content-Type (F-26, 0066). Decisão = origem e codec, salvo binário: o mesmo de `repo.decisao_registrada`.
