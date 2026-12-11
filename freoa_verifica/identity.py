@@ -122,6 +122,8 @@ def declared_identity(document):
         key = cites[0].work
         date = None
         m = re.search(r'(\d{1,2})[º°o]?\s+(?:de\s+)?(\w+)\s+de\s+(\d{4})', title, re.I)
+        if m and m[2].lower() not in _MONTHS:
+            return None, None
         if m and m[2].lower() in _MONTHS:
             date = f'{int(m[3]):04}-{_MONTHS[m[2].lower()]:02}-{int(m[1]):02}'
             key = WorkKey(key.authority,key.kind,key.number,int(m[3]))
@@ -235,6 +237,9 @@ def _validar_oficio(requested, declared, document, requested_text, requested_wor
     if requested.authority != 'cvm' or (declared is not None and declared.kind != requested.kind):
         raise IdentityMismatch('IDENTIDADE_DIVERGENTE')
     epigrafe = _epigrafe_oficio(document)
+    mes = re.search(r'(\d{1,2})[º°o]?\s+(?:de\s+)?(\w+)\s+de\s+(\d{4})', epigrafe, re.I)
+    if mes and mes[2].lower() not in _MONTHS:
+        return None
     propria = chave_oficio(epigrafe)
     if propria is not None and (propria[2] != requested.number.lstrip('0') or (requested.year and propria[3] != requested.year)):
         raise IdentityMismatch('IDENTIDADE_DIVERGENTE')

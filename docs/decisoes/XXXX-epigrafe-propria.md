@@ -102,3 +102,16 @@ contratos MCP/REST, transporte e vigência estão fora do incremento.
   persistido anterior à regra, tratados nas Tasks 3.5ay e 3.5az, respectivamente.
 - Integração feita por cópia de `76153e8` sobre a `main` com #111 e #112,
   parser `1.2.10`. Mantido o identificador XXXX.
+
+## Correcao D5, rodada 2, 2026-12-11
+
+Mes nao reconhecido na data da epigrafe exige recusa de identidade, inclusive
+quando o ano da designacao coincide com o da data. Nao se descarta a data para
+aproveitar somente o ano apos a barra. A mesma recusa vale para oficios-circulares,
+cujo confronto especifico nao pode recuperar uma identidade recusada.
+
+Correcao do bloqueador da auditoria de `adc245c`, autorizada na task t35ax4r2.
+Preserva a regra de epigrafe completa; nao amplia a gramatica nem a lista de meses.
+A exigencia original de copia identica de `identity.py` cede neste delta a correcao
+expressamente solicitada. Os dois arquivos de testes de identidade da r3 permanecem
+intactos; as regressoes ficam no arquivo de integracao.

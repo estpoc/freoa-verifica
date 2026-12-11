@@ -4,6 +4,8 @@ Gerador: literais locais; propósito: preservar a restrição do ato alterado
 e provar o repasse do texto pedido pelo caminho público.
 """
 
+import pytest
+
 from freoa_verifica.aliases import WorkKey
 from freoa_verifica.parsers.model import ParsedDocument
 from freoa_verifica.parsers.planalto import parse_planalto
@@ -45,3 +47,41 @@ def test_repasse_texto_pedido_recusa_unidade_diferente():
     assert (res.identity.status, res.identity.reason_code) == (
         "not_found", "IDENTIDADE_DIVERGENTE",
     )
+
+
+# Sintéticos em memória; gerador: matriz local e helper PDF ASCII.
+# Propósito: mês não compreendido nunca elimina a data da epígrafe.
+@pytest.mark.parametrize("mes", [
+    "JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT",
+    "NOV", "DEZ", "INEXISTENTE", "123",
+])
+@pytest.mark.parametrize("conflitante", [False, True])
+@pytest.mark.parametrize("perfil", ["planalto", "cvm_pdf", "oficio"])
+def test_mes_desconhecido_nao_confirma(perfil, mes, conflitante):
+    from freoa_verifica.connectors.cvm_normas import parse_pdf_direto
+    from tests.test_110_pdf_real import _pdf
+
+    if perfil == "planalto":
+        key = WorkKey("federal", "lei", "6404", 1976)
+        citacao = "Lei 6404/1976"
+        titulo = "LEI N. 6404/1976"
+        url = "https://www.planalto.gov.br/ccivil_03/leis/l6404.htm"
+    else:
+        oficio = perfil == "oficio"
+        key = WorkKey("cvm", "oficio_circular" if oficio else "resolucao", "44", 2021)
+        citacao = "Ofício-Circular CVM/SEP n. 44/2021" if oficio else "Resolucao CVM 44/2021"
+        titulo = "OFICIO-CIRCULAR CVM/SEP N. 44/2021" if oficio else "RESOLUCAO CVM N. 44/2021"
+        url = "https://conteudo.cvm.gov.br/x.pdf"
+    titulo += f", DE 15 DE {mes} DE {key.year + int(conflitante)}"
+    if perfil == "planalto":
+        doc = parse_planalto(f"<html><body><p>{titulo}</p><p>Art. 1 Texto.</p></body></html>")
+    else:
+        doc = parse_pdf_direto(_pdf([[(600, titulo), (580, "Art. 1 Texto.")]]))
+    resolver = MemoryResolver()
+    resolver.add(ResolvedWork(
+        "w", key, doc, None, "c", "0" * 64, url,
+        "2026-12-05T00:00:00+00:00", False,
+    ))
+    res = verificar(citacao, resolver=resolver, persistir=False)
+    assert res.identity.status == "unknown"
+    assert all(d.status != "verified" for d in (res.identity, res.text, res.temporal, res.support))
