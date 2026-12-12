@@ -28,7 +28,7 @@ from freoa_verifica.parsers.paths import (
     supplement_scope_from_heading,
 )
 
-PARSER_VERSION = "1.2.11"  # 1.2.11: cabeçalho ANEXO marca REGULAMENTO_ANEXO (#102). 1.2.10: epígrafe própria (XXXX, Task 3.5a).
+PARSER_VERSION = "1.2.12"  # 1.2.12: cinco fórmulas de anúncio a mais em N5 (#101). 1.2.11: cabeçalho ANEXO marca REGULAMENTO_ANEXO (#102). 1.2.10: epígrafe própria (XXXX, Task 3.5a).
 # 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a). 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
 # 1.2.5: marcas defensivas (0094); 1.2.4: fonte órfã sob o body (0091).
 
@@ -291,6 +291,119 @@ def paragraph_mixed_strike(el) -> tuple[str, str] | None:
     struck = _normalize_ws("".join(t for s, t in parts if s))
     live = _normalize_ws("".join(t for s, t in parts if not s))
     return struck, live
+
+
+_TAGS_EM_LINHA = frozenset({
+    "a", "abbr", "acronym", "b", "bdi", "bdo", "big", "br", "cite", "code", "del", "dfn", "em", "font", "i", "ins",
+    "kbd", "mark", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "tt", "u", "var", "wbr",
+})
+_TAGS_SEM_TEXTO = frozenset({"script", "style"})
+
+
+def _fonte_irma_seguinte(el):
+    """A <font> irmã seguinte que `_iter_device_blocks` mescla com um rótulo de artigo órfão (mesma regra de busca)."""
+    prox = el.getnext()
+    while prox is not None and getattr(prox, "tag", None) != "font":
+        if getattr(prox, "tag", None) == "p":
+            return None
+        prox = prox.getnext()
+    return prox
+
+
+def _texto_em_linha(el) -> str:
+    """Texto do elemento para a leitura defensiva: `<br>` vira espaço, comentário e instrução têm o conteúdo ignorado
+    e a cauda mantida. Não altera o texto materializado."""
+    partes: list[str] = []
+    if isinstance(el.tag, str) and el.tag not in _TAGS_SEM_TEXTO and el.text:
+        partes.append(el.text)
+    for filho in el:
+        if isinstance(filho.tag, str):
+            if filho.tag == "br":
+                partes.append(" ")
+            else:
+                partes.append(_texto_em_linha(filho))
+        if filho.tail:
+            partes.append(filho.tail)
+    return "".join(partes)
+
+
+def _textos_soltos_de_recuo(root, blocks) -> tuple[dict[int, list], list]:
+    """Trechos de texto solto de <blockquote> (fora dos blocos do parser), em ordem documental.
+
+    UMA travessia que lê cada `.text` e cada `.tail` exatamente uma vez, sem `itertext()` de subárvore. O texto em linha
+    contíguo (b, i, u, font, span, a, sup, sub, strong, em, br etc.) forma um só trecho; p, div, blockquote, li, table e
+    qualquer outra tag quebram o trecho. Os blocos do parser (`blocks`, os <p>) são pulados: continuam lidos como hoje.
+    Cada trecho guarda o <blockquote> mais interno que o contém e a profundidade de recuo, e fica ligado ao primeiro bloco
+    que vem depois dele. Só alimenta a análise de restrições: não altera texto nem caminhos.
+    """
+    alvo = {id(b) for b in blocks}
+    resultado: dict[int, list] = {}
+    pendentes: list = []
+    vivos: list = []
+    partes: list[str] = []
+    contexto: list = [None]  # <blockquote> do trecho em construção
+
+    def recuo_de(pilha):
+        for anc in reversed(pilha):
+            if anc.tag == "blockquote":
+                return anc
+        return None
+
+    def descarregar():
+        texto = _normalize_ws("".join(partes))
+        partes.clear()
+        recuo, contexto[0] = contexto[0], None
+        if texto and recuo is not None:
+            profundidade = 1 + sum(1 for a in recuo.iterancestors() if a.tag == "blockquote")
+            pendentes.append((recuo, texto, profundidade))
+
+    def acrescentar(texto, dono_pilha):
+        if not texto:
+            return
+        recuo = recuo_de(dono_pilha)
+        if partes and contexto[0] is not recuo:
+            descarregar()
+        contexto[0] = recuo
+        partes.append(texto)
+
+    pilha: list = []
+    bloco = None  # bloco do parser em curso: tudo dentro dele é do parser
+    for evento, el in etree.iterwalk(root, events=("start", "end", "comment", "pi")):
+        if evento in ("comment", "pi"):
+            # Comentário e instrução de processamento: ignora o conteúdo, mas a cauda é texto do pai.
+            if bloco is None:
+                acrescentar(el.tail, pilha)
+            continue
+        if evento == "start":
+            vivos.append(el)
+            pilha.append(el)
+            if bloco is not None:
+                continue
+            if id(el) in alvo:
+                descarregar()
+                if pendentes:
+                    resultado[id(el)] = list(pendentes)
+                    pendentes.clear()
+                bloco = el
+                continue
+            if isinstance(el.tag, str) and el.tag not in _TAGS_EM_LINHA:
+                descarregar()
+            if isinstance(el.tag, str) and el.tag not in _TAGS_SEM_TEXTO:
+                acrescentar(el.text, pilha)
+            if el.tag == "br":
+                acrescentar(" ", pilha)  # <br> separa palavras dentro do mesmo trecho
+        else:
+            pilha.pop()
+            if bloco is not None and el is not bloco:
+                continue
+            if el is bloco:
+                bloco = None
+            elif isinstance(el.tag, str) and el.tag not in _TAGS_EM_LINHA:
+                descarregar()
+            if el is not root:
+                acrescentar(el.tail, pilha)
+    descarregar()
+    return resultado, vivos
 
 
 def paragraph_plain_text(el) -> str:
@@ -1217,8 +1330,11 @@ def parse_html_devices(
     ctx.issues.extend(early_issues)
     prev_in_bq = False
     restricoes = RestricoesPlanalto() if restricoes_planalto else None
+    recuos_antes, _vivos = _textos_soltos_de_recuo(root, blocks) if restricoes else ({}, [])  # _vivos: ids estáveis
 
     for el in blocks:
+        for recuo, solto, profundidade in recuos_antes.get(id(el), ()):
+            restricoes.ler_recuo(recuo, solto, profundidade)  # texto solto de <blockquote>, na sua posição
         if id(el) in fronteira_ids:
             trecho = _normalize_ws(paragraph_plain_text(el))[:160]
             ctx.issues.append(
@@ -1238,7 +1354,14 @@ def parse_html_devices(
             # Nota depois dos dois-pontos (ex.: Produção de efeitos) não é
             # transcrição inline. Só a análise defensiva usa o texto sem notas.
             texto_restricoes, _ = extract_annotations_from_text(full_plain)
-            ctx.restricoes = restricoes.ler(el, texto_restricoes or full_plain)
+            # A máquina ampliada lê o parágrafo como a travessia dos recuos: <br> = espaço, comentário ignorado.
+            if merged:
+                irma = _fonte_irma_seguinte(el)
+                ampliado = _normalize_ws(_texto_em_linha(el) + " " + (_texto_em_linha(irma) if irma is not None else ""))
+            else:
+                ampliado = _normalize_ws(_texto_em_linha(el))
+            texto_ampliado, _ = extract_annotations_from_text(ampliado)
+            ctx.restricoes = restricoes.ler(el, texto_restricoes or full_plain, texto_ampliado or ampliado)
 
         in_bq = _in_blockquote(el)
         # Fim estrutural do bloco de emenda: saiu do </blockquote>
