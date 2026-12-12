@@ -824,6 +824,7 @@ class Verifica:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=30000")
         if self._read_only:
+            repo.marcas_em_memoria(conn)  # 0106: home anterior à 022 em somente leitura
             conn.execute("PRAGMA query_only=ON")
         else:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -3028,10 +3029,11 @@ class Verifica:
 
     @staticmethod
     def _decisao_para_verificacao(cite: Citation, status: str, evidencia: dict | None, trecho, proposicao) -> dict[str, Any]:
+        vetada = isinstance(evidencia, dict) and evidencia.get("motivo") == "OBTENCAO_EM_CAMINHO_VETADO"
         ident = {
             "encontrada": ("verified", "DECISAO_CONFIRMADA_NA_CAPTURA"),
             "processo_confirmado": ("verified", "PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO"),
-            "nao_confirmado_no_acervo": ("unknown", "NAO_CONFIRMADO_NO_ACERVO"),
+            "nao_confirmado_no_acervo": ("unknown", "OBTENCAO_EM_CAMINHO_VETADO" if vetada else "NAO_CONFIRMADO_NO_ACERVO"),
             "indisponivel": ("unavailable", "EVIDENCIA_INDISPONIVEL"),
         }.get(status, ("unknown", str(status).upper()))
         return {
@@ -3214,7 +3216,8 @@ class Verifica:
 
     def _authenticate_capture(self, capture_id):
         cap = repo.get_capture(self.conn, capture_id)
-        if not cap or not cap["sha256"]:
+        if not cap or not cap["sha256"] or self._recibo_vetado(capture_id):
+            # 0106: ponto único de autenticação de toda saída; recibo marcado (obtido em `/api/`) é evidência ausente
             raise SourceUnavailable("EVIDENCIA_AUSENTE")
         try:
             if cap["modalidade_acesso"] == "navegador_automatizado":
@@ -3402,6 +3405,8 @@ class Verifica:
             rows = [r for r in rows if (r["judgment_date"] or "")[:4] == str(key.year)]
         if key.organ:
             rows = [r for r in rows if self._organ_key(r["organ"]) == self._organ_key(key.organ)]
+        vetadas = [r for r in rows if self._decisao_vetada(r["id"])]  # 0106: ausentes antes de qualquer conferência
+        rows = [r for r in rows if r not in vetadas]
         uf_nao_conferida = False
         if key.uf:
             # UF divergente exclui; UF ausente no registro (espelhos do STJ não a trazem) não exclui, mas é declarada.
@@ -3409,9 +3414,10 @@ class Verifica:
             uf_nao_conferida = any(not r["uf"] for r in rows)
         if judgment_date:
             rows = [r for r in rows if r["judgment_date"] == judgment_date]
-        multiple = len(rows) > 1
         if not rows:
-            return "nao_confirmado_no_acervo", self._decision_coverage(key.court), []
+            return "nao_confirmado_no_acervo", {**self._decision_coverage(key.court),
+                                                **({"motivo": "OBTENCAO_EM_CAMINHO_VETADO"} if vetadas else {})}, []
+        multiple = len(rows) > 1
         doc = self.conn.execute(
             "SELECT dd.*, c.url, c.fetched_at, c.sha256 AS capture_sha FROM decision_document dd "
             "JOIN capture c ON c.id=dd.capture_id WHERE dd.decision_id=? "
@@ -3461,7 +3467,8 @@ class Verifica:
         return re.sub(r'^([12])a(?=camara)',r'\1',value)
 
     def _decision_coverage(self, court):
-        rows = self.conn.execute("SELECT MIN(judgment_date), MAX(judgment_date), GROUP_CONCAT(DISTINCT organ), COUNT(*) FROM decision WHERE court=?", (court.upper(),)).fetchone()
+        rows = self.conn.execute("SELECT MIN(d.judgment_date), MAX(d.judgment_date), GROUP_CONCAT(DISTINCT d.organ), COUNT(*) FROM decision d "  # noqa: S608 (NAO_VETADO é constante)
+            "WHERE d.court=? AND " + repo.NAO_VETADO, (court.upper(),)).fetchone()
         return {'cobertura': {'desde':rows[0], 'ate':rows[1], 'orgaos':rows[2], 'registros':rows[3], 'escopo':'acervo local; ausência não demonstra inexistência'}}
 
     def _confirm_decision(self, key, judgment_date=None):
@@ -3532,10 +3539,14 @@ class Verifica:
                     self._index_candidate_juris(connector,candidate,captured_response=response)
             return self._decision_evidence(key,judgment_date)
         except Unavailable as exc:
+            if (evidence or {}).get('motivo') == 'OBTENCAO_EM_CAMINHO_VETADO':  # 0106: a decisão vetada vem antes de qualquer falha
+                return status, evidence
             if key.court == 'stj' and exc.reason == 'stj_indice_local_ausente':
                 return 'nao_confirmado_no_acervo', {**(evidence or {}), 'motivo':exc.reason}
             return 'indisponivel', {**(evidence or {}), 'motivo':exc.reason, **exc.classificacao()}
         except Exception as exc:
+            if (evidence or {}).get('motivo') == 'OBTENCAO_EM_CAMINHO_VETADO':
+                return status, evidence
             return 'indisponivel', {**(evidence or {}), 'motivo':type(exc).__name__}
 
     def _confirm_cnj(self, cite, judgment_date=None):
@@ -3720,6 +3731,12 @@ class Verifica:
                     "total_parcial": len(itens), "fontes": fontes}
         consultada = fontes.get(conector_id or "", {}).get("status") == "ok"
         categorica = consultada and not base["truncado"]  # leitura cortada não sustenta negativa (B2-03)
+        vetado = not itens and any(self._decisao_vetada(r["decision_id"]) for r in rows)
+        if vetado and not categorica:  # 0106: decisão só com recibo marcado não é encontrada nem exata
+            return {**base, "fontes": fontes, "status": "nao_confirmado_no_acervo", "escopo": "acervo local",
+                    "motivo": "OBTENCAO_EM_CAMINHO_VETADO",
+                    "aviso": "OBTENCAO_EM_CAMINHO_VETADO: recibo da obtenção em caminho vetado; aguarda recoleta. "
+                             "processo não localizado no acervo local; ausência não demonstra inexistência"}
         return {**base, "fontes": fontes,
                 "status": "nao_encontrado_na_fonte" if categorica else "nao_confirmado_no_acervo",
                 "escopo": (f"busca oficial {conector_id} pelo número" if consultada else "acervo local"),
@@ -3762,8 +3779,10 @@ class Verifica:
             cob["tribunais"] = [r[0] for r in self.conn.execute(
                 "SELECT DISTINCT court FROM decision ORDER BY court")]
             # `cobertura` já é o objeto do acervo neste estado (contrato 1): a lista por tribunal vai ao lado.
-            return {**base, "cobertura": cob, "cobertura_por_tribunal": cobertura,
-                    "aviso": "processo não localizado no acervo local; ausência não demonstra inexistência"}
+            aviso = "processo não localizado no acervo local; ausência não demonstra inexistência"
+            if evidence.get("motivo"):  # recibo em caminho vetado (0106): o motivo segue no campo existente
+                aviso = f"{evidence['motivo']}: recibo da obtenção em caminho vetado; aguarda recoleta. " + aviso
+            return {**base, "cobertura": cob, "cobertura_por_tribunal": cobertura, "aviso": aviso}
         rows = repo.decisions_by_number(self.conn, key.court, key.number)
         cls = _classe_norm(key.class_)
         # Só os registros que passaram em todos os filtros de identidade (UF, ano, órgão, classe); cada item
@@ -3810,12 +3829,12 @@ class Verifica:
         """Recorte e captura mais recente do tribunal no acervo instalado (decisão 0055)."""
         self.conn.create_function("fv_court", 1, normalize_court, deterministic=True)
         n, desde, ate = self.conn.execute(
-            "SELECT COUNT(*), MIN(NULLIF(COALESCE(NULLIF(judgment_date,''), publication_date),'')), "
+            "SELECT COUNT(*), MIN(NULLIF(COALESCE(NULLIF(judgment_date,''), publication_date),'')), "  # noqa: S608
             "MAX(NULLIF(COALESCE(NULLIF(judgment_date,''), publication_date),'')) "
-            "FROM decision WHERE fv_court(court)=?", (tribunal,)).fetchone()
+            "FROM decision d WHERE fv_court(court)=? AND " + repo.NAO_VETADO, (tribunal,)).fetchone()
         capturado = self.conn.execute(
-            "SELECT MAX(c.fetched_at) FROM decision d JOIN decision_document dd ON dd.decision_id=d.id "
-            "JOIN capture c ON c.id=dd.capture_id WHERE fv_court(d.court)=?", (tribunal,)).fetchone()[0]
+            "SELECT MAX(c.fetched_at) FROM decision d JOIN decision_document dd ON dd.decision_id=d.id "  # noqa: S608
+            "JOIN capture c ON c.id=dd.capture_id WHERE fv_court(d.court)=? AND " + repo.NAO_VETADO, (tribunal,)).fetchone()[0]
         return {"n": n, "recorte": {"desde": desde, "ate": ate} if n and (desde or ate) else None,
                 "capturado_em": capturado}
 
@@ -4051,6 +4070,16 @@ class Verifica:
             "rules_version": AUTHORITY_RULES_VERSION,
         }
 
+    def _recibo_vetado(self, capture_id) -> bool:
+        return self.conn.execute("SELECT 1 FROM capture_marca WHERE capture_id=?", (capture_id,)).fetchone() is not None
+
+    def _decisao_vetada(self, decision_id) -> bool:
+        """0106: decisão com QUALQUER vínculo para recibo marcado é tratada como AUSENTE em toda saída pública, até a recoleta
+        permitida que substitui o último vínculo vetado. Único predicado; a busca e a leitura por número usam `repo.NAO_VETADO`."""
+        return decision_id is not None and self.conn.execute(
+            "SELECT 1 FROM decision_document dd JOIN capture_marca m ON m.capture_id=dd.capture_id "
+            "WHERE dd.decision_id=? LIMIT 1", (decision_id,)).fetchone() is not None
+
     def _decisao_item(self, row: dict[str, Any], q: str | None = None) -> dict[str, Any]:
         text = row.get("ementa") or row.get("inteiro_teor") or ""
         # Sem ementa, um trecho do inteiro teor (em torno do termo pesquisado) sai como `trecho_inteiro_teor`,
@@ -4180,6 +4209,16 @@ class Verifica:
                 nivel = repo.proof_level_for_capture(
                     capture_id=capture_id, sha256=digest, kind_doc=kind_doc
                 )
+                if self._decisao_vetada(did) and not self._recibo_vetado(capture_id):
+                    # 0106: captura permitida sobre decisão vinda de recibo marcado: a identidade passa a ser a dela
+                    self.conn.execute(
+                        "UPDATE decision SET number=?, class=?, uf=?, organ=?, rapporteur=?, judgment_date=?, "
+                        "publication_date=? WHERE id=?",
+                        (str(parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
+                             or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number")
+                             or parsed.official_id), class_name,
+                         meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
+                         parsed.judgment_date, parsed.publication_date, did))
                 # Nova captura da mesma decisão substitui o documento do mesmo tipo (texto e captura juntos).
                 self.conn.execute("DELETE FROM decision_document WHERE decision_id=? AND kind IN (?, 'ementa')",
                                   (did, kind_doc))
@@ -4313,6 +4352,11 @@ class Verifica:
             # Ausência no banco local não é inexistência do julgado (decisão 0038).
             return {"status": "nao_encontrado_no_acervo", "escopo": "acervo_local", "id": id,
                     **({"tribunal": court} if court else {})}
+        uteis = [r for r in rows if not self._decisao_vetada(r["id"])]  # 0106: decisão vetada é ausente, nem em candidatos
+        if not uteis:
+            return {"status": "parte_indisponivel", "motivo": "OBTENCAO_EM_CAMINHO_VETADO", "id": id,
+                    **({"tribunal": court} if court else {}), "texto": None, "capture_id": None}
+        rows = uteis
         if len(rows) > 1:
             return {"status": "ambiguous", "motivo": "IDENTIFICADOR_EM_MAIS_DE_UM_REGISTRO", "id": id,
                     "candidatos": [{"id": r["id"], "tribunal": r["court"], "classe": r["class"],
@@ -4337,7 +4381,8 @@ class Verifica:
             "parte_solicitada": parte,
             "partes_disponiveis": disponiveis,
             "autoridade_label": row["authority_label"],
-            **_situacao_precedente(row["authority_attrs_json"], _especie_gravada(row["authority_attrs_json"])),
+            **_situacao_precedente(row["authority_attrs_json"],
+                                   _especie_gravada(row["authority_attrs_json"])),
         }
         if doc is None or not (doc["text"] or ""):
             # Parte ausente nunca é substituída por outro documento sob o rótulo pedido (decisão 0038, A1).
@@ -4747,6 +4792,9 @@ class Verifica:
 
         if politica == "completo":
             evidencias_out = campos["evidencias_claro"]
+            if isinstance(evidencias_out, list):  # 0106: registro anterior à marca não republica recibo marcado
+                evidencias_out = [e for e in evidencias_out
+                                  if not (isinstance(e, dict) and e.get("capture_id") and self._recibo_vetado(e["capture_id"]))]
             fundamento_out = campos["fundamento_claro"]
             if "fontes_consultadas" in res_json:
                 estado["fontes_consultadas"] = res_json["fontes_consultadas"]
@@ -4773,9 +4821,11 @@ class Verifica:
                     "url": e.get("url"),
                 }
                 h = hmac_entrada(self.conn, "evidencia", json.dumps(tup, ensure_ascii=False, sort_keys=True))
+                vetado = self._recibo_vetado(e.get("capture_id"))  # 0106: a tripla de recibo marcado não confere
                 confere_evidencias.append({
                     "capture_id": e.get("capture_id"),
-                    "confere": bool(h in compromissos),
+                    "confere": bool(h in compromissos) and not vetado,
+                    **({"motivo": "OBTENCAO_EM_CAMINHO_VETADO"} if vetado else {}),
                 })
 
         confere_fundamento = None

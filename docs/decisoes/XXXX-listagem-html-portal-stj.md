@@ -4,10 +4,10 @@ Status: proposta.
 
 Data: 11/12/2026.
 
-Numeração a cargo do mantenedor. Executa os itens 1 a 4 desta decisão (Task 0.1 do plano da 1.5.0, parte da listagem); o item 3 da 0106 fica parcial
-(a marcação dos recibos em `/api/` vai na parte 2).
+Numeração a cargo do mantenedor. Executa os itens 1 a 4 desta decisão (Task 0.1 do plano da 1.5.0, parte da listagem) e, na parte 2, o item 3 da 0106
+(marcação dos recibos em `/api/`).
 Não cria portão novo: consome o `StjPortao` (`connectors/stj_portao.py`); a consolidação dos portões fica para depois da
-1.4.0. O item 5 (recibos antigos em `/api/`) é a Parte 2, num PR seguinte (abaixo).
+1.4.0. O item 5 (recibos antigos em `/api/`) é a Parte 2 (abaixo).
 
 ## Problema
 
@@ -63,14 +63,47 @@ da API CKAN (`/api/`, vetada pelo robots do portal). Faltava a listagem por um c
   aproveitam o desfecho guardado pela guarda de execução; sonda não consultada nesta rodada é `nao_consultada`, nunca `ok`; erro de leitura do índice local encerra sem download.
 - Os precedentes casam `temas.csv`/`processos.csv` sem caixa; nome duplicado ambíguo ou um dos dois ausente falha fechado,
   antes do primeiro download.
-- **Recibos antigos em `/api/` continuam servidos como hoje (nada piora):** esta parte não toca em migração, snapshot,
+- **Recibos antigos em `/api/`:** tratados na Parte 2 (abaixo); a parte da listagem não toca em migração, snapshot,
   repositório nem nas respostas de decisão.
 
-## Parte 2 (PR seguinte): recibos em `/api/`
+## Parte 2: recibos em `/api/` (item 3 da 0106)
 
-Desenho previsto: migração nova com uma tabela de marcas (marca o recibo, sem apagar nem alterar o recibo imutável, e é
-recalculada na instalação de snapshot); uma função única no serviço pela qual passa toda saída pública de decisão (só
-recibo permitido sustenta texto e situação); reindexação só das decisões afetadas, em lotes; checkpoint por recibo, não
-por SHA.
+Recibo cuja URL é `/api/` do portal do STJ fica marcado e nunca sustenta texto, situação, `capture_id` nem evidência em
+saídas de decisão. O recibo imutável não é apagado nem alterado.
 
-- Reversível: sim (só código e fixtures; nenhuma migração).
+1. **Marca.** Migração 022 (`capture_marca`, idempotente): marca o recibo de `dadosabertos.web.stj.jus.br` cujo caminho
+   decodificado e normalizado começa em `/api` (URL ou URL final). `marcar_recibos` é a regra única: a migração, a
+   instalação de snapshot e a exportação a usam, e `save_capture` aplica a mesma regra ao gravar (`marcar_captura`: toda
+   entrada, de gravação, semente ou importação, marca na hora; o banco exportado recalcula a marca sobre os recibos copiados, então abrir
+   o diretório exportado como home também não serve recibo vetado).
+2. **Regra de publicação.** Predicados únicos: `Verifica._decisao_vetada` e `repo.NAO_VETADO`. Decisão com QUALQUER vínculo a
+   recibo marcado (inclusive a mista, com ementa permitida e inteiro teor vetado) é ausente em toda saída pública até a recoleta
+   permitida que substitui o último vínculo vetado. Quando, tiradas as vetadas, não sobra correspondência permitida: a busca local por número ou CNJ dá `nao_confirmado_no_acervo` com o veto no
+   aviso (no CNJ continua valendo a negativa categórica da fonte); `verificar_citacao` dá identidade `unknown` com `reason_code`
+   `OBTENCAO_EM_CAMINHO_VETADO`; `obter_decisao` responde `parte_indisponivel` com esse motivo e não devolve campo da decisão (nem em
+   `candidatos`). Decisão sem vínculo vetado segue o comportamento anterior. A autenticação central de evidência
+   (`_authenticate_capture`) trata recibo marcado como `EVIDENCIA_AUSENTE`, cobrindo `obter_evidencia` e `obter_dispositivo` por ID;
+   `obter_registro` não republica evidência marcada.
+3. **Filtro na leitura (nada é apagado ao abrir).** O índice do conector STJ é lido por `_ler_indice`: índice e banco do home
+   abertos só para leitura, com o mesmo `NOT EXISTS` antes de contar, paginar e resolver (`search`, `resolve`, total, health e
+   semente). Obtenção (bytes + instante) vetada = recibo marcado e nenhum recibo permitido dos mesmos bytes e instante cujo `url` ou `final_url` seja igual a `_resource_url` da linha. Erro ao
+   consultar a proveniência é `unavailable`; home anterior à migração avalia a URL do recibo na leitura. A migração reindexa só
+   as decisões afetadas, em lotes de 500 parâmetros, sem tocar em entrada de outro conector indexada só por metadados; o rebuild
+   TOTAL segue a semântica anterior. A busca local casa a parte permitida antes de paginar.
+4. **Candidato obtido antes da marca e checkpoint.** `fetch` revalida o candidato antes do cache: obtenção marcada só se lê com
+   recibo permitido compatível da URL do recurso, senão `Unavailable`. O checkpoint do mês só vale se o índice ainda o mostra;
+   mês escondido pelo filtro é baixado e reindexado, e a semente refaz o vínculo da decisão que aponta para recibo marcado. A gravação de recibo
+   marca na mesma transação e o erro propaga. A regra de `_ler_indice` é a mesma `_em_api` da migração (função SQL), pré e pós-022, e a
+   linha só é liberada por recibo permitido cuja URL (inicial ou final) é a da linha do índice; erro de proveniência na leitura,
+   no checkpoint ou na semente é `unavailable`, nunca aceita às cegas.
+
+Limites (partes seguintes): (i) trecho de legislação sustentado só por recibo `/api/`, por `buscar_legislacao` e demais caminhos de
+obra (`search_redactions`, `captures_for_work`, cache do resolvedor, `indexar_obra`), fica para a parte 3; (ii) `trava.registrar`
+segue como na versão anterior. (iii) arquivos auxiliares de WAL abertos em `mode=ro` e `trava.registrar` seguem como na versão anterior; (iv) home anterior à
+migração 022 aberto em somente leitura: a marca é calculada em memória e o índice FTS de decisões não é reindexado, e por isso a busca textual exclui, nesse modo, as decisões com qualquer vínculo vetado (o FTS antigo indexa o texto vetado); (v) descasamento
+entre texto e recibo de dois recibos permitidos no caminho sem marca é da versão anterior; (vi) o código antigo só usava `/api/` na
+listagem (`package_show`): os recursos vinham de `/dataset/`. O registro de execução antigo permanece no banco (só a saída omite a evidência marcada); o
+recibo marcado continua no acervo e nos snapshots (a marca é recalculada no destino); sem recoleta permitida, a decisão fica
+`unknown` enquanto a recoleta permitida não substituir o último vínculo vetado, inclusive depois de uma semente sem sucesso; a recoleta permitida que substitui um vínculo vetado regrava também a identidade (número, classe, UF, órgão, relator, datas) a partir da captura permitida. Regra única: decisão com QUALQUER vínculo vetado (inclusive a mista, com ementa permitida e inteiro teor vetado) é AUSENTE em toda saída pública até a recoleta permitida que substitui o último vínculo vetado: a busca, os itens e o MCP não a listam; sem outra correspondência permitida, `obter_decisao` não devolve campo nenhum dela (nem em `candidatos`) e responde `parte_indisponivel` com `OBTENCAO_EM_CAMINHO_VETADO`; `verificar_citacao` dá `unknown` com `OBTENCAO_EM_CAMINHO_VETADO`, também online sem o índice local. Predicados únicos: `Verifica._decisao_vetada` e `repo.NAO_VETADO`. Limite: o snapshot exportado NÃO é filtrado; conserva os registros e o recibo imutável, com a marca recalculada por `marcar_recibos` na exportação e na instalação (`snapshot._sem_recibo_vetado` só tira os IDs vetados do mapa do manifesto), e a regra de ausência vale em toda leitura pública do serviço sobre ele.
+
+- Reversível: a marca é tabela própria; o código pode ser revertido sem perda (a tabela fica sem uso).
