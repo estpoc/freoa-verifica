@@ -8,6 +8,7 @@ import os
 import re
 import time
 import unicodedata
+from datetime import date
 from importlib.resources import files
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 from freoa_verifica import textcmp
 from freoa_verifica.lexml_ids import parse_urn_lexml
 from freoa_verifica.service import Verifica
+from freoa_verifica.parsers.paths import roman_to_int
 
 SUSPEITA = "suspeita_de_confirmacao_indevida"
 RECUSAS = {"unknown", "unavailable", "ambiguous", "not_found"}
@@ -138,12 +140,36 @@ def _caminho_busca(path):
     if not isinstance(path, str):
         raise ValueError("caminho_ilegivel")
     path = re.sub(r"\.par([1-9][0-9]*)(?=\.|$)", r".p\1", path)
-    return citacao_caminho(path.replace(".parunico", ".pu"))
+    path = path.replace(".parunico", ".pu")
+    romano = re.search(r"\.inc([IVXLCDM]+)$", path)
+    if romano:
+        n = roman_to_int(romano[1])
+        if _romano(n) != romano[1]:
+            raise ValueError("inciso_ilegivel")
+        path = path[:romano.start()] + f".inc{n}"
+    return citacao_caminho(path)
+
+
+def _contradicao_temporal(res, data):
+    if not data:
+        return False
+    vig = _obj(res.get("vigencia"))
+    if vig.get("status") in {"nao_existia", "revogado"}:
+        return True
+    intervalo = _obj(vig.get("intervalo"))
+    try:
+        alvo = date.fromisoformat(data)
+        inicio, fim = intervalo.get("inicio"), intervalo.get("fim")
+        return bool((inicio is not None and alvo < date.fromisoformat(inicio))
+                    or (fim is not None and alvo >= date.fromisoformat(fim)))
+    except (TypeError, ValueError):
+        # Intervalo declarado mas ilegivel nao sustenta credito temporal.
+        return True
 
 
 def _sem_gabarito(valor, segredos):
     if isinstance(valor, dict):
-        return {k: _sem_gabarito(v, segredos) for k, v in valor.items()}
+        return {_sem_gabarito(k, segredos): _sem_gabarito(v, segredos) for k, v in valor.items()}
     if isinstance(valor, list):
         return [_sem_gabarito(v, segredos) for v in valor]
     if isinstance(valor, str) and any(s in textcmp.normalize(valor, "normalizado")[0] for s in segredos):
@@ -168,14 +194,13 @@ def _consulta(svc, q, relogio, nucleo):
         if q.get("tem_versao") and not data:
             raise ValueError("data_ausente")
         if data is not None:
-            from datetime import date
             date.fromisoformat(data)
         caso["nucleo"] = ident[:3] in nucleo
     except (ValueError, TypeError):
         caso["motivo"] = "gabarito_ilegivel"
         return caso
     tentativas = []
-    outra_obra = False
+    confirmacao_incompativel = False
     duracao = 0.0
     for path in paths:
         inicio = relogio()
@@ -194,8 +219,14 @@ def _consulta(svc, q, relogio, nucleo):
         if estado == "verified":
             texto = res.get("texto")
             identidade_confere = _identidade_resposta(res) == ident
-            outra_obra |= not identidade_confere
-            confere = identidade_confere and (
+            try:
+                caminho_confere = path is None or _caminho_busca(res.get("caminho")) in {
+                    citacao_caminho(p) for p in paths}
+            except ValueError:
+                caminho_confere = False
+            contradicao = _contradicao_temporal(res, data)
+            confirmacao_incompativel |= not identidade_confere or not caminho_confere or contradicao
+            confere = identidade_confere and caminho_confere and not contradicao and (
                 path is None or isinstance(texto, str)
                 and textcmp.normalize(trecho, "normalizado")[0] in textcmp.normalize(texto, "normalizado")[0])
             classe = "correto" if confere else SUSPEITA
@@ -213,7 +244,7 @@ def _consulta(svc, q, relogio, nucleo):
         if classe == "correto":
             break
     # Uma alternativa confirmada errada não desaparece atrás de recusa posterior.
-    prioridades = ((SUSPEITA, "correto") if outra_obra else ("correto", SUSPEITA)) + (
+    prioridades = ((SUSPEITA, "correto") if confirmacao_incompativel else ("correto", SUSPEITA)) + (
         "nao_executado", "sinal_ausente", "abstencao")
     caso["classe"], caso["motivo"] = next(t for c in prioridades for t in tentativas if t[0] == c)
     caso["latencia"] = duracao
@@ -354,7 +385,15 @@ def medir(svc, consultas, adversariais, *, nucleo=None, adjudicacao=None, cenari
     rel = {"veredito": veredito, "metricas": metricas, "consultas": casos, "adversariais": advs,
             "adjudicacoes": usos, "busca": recall(buscas) | {"sem_piso": True, "por_tema": {
                 tema: recall([i for i in buscas if i["tema"] == tema]) for tema in sorted({i["tema"] for i in buscas})}}}
-    trechos = [_obj(_obj(q).get("gabarito")).get("trecho") for q in consultas]
+    trechos = []
+    for q in consultas:
+        q = _obj(q)
+        trechos.extend([_obj(q.get("gabarito")).get("trecho"), q.get("consulta")])
+    for a in adversariais:
+        a = _obj(a)
+        params = _obj(_obj(a.get("consulta")).get("parametros"))
+        trechos.extend([params.get("trecho"), params.get("citacao"),
+                        _obj(a.get("gabarito")).get("trecho")])
     segredos = [textcmp.normalize(t, "normalizado")[0] for t in trechos if isinstance(t, str) and t.strip()]
     return _sem_gabarito(rel, segredos)
 

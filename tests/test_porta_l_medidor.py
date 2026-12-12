@@ -22,7 +22,7 @@ def consulta(id="q1", *, versao=False, vivo=False):
 
 def resposta(**kw):
     return {"status": "encontrada", "urn_lexml": "urn:lex:br:federal:lei:2099-01-01;900001",
-            "work_id": "opaco", "texto": "TEXTO\n FICTÍCIO completo", **kw}
+            "work_id": "opaco", "caminho": "art2", "texto": "TEXTO\n FICTÍCIO completo", **kw}
 
 
 class Servico:
@@ -108,7 +108,7 @@ def test_notacao_fechada(medidor, path):
 def test_alternativas_em_ordem(medidor):
     q = consulta()
     q["esperado"]["caminhos_aceitos"] = ["art3", "art4"]
-    svc = Servico([resposta(texto="outro"), resposta()])
+    svc = Servico([resposta(caminho="art3", texto="outro"), resposta(caminho="art4")])
     rel = medir(medidor, svc, [q])
     assert rel["consultas"][0]["classe"] == "correto"
     assert [c["citacao"] for c in svc.chamadas] == ["art. 3 da Lei 900.001/2099", "art. 4 da Lei 900.001/2099"]
@@ -314,3 +314,87 @@ def test_cli_selado_suprime_saida_do_servico(medidor, tmp_path, monkeypatch, cap
     medidor.main(["--consultas", str(a), "--adversariais", str(b), "--home", str(tmp_path / "home"),
                   "--saida", str(tmp_path / "saida"), "--selado"])
     assert "segredo-do-servico" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("path", [None, "art999", "art2.par1", "art2.incII", "art2.lixo"])
+def test_r2_dispositivo_errado_nao_aprova(medidor, path):
+    qs = [consulta(), consulta("v", versao=True, vivo=True)]
+    rel = medir(medidor, Servico([resposta(), resposta(caminho=path)]), qs, [adversarial()])
+    assert rel["consultas"][1]["classe"] == medidor.SUSPEITA
+    assert rel["veredito"] == "reprovada"
+
+
+@pytest.mark.parametrize("esperado,retornado", [
+    ("art2A", "art2-A"), ("art2.p3", "art2.par3"),
+    ("art2.pu", "art2.parunico"), ("art2.inc4", "art2.incIV"),
+    ("art2.p3.inc9", "art2.par3.incIX"),
+])
+def test_r2_caminho_equivalente(medidor, esperado, retornado):
+    q = consulta()
+    q["esperado"]["caminho"] = esperado
+    assert medir(medidor, Servico([resposta(caminho=retornado)]), [q])["consultas"][0]["classe"] == "correto"
+
+
+@pytest.mark.parametrize("vigencia", [
+    {"status": "nao_existia", "intervalo": None},
+    {"status": "revogado", "intervalo": None},
+    {"status": "vigente", "intervalo": {"inicio": "2099-01-02", "fim": None}},
+    {"status": "vigente", "intervalo": {"inicio": "2098-01-01", "fim": "2099-01-01"}},
+])
+def test_r2_contradicao_temporal_nao_aprova(medidor, vigencia):
+    qs = [consulta(), consulta("v", versao=True, vivo=True)]
+    rel = medir(medidor, Servico([resposta(), resposta(vigencia=vigencia)]), qs, [adversarial()])
+    assert rel["consultas"][1]["versao"] == "redacao_errada"
+    assert rel["metricas"]["versoes_erradas"]["valor"] == 1
+    assert rel["veredito"] == "reprovada"
+
+
+@pytest.mark.parametrize("segredo", ["TRECHO ADVERSARIAL SIGILOSO", "Pergunta secreta?", "Citacao adversarial secreta"])
+def test_r2_selado_sanitiza_todas_entradas(medidor, tmp_path, monkeypatch, capsys, segredo):
+    q, adv = consulta(), adversarial()
+    adv["consulta"]["parametros"].update(trecho="TRECHO ADVERSARIAL SIGILOSO", citacao="Citacao adversarial secreta")
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    a.write_text(json.dumps(q), encoding="utf-8")
+    b.write_text(json.dumps(adv), encoding="utf-8")
+    svc = Servico(verificacao={"identity": {"status": "unknown"}, "motivo": {segredo: [segredo]}})
+    monkeypatch.setattr(medidor, "Verifica", lambda **kw: svc)
+    medidor.main(["--consultas", str(a), "--adversariais", str(b), "--home", str(tmp_path / "home"),
+                  "--saida", str(tmp_path / "saida"), "--selado"])
+    assert segredo not in capsys.readouterr().out
+    for nome in ("relatorio.json", "relatorio.md"):
+        assert segredo not in (tmp_path / "saida" / nome).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("metrica,piso", [("dispositivo_correto", 95),
+    ("versoes_corretas_ou_abstencao", 95), ("versoes_nucleo", 80)])
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_r2_fronteiras_pisos(medidor, metrica, piso, delta):
+    n = piso + delta
+    versao = metrica != "dispositivo_correto"
+    qs = [consulta(str(i), versao=versao) for i in range(100)]
+    ruim = {"status": "unknown"} if metrica != "versoes_corretas_ou_abstencao" else resposta(texto="errado")
+    rel = medir(medidor, Servico([resposta()] * n + [ruim] * (100 - n)), qs)
+    assert rel["metricas"][metrica]["valor"] == n / 100
+    assert rel["metricas"][metrica]["veredito"] == ("reprovada" if delta < 0 else "aprovada")
+
+
+@pytest.mark.parametrize("primeira", [
+    resposta(caminho="art999"),
+    resposta(vigencia={"status": "nao_existia"}),
+])
+def test_r2_alternativa_nao_oculta_contradicao(medidor, primeira):
+    q = consulta(versao=True)
+    q["esperado"]["caminhos_aceitos"] = ["art2", "art3"]
+    rel = medir(medidor, Servico([primeira, resposta(caminho="art3")]), [q])
+    assert rel["consultas"][0]["classe"] == medidor.SUSPEITA
+    assert rel["consultas"][0]["versao"] == "redacao_errada"
+
+
+@pytest.mark.parametrize("intervalo", [
+    {"inicio": "2099-01-01", "fim": None},
+    {"inicio": "2098-12-31", "fim": "2099-01-02"},
+])
+def test_r2_intervalo_compativel(medidor, intervalo):
+    rel = medir(medidor, Servico([resposta(vigencia={"status": "vigente_na_fonte", "intervalo": intervalo})]),
+                [consulta(versao=True)])
+    assert rel["consultas"][0]["versao"] == "redacao_correta"

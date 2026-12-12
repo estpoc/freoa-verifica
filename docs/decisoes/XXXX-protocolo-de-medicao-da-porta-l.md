@@ -132,3 +132,24 @@ Motivo que reproduza o trecho é omitido. Com `--selado`, a saída padrão cont�
 somente métricas e veredito, sem IDs nem consultas. O processo retorna 0 apenas
 para aprovação; 1 para reprovação/incompletude apurada; 2 para entrada ou saída
 inválida. Nenhum resultado do medidor muda o estado de verificação do produto.
+
+## Esclarecimentos da rodada D5 R2
+
+A entrega exige também caminho devolvido presente e equivalente a um dos
+caminhos aceitos. Convertem-se apenas as notações documentadas do serviço:
+parágrafos `.parN`/`.parunico`, incisos romanos canônicos e sufixo de artigo.
+Caminho ausente, ilegível ou diferente produz suspeita; confirmação incompatível
+não desaparece diante de alternativa posterior correta.
+
+Em consulta datada, `nao_existia`, `revogado` ou intervalo declarado que exclua
+a data impedem crédito de redação correta, mesmo com texto coincidente.
+O início é inclusivo e o fim exclusivo, conforme o contrato temporal do serviço.
+Limites de intervalo ilegíveis também não sustentam crédito. A classificação é
+suspeita/redação errada até adjudicação. Isso não infere vigência a partir da
+ausência de registros nem muda o produto.
+
+A sanitização dos dois relatórios cobre também a pergunta, a citação e o trecho
+adversarial, inclusive quando reproduzidos em chaves ou valores aninhados de
+motivos, estados ou adjudicações. Aplica-se com ou sem `--selado`.
+Testes nas fronteiras inferior, exata e superior protegem ambos os pisos de
+95% e o piso de 80%; a redução artificial dos pisos deve ser detectada.
