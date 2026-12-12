@@ -9,6 +9,7 @@ Nada de rede aqui fora de `freoa_verifica.transport`.
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from freoa_verifica import __version__
-from freoa_verifica.connectors import tjdft, tjsp
+from freoa_verifica.connectors import stf, stf_api, tjdft, tjsp
 from freoa_verifica.connectors.base import Unavailable, registry, sob_guarda
 from freoa_verifica.connectors.challenge import map_transport_error
 from freoa_verifica.connectors.httputil import connector_fetch, form_body, ua_header
@@ -204,8 +205,37 @@ def _plano_stj_integras(consulta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_STF_CONSULTA = frozenset({"base", "desde", "ate", "campo_data", "tamanho"})
+
+
+def _plano_stf(consulta: dict[str, Any]) -> dict[str, Any]:
+    """Uma página da API de jurisprudência do STF por JANELA de data (`desde` e `ate` obrigatórios); nunca por termo."""
+    consulta = copy.deepcopy(consulta)  # pedido, recibo e validação saem da MESMA cópia: o chamador pode mexer no dicionário depois
+    if set(consulta) - _STF_CONSULTA or not {"base", "desde", "ate"} <= set(consulta):
+        raise ValueError("consulta stf exige base, desde e ate; aceita campo_data e tamanho")
+    payload = stf_api.montar_consulta(
+        consulta["base"], tamanho=consulta.get("tamanho", 3), desde=consulta["desde"], ate=consulta["ate"],
+        campo_data=consulta.get("campo_data", "julgamento"), total=True,
+    )
+    stf_api.conferir_corpo(payload)  # a mesma porta única do conector: janela invertida ou corpo fora da lista = recusa, sem rede
+    corpo = stf_api.corpo_bytes(payload)
+    leitura = stf.LeituraDaPrimeiraPagina(  # a mesma conferência da primeira página que a coleta faria
+        base=consulta["base"], desde=consulta["desde"], ate=consulta["ate"],
+        campo_data=consulta.get("campo_data", "julgamento"), tamanho=consulta.get("tamanho", 3))
+    return {
+        "url": stf_api.API_URL, "metodo": "POST", "parametros": payload, "ignore_challenge_kinds": stf.API_IGNORA_DESAFIO,
+        "reclassificar": stf.reclassificar_api,
+        # só JSON, nenhum redirecionamento e só o que o conector aceitaria (envelope) vira captura: HTML e desafio, não
+        "mimes": stf.API_MIMES, "max_redirects": stf.API_MAX_REDIRECTS, "max_bytes": stf.API_MAX_BYTES, "timeout": stf.API_TIMEOUT_S,  # os limites da coleta
+        # a mesma trava e o mesmo ritmo de 5 s da coleta; e a mesma conferência da primeira página
+        "ritmo": stf.ritmo_api, "ao_responder": stf._registrar_resposta_da_api, "waf_estrito": True,
+        "sob_trava": leitura.sob_trava, "validar": leitura.validar,  # a conferência da 1ª página roda DENTRO do pedido (antes de a marca `pendente` sair)
+        "etapas": [{"url": stf_api.API_URL, "metodo": "POST", "body": corpo, "headers": dict(stf.API_CABECALHOS)}],
+    }
+
+
 _CONSULTAS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
-    "tjdft": _plano_tjdft, "tjsp": _plano_tjsp, "stj": _plano_stj_integras,
+    "tjdft": _plano_tjdft, "tjsp": _plano_tjsp, "stj": _plano_stj_integras, "stf": _plano_stf,
 }
 
 
@@ -275,6 +305,10 @@ def _planejar(conector: str, consulta: dict[str, Any] | None, url: str | None) -
     plano.setdefault("mimes", classe.mimes)
     plano.setdefault("hosts", classe.hosts)
     plano.update(user_agent=classe.user_agent)
+    if conector == "stf" and url is not None:
+        if stf.stf_portao.eh_host_da_api(url):  # a API só se captura pela consulta (portão, teto, intervalo); por URL nem sai da máquina
+            raise ValueError("stf: o host da API só se captura por consulta")
+        plano["hosts"] = stf._HOSTS_SEM_API  # nenhum redirecionamento leva ao host da API
     if conector == "normas_leg":
         from freoa_verifica.connectors.normas_leg import admitir
         admitir(url)
@@ -356,10 +390,18 @@ def _buscar(plano: dict[str, Any], ua_modo: str, ao_pedir: Callable[[], None] | 
         "user_agent": plano["user_agent"], "timeout": plano.get("timeout", 60.0),
         "repeticao": 0,  # a captura faz exatamente um pedido por etapa: o transporte não repete 502/503/504
     }
+    if plano.get("waf_estrito"):  # STF, API: 200 com prova da AWS é desafio (nenhum outro conector pede isto)
+        kw["waf_estrito"] = True
     if "max_redirects" in plano:
         kw["max_redirects"] = plano["max_redirects"]
     if "max_bytes" in plano:
         kw["max_bytes"] = plano["max_bytes"]
+    if "ignore_challenge_kinds" in plano:  # texto jurídico pode citar "captcha"; só o desafio de borda vale (STF, API)
+        kw["ignore_challenge_kinds"] = plano["ignore_challenge_kinds"]
+    if "reclassificar" in plano:  # 202 da API do STF sai com o motivo próprio (stf_api_desafio_waf / _202)
+        kw["reclassificar"] = plano["reclassificar"]
+    if "ao_responder" in plano:  # STF: o registro da resposta no pedido em curso (prova positiva do portão)
+        kw["ao_responder"] = plano["ao_responder"]
     if sessao is not None:
         kw["session"] = sessao
     if plano.get("stj_portao"):  # robots, 10 s por host, trava entre processos e teto diário: ver `StjPortao`
@@ -379,6 +421,7 @@ def _buscar(plano: dict[str, Any], ua_modo: str, ao_pedir: Callable[[], None] | 
             max_bytes=plano.get("max_bytes"), timeout=plano.get("timeout"), relogio=_novo_relogio())
         with GuardaExecucao().ativar():  # guarda PRÓPRIA da captura (nunca a de quem chamou): nada vem do cache
             return portao.obter(plano["etapas"][0]["url"])
+    validar = plano.get("validar")  # resposta que o conector não aceitaria não é captura (STF, API)
     if plano.get("normas_leg") or plano.get("fonte_sonda") == "normas_leg":
         from freoa_verifica.connectors.normas_leg import NormasPortao
         from freoa_verifica.store.db import data_home
@@ -389,16 +432,21 @@ def _buscar(plano: dict[str, Any], ua_modo: str, ao_pedir: Callable[[], None] | 
     for i, etapa in enumerate(plano["etapas"]):
         if plano.get("espera_antes_s"):  # depois de toda validação, imediatamente antes do pedido
             _dormir(plano["espera_antes_s"])
-        if ao_pedir and i == 0:  # o recibo é datado DEPOIS da espera, no instante do pedido
-            ao_pedir()
         headers = dict(etapa["headers"])
         if ua_modo == "identificado":
             headers["User-Agent"] = UA_IDENTIFICADO
-        resp = connector_fetch(
-            etapa["url"], method=etapa["metodo"], body=etapa["body"], headers=headers or None, **kw
-        )
+        with plano.get("ritmo", contextlib.nullcontext)():  # STF: espera dos 5 s e trava do processo, como na coleta
+            if ao_pedir and i == 0:  # o recibo é datado DEPOIS da espera, no instante do pedido (no STF, depois da espera do ritmo)
+                ao_pedir()
+            resp = connector_fetch(
+                etapa["url"], method=etapa["metodo"], body=etapa["body"], headers=headers or None, **kw
+            )
+            if plano.get("sob_trava") is not None:
+                plano["sob_trava"](resp)  # STF: ler o envelope e gravar o bloqueio SOB a trava do pedido, como na coleta
         if etapa.get("exige_cookie") and not sessao.has_cookie(etapa["exige_cookie"]):
             raise Unavailable("sessao_ausente")
+    if validar is not None and resp is not None:
+        validar(resp)
     return resp
 
 
@@ -505,7 +553,7 @@ def capturar(
     fonte_sonda: str | None = None,
     confirmado_por_titular: bool = False,
 ) -> RegistroCaptura:
-    """Captura uma consulta (tjdft, tjsp, stj nas duas formas das íntegras) ou um GET na allowlist do conector e grava corpo + `<chave>.captura.json`.
+    """Captura uma consulta (tjdft, tjsp, stj nas duas formas das íntegras, stf por janela de data) ou um GET na allowlist do conector e grava corpo + `<chave>.captura.json`.
 
     Com `fonte_sonda` (em lugar de `conector`), o alvo é uma fonte do catálogo `freoa_verifica.sondas`, ainda sem
     conector: só com `sonda`, só por `url`, pelo transporte comum e com UA identificado. O registro leva

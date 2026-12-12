@@ -347,7 +347,9 @@ def test_get_simples_usa_allowlist_limites_e_ua_do_conector(envios, tmp_path, mo
     assert not reg.unavailable and reg.metodo == "GET" and reg.parametros is None
     visto = envios[0]
     assert visto["url"] == url and visto["method"] == "GET" and visto["body"] is None
-    assert visto["allowed_hosts"] == classe.hosts and visto["allowed_mimes"] == classe.mimes
+    # STF: o host da API só se pede pelo portão (teto, intervalo, bloqueio); a captura de URL de outro host não o admite como destino
+    hosts_esperados = classe.hosts - {"jurisprudencia.stf.jus.br"} if cid == "stf" else classe.hosts
+    assert visto["allowed_hosts"] == hosts_esperados and visto["allowed_mimes"] == classe.mimes
     assert visto["allowed_path_prefixes"] == classe.path_prefixes
     assert visto["headers"] == httputil.ua_header(classe.user_agent)
     assert (tmp_path / "g.json").read_bytes() == CORPO
@@ -379,7 +381,7 @@ def test_escolha_entre_consulta_e_url(envios, tmp_path):
         with pytest.raises(ValueError, match="exatamente uma"):
             captura.capturar("tjsp", destino=tmp_path, sonda=True, **kw)
     with pytest.raises(ValueError, match="só captura por url"):
-        captura.capturar("stf", {"x": 1}, destino=tmp_path, sonda=True)
+        captura.capturar("tcu", {"x": 1}, destino=tmp_path, sonda=True)
     with pytest.raises(ValueError, match="sem captura"):
         captura.capturar("inexistente", url="https://a/", destino=tmp_path, sonda=True)
     assert envios == []

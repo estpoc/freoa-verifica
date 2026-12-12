@@ -2266,6 +2266,54 @@
   "url": "https://portal.stf.jus.br/processos/abaDecisoes.asp?incidente=6255858",
   "url_final": "https://portal.stf.jus.br/processos/abaDecisoes.asp?incidente=6255858"
  },
+ "stf_api_janela_acordaos_ado": {
+  "bytes": 5687,
+  "categoria": "sintetica",
+  "file": "stf/stf_api_janela_acordaos_ado.json",
+  "gerador": "manual",
+  "proposito": "página sintética da API de jurisprudência do STF, toda inventada (identificadores, números de processo, datas, nomes e textos fictícios), com o mesmo formato de envelope que o conector lê: acórdão de referendo de medida cautelar (uma página, um documento com inteiro teor de 11 páginas); não é captura e não tem recibo; a captura oficial é feita pelo projeto com scripts/capturar_stf_janela.py",
+  "sha256": "946f212ce1945c9c41517ac4c8c3e9d4f3c0a77adc7d5e7fb9a5bbf79d4fa929"
+ },
+ "stf_api_janela_acordaos_rg": {
+  "bytes": 5719,
+  "categoria": "sintetica",
+  "file": "stf/stf_api_janela_acordaos_rg.json",
+  "gerador": "manual",
+  "proposito": "página sintética da API de jurisprudência do STF, toda inventada (identificadores, números de processo, datas, nomes e textos fictícios), com o mesmo formato de envelope que o conector lê: acórdão de repercussão geral (uma página, um documento; o envelope declara mais documentos do que o corpo traz; o cabeçalho do inteiro teor traz data diferente da do índice); não é captura e não tem recibo; a captura oficial é feita pelo projeto com scripts/capturar_stf_janela.py",
+  "sha256": "0db772bb2beca181030b500d04f14c29d1df8d2f7f6682d0efbaf91a3544e90b"
+ },
+ "stf_api_janela_decisao_adi": {
+  "bytes": 1226,
+  "categoria": "sintetica",
+  "file": "stf/stf_api_janela_decisao_adi.json",
+  "gerador": "manual",
+  "proposito": "página sintética da API de jurisprudência do STF, toda inventada (identificadores, números de processo, datas, nomes e textos fictícios), com o mesmo formato de envelope que o conector lê: decisão monocrática do relator (uma página, um documento); não é captura e não tem recibo; a captura oficial é feita pelo projeto com scripts/capturar_stf_janela.py",
+  "sha256": "07f5a90db19e5e3d39f61be9c2d60076d2b663a3ee857bccb84f079e9cea6054"
+ },
+ "stf_api_janela_sumulas": {
+  "bytes": 1143,
+  "categoria": "sintetica",
+  "file": "stf/stf_api_janela_sumulas.json",
+  "gerador": "manual",
+  "proposito": "página sintética da API de jurisprudência do STF, toda inventada (identificadores, números de processo, datas, nomes e textos fictícios), com o mesmo formato de envelope que o conector lê: uma súmula vinculante (uma página, um documento); não é captura e não tem recibo; a captura oficial é feita pelo projeto com scripts/capturar_stf_janela.py",
+  "sha256": "91cfc3e1b806615f3735065e4df76585b56cd2fed6991d332fa50969d81e9219"
+ },
+ "stf_api_janela_sumulas_1984": {
+  "bytes": 18123,
+  "categoria": "sintetica",
+  "file": "stf/stf_api_janela_sumulas_1984.json",
+  "gerador": "manual",
+  "proposito": "página sintética da API de jurisprudência do STF, toda inventada (identificadores, números de processo, datas, nomes e textos fictícios), com o mesmo formato de envelope que o conector lê: vinte e uma súmulas comuns de um mesmo dia, uma cancelada (uma página); não é captura e não tem recibo; a captura oficial é feita pelo projeto com scripts/capturar_stf_janela.py",
+  "sha256": "6d5c68e35846a8efe3e5d1562b685fa2646302ab1ae99296a122b3157c1a0c77"
+ },
+ "stf_api_janela_sumulas_2003": {
+  "bytes": 2729,
+  "categoria": "sintetica",
+  "file": "stf/stf_api_janela_sumulas_2003.json",
+  "gerador": "manual",
+  "proposito": "página sintética da API de jurisprudência do STF, toda inventada (identificadores, números de processo, datas, nomes e textos fictícios), com o mesmo formato de envelope que o conector lê: três súmulas comuns (uma página; o envelope declara mais documentos do que o corpo traz); não é captura e não tem recibo; a captura oficial é feita pelo projeto com scripts/capturar_stf_janela.py",
+  "sha256": "a56a274e90537fbd1cc6a789cfe4e1a787220246f39cb1bb84244f397e5d29d1"
+ },
  "stf_sumula_3_detalhe": {
   "bytes": 529,
   "capturado_em": "2026-10-18T19:12:00+00:00",
