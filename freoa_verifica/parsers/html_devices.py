@@ -28,7 +28,8 @@ from freoa_verifica.parsers.paths import (
     supplement_scope_from_heading,
 )
 
-PARSER_VERSION = "1.2.13"  # 1.2.13: ressalva entre parênteses adjacente (só Planalto) vira incerta (#103). 1.2.12: cinco fórmulas de anúncio a mais em N5 (#101).
+PARSER_VERSION = "1.2.14"  # 1.2.14: comentários e instruções fora do texto, com marca restritiva (#128).
+# 1.2.13: ressalva entre parênteses adjacente (só Planalto) vira incerta (#103). 1.2.12: cinco fórmulas de anúncio a mais em N5 (#101).
 # 1.2.11: cabeçalho ANEXO marca REGULAMENTO_ANEXO (#102). 1.2.10: epígrafe própria (XXXX, Task 3.5a). 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a).
 # 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
 # 1.2.5: marcas defensivas (0094); 1.2.4: fonte órfã sob o body (0091).
@@ -259,7 +260,7 @@ def walk_text_parts(el, in_strike: bool = False) -> list[tuple[bool, str]]:
     """Devolve fragmentos (struck, text) preservando ordem."""
     parts: list[tuple[bool, str]] = []
     struck_here = in_strike or _is_strike_element(el)
-    if el.text:
+    if el.tag not in (etree.Comment, etree.ProcessingInstruction) and el.text:
         parts.append((struck_here, el.text))
     for child in el:
         parts.extend(walk_text_parts(child, struck_here))
@@ -846,7 +847,7 @@ def paragraph_plain_text_preserve_breaks(el) -> str:
         tag = getattr(node, "tag", None)
         if tag == "br":
             buf.append("\n")
-        if node.text:
+        if tag not in (etree.Comment, etree.ProcessingInstruction) and node.text:
             buf.append(node.text)
         if node.tail:
             buf.append(node.tail)
@@ -1409,6 +1410,51 @@ def _append_continuation(ctx: _Ctx, text: str, full_chunk: str) -> bool:
     return True
 
 
+def _comentario_inerte(node, conteudo: str) -> bool:
+    return (
+        (node.tag is etree.ProcessingInstruction and node.target == "xml:namespace")
+        or conteudo in {"", "StartFragment", "EndFragment"}
+        or re.fullmatch(r"\[if\s[^\]<>]*\]|\[endif\]", conteudo) is not None
+    )
+
+
+def _conteudos_comentarios(el) -> list[str]:
+    """Somente comentários e instruções do bloco; conteúdo nunca vira texto."""
+    conteudos = []
+    for node in el.iter():
+        if node.tag not in (etree.Comment, etree.ProcessingInstruction):
+            continue
+        texto = node.text or ""
+        if node.tag is etree.ProcessingInstruction:
+            texto = node.target + " " + texto
+        conteudo = " ".join(texto.split())
+        if not _comentario_inerte(node, conteudo):
+            conteudos.append(conteudo)
+    return conteudos
+
+
+def _alvos_comentarios(ctx: _Ctx) -> set[str]:
+    path = ctx.last_device_path or ctx.ali_path or ctx.inc_path or ctx.par_path or ctx.art_path
+    alvos = {path} if path else set()
+    if ctx.in_quote and ctx.quote_host_path:
+        alvos.add(ctx.quote_host_path)
+    return alvos
+
+
+def _marcar_comentarios(ctx: _Ctx, conteudos: list[str], antes: set[str]) -> None:
+    if not conteudos:
+        return
+    alvos = antes | _alvos_comentarios(ctx)
+    existentes = {(i.code, i.path, i.detail) for i in ctx.issues}
+    for conteudo in conteudos:
+        for path in sorted(alvos) if alvos else [None]:
+            detail = "comentario_html: " + conteudo[:120]
+            chave = ("UNCERTAIN_CONTINUATION", path, detail)
+            if chave not in existentes:
+                ctx.issues.append(Issue(*chave, blocking_scope="provision" if path else None))
+                existentes.add(chave)
+
+
 def parse_html_devices(
     html_text: str,
     *,
@@ -1472,7 +1518,17 @@ def parse_html_devices(
     restricoes = RestricoesPlanalto() if restricoes_planalto else None
     recuos_antes, _vivos = _textos_soltos_de_recuo(root, blocks) if restricoes else ({}, [])  # _vivos: ids estáveis
 
+    comentarios_pendentes: list[str] = []
+    alvos_antes: set[str] = set()
     for el in blocks:
+        # Descarrega após o bloco anterior, mesmo que ele tenha saído por qualquer continue.
+        _marcar_comentarios(ctx, comentarios_pendentes, alvos_antes)
+        alvos_antes = _alvos_comentarios(ctx)
+        comentarios_pendentes = _conteudos_comentarios(el)
+        if id(el) in merged_by_id:
+            irma = _fonte_irma_seguinte(el)
+            if irma is not None:
+                comentarios_pendentes.extend(_conteudos_comentarios(irma))
         adjacente = ctx.proximo_adjacente
         for recuo, solto, profundidade in recuos_antes.get(id(el), ()):
             restricoes.ler_recuo(recuo, solto, profundidade)  # texto solto de <blockquote>, na sua posição
@@ -1493,7 +1549,7 @@ def parse_html_devices(
         if not full_plain:
             continue  # bloco vazio não desfaz a adjacência
         # Só texto visível desfaz a adjacência: comentário, marcador de colagem e
-        # espaço invisível não contam, mesmo que full_plain (que lê comentários) não seja vazio.
+        # espaço invisível não contam, mesmo que full_plain não seja vazio.
         if merged or _VISIVEL_RE.search(_normalize_ws(_texto_em_linha(el))):
             ctx.proximo_adjacente = False
         if restricoes:
@@ -1513,8 +1569,8 @@ def parse_html_devices(
         # dispositivo sem pontuação final pode completar o texto dele; a regra só observa o bloco
         # (antes das heurísticas de título e caixa alta) e acrescenta UNCERTAIN_CONTINUATION ao
         # dispositivo anterior. Não há `continue`, nem mudança de redação, anotação ou caminho.
-        # Detecção sem o texto de comentários HTML (`<!--StartFragment-->`), que `walk_text_parts`
-        # inclui no texto materializado; a redação servida não muda.
+        # Detecção sem o texto de comentários HTML (`<!--StartFragment-->`), também ignorado
+        # por `walk_text_parts`; esta regra não altera a redação servida.
         deteccao = full_plain if merged else _normalize_ws(_texto_em_linha(el))
         if (ctx.planalto and adjacente and not ctx.in_quote
                 and _ressalva_entre_parenteses_solta(ctx, deteccao)):
@@ -1878,6 +1934,7 @@ def parse_html_devices(
                 _append_redaction(ctx, path, label, body, struck, annotations, full_plain)
             continue
 
+    _marcar_comentarios(ctx, comentarios_pendentes, alvos_antes)
     if ctx.in_quote:
         _exit_quote_mode(ctx)
 
