@@ -18,8 +18,12 @@ da API CKAN (`/api/`, vetada pelo robots do portal). Faltava a listagem por um c
 
 1. **Listagem pelo HTML.** `connectors/stj_portal.py` lê a página `/dataset/<nome>` e devolve os recursos
    (`RecursoPortal`: nome, URL de download, UUID, formato; tamanho e data declarada ficam vazios porque a página não os
-   declara). Cada item da página tem de trazer exatamente um link de download no portal, em `/dataset/`, sem consulta e sem
-   `/api/`; links de API da página são ignorados. Página sem itens, item sem download único, download fora do portal,
+   declara). Cada recurso retornado tem de trazer exatamente um link de download no portal, em `/dataset/`, sem consulta e sem
+   `/api/`; links de API da página são ignorados. **Item com zero links de download** (recurso do próprio portal sem arquivo, como
+   o "Recurso sem nome" da página real) não é recurso: é pulado e registrado (`data-id` e motivo `item_sem_download`) em
+   `ListaDeRecursos.pulados` e, no conector, em `StjConnector.last_skipped` (aviso por conjunto, canal próprio `StjConnector.last_warnings`, que NÃO é falha: no `sync` o resultado ganha `avisos` (`itens_sem_download=N`) e o status e a semente ficam como estavam; nas sondas positiva e do documento do
+   `health`, `pulados=N` no detalhe; também para os precedentes); o contrato de `sync` e `health` não muda. Item com dois ou mais downloads continua recusando a página inteira, e a
+   página só com itens pulados não é lista válida. Página sem itens, item com mais de um download, download malformado (link com texto "Baixar"/"Download" ou href com `download`/`baixar` que não tem a forma `/resource/<uuid>/download/<nome>`), `resource-list` aninhada, download fora do portal,
    recurso repetido, resposta que não é HTML ou HTML ilegível é `Unavailable("stj_listagem_inesperada")` com o motivo na
    evidência: nunca lista vazia. A lista é o contêiner `ul.resource-list`; todo filho direto dele tem de ser `li.resource-item`,
    e um filho desconhecido (outra tag ou classe) é listagem inesperada (nunca parcial). O estado do portão (robots, ritmo, teto,
@@ -39,8 +43,10 @@ da API CKAN (`/api/`, vetada pelo robots do portal). Faltava a listagem por um c
 
 ## Consequências
 
-- Fixture da página inventada (`sintetica`); a recaptura oficial, que confirma o molde (`li.resource-item` com o link
-  `.../resource/<uuid>/download/<nome>`), fica com os mantenedores. Se o portal divergir, a listagem falha fechada.
+- Fixtures: a página inventada (`sintetica`) e um recorte da página oficial do conjunto `espelhos-de-acordaos-primeira-turma`
+  (`captura_real` com `recorte_de_captura_oficial`, 5 dos 58 itens, com o item sem download). A recaptura dos outros conjuntos
+  `espelhos-de-acordaos-*` fica com os mantenedores. Se o portal divergir, a listagem falha fechada. Os testes não supõem links
+  `/api/` nem a forma do menu; a recusa de `/api/` é testada à parte.
 - Os metadados que o CKAN trazia (`last_modified`, `size`, `hash`) deixam de existir na listagem: o checkpoint compara só o
   que o HTML declara (URL, hash e bytes guardados), então os espelhos antigos NÃO são recoletados na transição; só as duas
   revalidações da decisão 0039 (2 meses recentes, 30 dias) vão à rede. O `sincronizar` comum liga o conector aos

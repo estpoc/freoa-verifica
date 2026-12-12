@@ -17,10 +17,13 @@ HOST = "dadosabertos.web.stj.jus.br"
 ROBOTS_VETA_API = "robots_vetado_api"  # defeito 65: o robots do portal veta /api/
 LISTAGEM_INESPERADA = "stj_listagem_inesperada"
 CONJUNTO_INVALIDO = "stj_conjunto_invalido"
+MOTIVO_SEM_DOWNLOAD = "item_sem_download"  # motivo do item pulado (zero links de download)
 
 _CONJUNTO = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}")
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _DOWNLOAD = re.compile(rf"/dataset/(?P<conjunto>[^/]+)/resource/(?P<id>{_UUID})/download/(?P<nome>[^/]+)")
+_PARECE_DOWNLOAD = re.compile(r"download|baixar", re.IGNORECASE)  # href que se apresenta como download, bem formado ou não
+_TEXTO_DOWNLOAD = {"baixar", "download"}  # texto do link que se apresenta como download
 _CLASSE = "contains(concat(' ', normalize-space(@class), ' '), ' %s ')"
 _LISTA = "//ul[" + _CLASSE % "resource-list" + "]"  # contêiner da lista de recursos
 _ITEM = "./li[" + _CLASSE % "resource-item" + "]"  # item da lista: filho DIRETO do contêiner
@@ -37,6 +40,13 @@ class RecursoPortal:
     data_declarada: str | None = None
     id: str | None = None
     formato: str | None = None
+
+
+class ListaDeRecursos(list):
+    """Lista de `RecursoPortal` que também carrega `pulados`: os itens da página sem link de download (`data_id` e `motivo`),
+    registrados no resultado e nunca confundidos com recurso."""
+
+    pulados: tuple[dict, ...] = ()
 
 
 def caminho_vetado(url: str) -> bool:
@@ -80,6 +90,8 @@ def recursos_da_pagina(resp, conjunto: str) -> list[RecursoPortal]:
         raise _inesperada("html_ilegivel", causa=type(exc).__name__) from exc
     itens = []
     for lista in arvore.xpath(_LISTA):
+        if lista.xpath("ancestor::ul[" + _CLASSE % "resource-list" + "]"):  # lista dentro de outra lista de recursos
+            raise _inesperada("lista_aninhada")
         itens += lista.xpath(_ITEM)
         if len(lista.xpath("./*")) != len(lista.xpath(_ITEM)):  # filho da lista que não é item conhecido: listagem parcial
             raise _inesperada("item_desconhecido_na_lista")
@@ -87,7 +99,8 @@ def recursos_da_pagina(resp, conjunto: str) -> list[RecursoPortal]:
         raise _inesperada("sem_recursos_na_pagina")
     if len(itens) > _MAX_RECURSOS:
         raise _inesperada("recursos_demais", n=len(itens))
-    recursos: list[RecursoPortal] = []
+    recursos = ListaDeRecursos()
+    pulados: list[dict] = []
     vistos: set[str] = set()
     ids: set[str] = set()
     for item in itens:
@@ -100,11 +113,18 @@ def recursos_da_pagina(resp, conjunto: str) -> list[RecursoPortal]:
             except ValueError as exc:  # href malformado (colchete de IPv6, porta inválida...)
                 raise _inesperada("href_malformado") from exc
             if casa is None:
+                texto = " ".join("".join(ancora.itertext()).split()).lower()
+                if _PARECE_DOWNLOAD.search(unquote(ancora.get("href"))) or texto in _TEXTO_DOWNLOAD:
+                    # link de download fora da forma canônica: recusa a página, nunca vira ignorado nem item "sem download"
+                    raise _inesperada("download_malformado")
                 continue
             if fora:
                 raise _inesperada("download_fora_do_portal")
             achados[alvo.path] = casa
-        if len(achados) != 1:  # nenhum link de download, ou mais de um: o item não tem a forma esperada
+        if not achados:  # item do próprio portal sem arquivo (recurso sem download): pulado e registrado, não derruba a página
+            pulados.append({"data_id": item.get("data-id"), "motivo": MOTIVO_SEM_DOWNLOAD})
+            continue
+        if len(achados) != 1:  # mais de um link de download: o item não tem a forma esperada
             raise _inesperada("item_sem_download_unico", downloads=len(achados))
         (caminho, casa), = achados.items()
         if caminho_vetado(caminho) or not caminho.startswith("/dataset/"):
@@ -123,6 +143,9 @@ def recursos_da_pagina(resp, conjunto: str) -> list[RecursoPortal]:
         if formato is None and "." in nome:
             formato = nome.rsplit(".", 1)[1].upper()
         recursos.append(RecursoPortal(nome=nome, url=url, id=casa["id"], formato=formato))
+    if not recursos:  # só itens sem download: nada a listar, e página assim não é lista vazia válida
+        raise _inesperada("sem_recursos_na_pagina", pulados=len(pulados))
+    recursos.pulados = tuple(pulados)
     return recursos
 
 
@@ -146,6 +169,6 @@ def listar_recursos(conjunto: str, portao=None) -> list[RecursoPortal]:
     return recursos_da_pagina(resp, conjunto)
 
 
-__all__ = ["HOST", "ROBOTS_VETA_API", "LISTAGEM_INESPERADA", "CONJUNTO_INVALIDO",
+__all__ = ["HOST", "ROBOTS_VETA_API", "LISTAGEM_INESPERADA", "CONJUNTO_INVALIDO", "MOTIVO_SEM_DOWNLOAD", "ListaDeRecursos",
            "RecursoPortal", "caminho_vetado", "recusar_api", "url_do_conjunto", "recursos_da_pagina", "novo_portao",
            "listar_recursos"]

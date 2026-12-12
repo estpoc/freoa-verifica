@@ -83,7 +83,7 @@ def _item(*hrefs):
 
 
 def _html(*itens):
-    return ("<html><body><ul>" + "".join(itens) + "</ul></body></html>").encode()
+    return ('<html><body><ul class="resource-list">' + "".join(itens) + "</ul></body></html>").encode()
 
 
 _RUINS = {
@@ -96,6 +96,9 @@ _RUINS = {
     "download_em_http": _html(_item(_URL.replace("https:", "http:"))),
     "link_so_de_api": _html(_item(f"https://{HOST}/api/3/action/resource_show")),
     "recurso_repetido": _html(_item(_URL), _item(_URL)),
+    "download_uuid_invalido": _html(_item(_URL.replace("00000000-0000-4000-8000-000000000009", "xyz"))),
+    "download_sem_nome": _html(_item(_URL.rsplit("/", 1)[0] + "/")),
+    "download_caminho_alterado": _html(_item(_URL.replace("/resource/", "/recurso/"))),
     "href_malformado": _html(_item("http://[::1/x")),
     "html_vazio": b"",
 }
@@ -287,7 +290,7 @@ def test_metadado_que_o_html_declara_e_mudou_invalida_o_checkpoint(monkeypatch, 
 
 def _pagina_precedentes(nomes):
     itens = tuple((f"00000000-0000-4000-8000-0000000000{i:02d}", n, "CSV") for i, n in enumerate(nomes, 10))
-    return {f"https://{HOST}/dataset/precedentes-qualificados": ph.pagina_sintetica(itens, conjunto="precedentes-qualificados")}
+    return {f"https://{HOST}/dataset/precedentes-qualificados": ph.pagina_sintetica(itens)}
 
 
 @pytest.mark.parametrize("nomes", [("temas.csv", "processos.csv"), ("Temas.csv", "Processos.csv")])
@@ -354,16 +357,25 @@ def _itens_do(slug):
 
 def _pagina_de(slug):
     pacote = "00000000-0000-4000-8000-" + hashlib.sha256(slug.encode()).hexdigest()[:12]  # recursos próprios por conjunto
-    return ph.pagina_sintetica(_itens_do(slug), conjunto=slug, pacote=pacote)
+    return ph.pagina_sintetica(_itens_do(slug), pacote=pacote)
 
 
-def _servidor(pedidos_json):
-    """Portal inventado para qualquer conjunto: página própria, JSON/CSV conforme o nome; anota os downloads."""
+_SEM_ARQUIVO_INVENTADO = ('<li class="resource-item" data-id="00000000-0000-4000-8000-0000000000{n:02d}">'
+                          '<a class="heading" href="#">Recurso sem nome</a></li>\n')
+
+
+def _servidor(pedidos_json, pulados=None, pagina_ruim=None):
+    """Portal inventado para qualquer conjunto: página própria, JSON/CSV conforme o nome; anota os downloads.
+    `pulados` {conjunto: n} acrescenta n itens sem download à página; `pagina_ruim` é um conjunto cuja página não é HTML."""
     def conteudo(url, **kw):
         caminho = url.split(HOST, 1)[1]
         if "/download/" not in caminho:
             slug = caminho.rsplit("/", 1)[-1]
-            return ph.resposta(url, _pagina_de(slug), "text/html")
+            if slug == pagina_ruim:
+                return ph.resposta(url, b"manutencao", "text/plain")
+            html = _pagina_de(slug).decode("utf-8")
+            extra = "".join(_SEM_ARQUIVO_INVENTADO.format(n=i) for i in range((pulados or {}).get(slug, 0)))
+            return ph.resposta(url, html.replace("    </ul>\n  </section>", extra + "    </ul>\n  </section>", 1).encode("utf-8"), "text/html")
         nome = caminho.rsplit("/", 1)[-1]
         pedidos_json.append(nome)
         if nome.endswith(".csv"):
@@ -679,3 +691,204 @@ def test_item_desconhecido_na_lista_de_recursos_e_listagem_inesperada(troca):
     with pytest.raises(Unavailable) as exc:
         _recursos(html.encode("utf-8"))
     assert exc.value.reason == LISTAGEM_INESPERADA
+
+
+# ---- página real recortada: item do portal sem arquivo é pulado e registrado (revisão do mantenedor) ----------------------
+_REAL = "espelhos-de-acordaos-primeira-turma"
+_PAGINA_REAL = f"https://{HOST}/dataset/{_REAL}"
+_SEM_ARQUIVO = "8a7fac9f-3f11-44ba-8c3b-a8e060f78a32"
+_NORMAIS = ["20250831.json", "20250930.json", "20251031.json", "20251130.json"]
+
+
+def _real(corpo=None):
+    html = load_fixture("stj_portal_conjunto_oficial_recortado") if corpo is None else corpo
+    return recursos_da_pagina(ph.resposta(_PAGINA_REAL, html, "text/html"), _REAL)
+
+
+def _real_html() -> str:
+    return load_fixture("stj_portal_conjunto_oficial_recortado").decode("utf-8")
+
+
+def test_pagina_real_devolve_os_normais_e_registra_o_item_sem_download():
+    recursos = _real()
+    assert [r.nome for r in recursos] == _NORMAIS and all(r.formato == "JSON" for r in recursos)
+    assert _SEM_ARQUIVO not in {r.id for r in recursos}
+    assert recursos.pulados == ({"data_id": _SEM_ARQUIVO, "motivo": "item_sem_download"},)
+
+
+def test_pagina_sem_item_pulado_tem_pulados_vazio():
+    assert _recursos().pulados == ()
+
+
+def test_dois_downloads_no_item_recusam_a_pagina_inteira_mesmo_com_item_pulado():
+    html = _real_html()
+    extra = (f'<a href="https://{HOST}/dataset/x/resource/00000000-0000-4000-8000-000000000009/download/segundo.json">Baixar</a>\n'
+             '</li>')
+    html = html.replace("</li>", extra, 1)  # o primeiro item ganha um segundo link de download
+    with pytest.raises(Unavailable) as exc:
+        _real(html.encode("utf-8"))
+    assert exc.value.reason == LISTAGEM_INESPERADA and exc.value.evidencia == {"motivo": "item_sem_download_unico", "downloads": 2}
+
+
+def test_pagina_so_com_itens_sem_download_nao_e_lista_vazia_valida():
+    html = _html('<li class="resource-item" data-id="a"><a class="heading" href="#">Recurso sem nome</a></li>')
+    with pytest.raises(Unavailable) as exc:
+        _recursos(html)
+    assert exc.value.reason == LISTAGEM_INESPERADA and exc.value.evidencia["motivo"] == "sem_recursos_na_pagina"
+
+
+@pytest.mark.parametrize("troca", [
+    (f'<li class="resource-item" data-id="{_SEM_ARQUIVO}"', f'<li data-id="{_SEM_ARQUIVO}"'),  # li sem classe
+    (f'<li class="resource-item" data-id="{_SEM_ARQUIVO}"', f'<li class="resource-novo" data-id="{_SEM_ARQUIVO}"'),  # classe trocada
+    (f'<li class="resource-item" data-id="{_SEM_ARQUIVO}"', f'<div class="resource-item" data-id="{_SEM_ARQUIVO}"'),  # não é li
+])
+def test_o_item_pulado_nao_afrouxa_a_guarda_da_lista(troca):
+    antigo, novo = troca
+    html = _real_html().replace(antigo, novo, 1)
+    with pytest.raises(Unavailable) as exc:
+        _real(html.encode("utf-8"))
+    assert exc.value.reason == LISTAGEM_INESPERADA
+
+
+def test_lista_aninhada_dentro_do_item_recusa_a_pagina():
+    html = _real_html()
+    lista = html[html.index('<ul class="resource-list">'):html.index("</ul>", html.index(_SEM_ARQUIVO)) + 5]
+    html = html.replace("</li>", lista + "</li>", 1)
+    with pytest.raises(Unavailable) as exc:
+        _real(html.encode("utf-8"))
+    assert exc.value.reason == LISTAGEM_INESPERADA
+
+
+def test_conector_registra_os_pulados_no_resultado_sem_quebrar_o_contrato(monkeypatch, tmp_path):
+    p = _montar(monkeypatch, tmp_path, paginas={_PAGINA_REAL: load_fixture("stj_portal_conjunto_oficial_recortado")})
+    recursos = p.conector.listar_recursos(_REAL)
+    assert [r["name"] for r in recursos] == _NORMAIS and all(isinstance(r, dict) for r in recursos)
+    assert p.conector.last_skipped == [{"conjunto": _REAL, "data_id": _SEM_ARQUIVO, "motivo": "item_sem_download"}]
+    p.conector.listar_recursos(_REAL)  # pedir de novo não acumula
+    assert len(p.conector.last_skipped) == 1
+
+
+def test_as_fixtures_da_listagem_nao_dependem_de_api_nem_da_forma_do_menu():
+    for chave in ("stj_portal_conjunto_oficial_recortado", "stj_portal_conjunto_sintetico"):
+        assert b"/api/" not in load_fixture(chave).lower()
+    assert [r.nome for r in _real()] == _NORMAIS and [r.id for r in _recursos()] == [i[0] for i in ph.ITENS]
+
+
+def test_item_sem_menu_so_com_o_link_de_download_e_lido():
+    assert [r.nome for r in _recursos(_html(_item(_URL)))] == ["a.json"]
+
+
+@pytest.mark.parametrize("ruim", ["download_uuid_invalido", "download_sem_nome", "download_caminho_alterado"])
+def test_download_malformado_numa_pagina_com_itens_validos_recusa_e_nunca_vira_pulado(ruim):
+    html = _real_html().replace(
+        "</ul>\n</section>", '<li class="resource-item" data-id="x"><a href="' + _RUINS_HREF[ruim] + '">Baixar</a></li></ul>\n</section>', 1)
+    with pytest.raises(Unavailable) as exc:
+        _real(html.encode("utf-8"))
+    assert exc.value.evidencia["motivo"] == "download_malformado"
+
+
+_RUINS_HREF = {
+    "download_uuid_invalido": f"https://{HOST}/dataset/p/resource/xyz/download/a.json",
+    "download_sem_nome": f"https://{HOST}/dataset/p/resource/00000000-0000-4000-8000-000000000009/download/",
+    "download_caminho_alterado": f"https://{HOST}/dataset/p/recurso/00000000-0000-4000-8000-000000000009/download/a.json",
+}
+
+
+def test_lista_aninhada_so_com_item_sem_download_recusa_so_pelo_aninhamento():
+    interna = ('<ul class="resource-list"><li class="resource-item" data-id="y"><a class="heading" href="#">Recurso sem nome</a>'
+               '</li></ul>')
+    html = _real_html().replace(_SEM_ARQUIVO + '">', _SEM_ARQUIVO + '">' + interna, 1)
+    sem_aninhar = _real_html()  # controle: a mesma página, sem a lista interna, é lida
+    assert [r.nome for r in _real(sem_aninhar.encode("utf-8"))] == _NORMAIS
+    with pytest.raises(Unavailable) as exc:
+        _real(html.encode("utf-8"))
+    assert exc.value.evidencia == {"motivo": "lista_aninhada"}
+
+
+def test_pulados_geram_aviso_por_conjunto_nas_duas_sondas_do_health_com_contagens_diferentes(monkeypatch, tmp_path):
+    c0, c4 = stj_mod._ESPELHOS[0], stj_mod._ESPELHOS[4]
+    inexistente = f"https://{HOST}/dataset/fv-pacote-inexistente-xyz"
+    base = _servidor([], pulados={c0: 1, c4: 3})
+    p = _montar_com(monkeypatch, tmp_path, base, falhas={inexistente: Unavailable("http_404")})
+    sondas = _probes(p.conector.health())
+    assert sondas["positivo"][1].endswith("; pulados=1") and sondas["documento"][1].endswith("; pulados=3"), sondas
+
+
+def _montar_com(monkeypatch, tmp_path, conteudo, falhas=None):
+    falhas = falhas or {}
+
+    def atende(url, **kw):
+        if url in falhas:
+            raise falhas[url]
+        return conteudo(url, **kw)
+
+    pedidos: list = []
+    ph.instalar(monkeypatch, tmp_path / "portao-do-teste", conteudo=atende, pedidos=pedidos)
+    return SimpleNamespace(conector=StjConnector(tmp_path / "stj.sqlite"), pedidos=pedidos)
+
+
+def _fachada(monkeypatch, tmp_path, **servidor):
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    ph.instalar(monkeypatch, tmp_path / "portao", conteudo=_servidor([], **servidor))
+    return Verifica(tmp_path / "home")
+
+
+def test_so_pulados_sync_fica_ok_com_aviso_visivel_e_a_semente_nao_marca_indisponivel(monkeypatch, tmp_path):
+    from freoa_verifica.semente import SementeSync
+
+    pulados = {stj_mod._ESPELHOS[0]: 2, stj_mod._ESPELHOS[4]: 1, stj_mod._PRECEDENTES: 1}  # precedentes também propaga
+    with _fachada(monkeypatch, tmp_path, pulados=pulados) as svc:
+        fonte = svc.sincronizar(fontes=["stj"])["fontes"][0]
+        assert fonte["status"] == "ok" and "falhas" not in fonte, fonte
+        avisos = {a["chave"]: a["aviso"] for a in fonte["avisos"]}
+        assert avisos == {f"package:{k}": f"itens_sem_download={n}" for k, n in pulados.items()}
+    with _fachada(monkeypatch, tmp_path / "s", pulados=pulados) as svc:
+        motor = SementeSync(svc, max_itens=2, rate_delay=0)
+        motor.sync_stj()
+        assert not motor._failed, motor._failed
+        assert svc._get("stj").last_failures == [] and len(svc._get("stj").last_warnings) == len(pulados)
+
+
+def test_pulado_mais_falha_real_mantem_a_falha_real_como_primeira_e_o_desfecho_de_hoje(monkeypatch, tmp_path):
+    from freoa_verifica.semente import SementeSync
+
+    ruim = stj_mod._ESPELHOS[1]
+    pulados = {stj_mod._ESPELHOS[0]: 1}
+    with _fachada(monkeypatch, tmp_path, pulados=pulados, pagina_ruim=ruim) as svc:
+        fonte = svc.sincronizar(fontes=["stj"])["fontes"][0]
+        assert fonte["status"] == "parcial" and [f["chave"] for f in fonte["falhas"]] == [f"package:{ruim}"]
+        assert fonte["avisos"] == [{"chave": f"package:{stj_mod._ESPELHOS[0]}", "aviso": "itens_sem_download=1"}]
+    with _fachada(monkeypatch, tmp_path / "s", pulados=pulados, pagina_ruim=ruim) as svc:
+        motor = SementeSync(svc, max_itens=2, rate_delay=0)
+        motor.sync_stj()
+        assert svc._get("stj").last_failures[0][0] == f"package:{ruim}"
+        assert set(motor._failed) >= {("stj_resource", f"package:{ruim}")}
+        assert not any("itens_sem_download" in m for m in motor._failed.values())
+
+
+@pytest.mark.parametrize("href", ["/baixar/a.json", "/dataset/p/resource/00000000-0000-4000-8000-000000000009/baixar/a.json"])
+def test_link_baixar_fora_da_forma_recusa_a_pagina_sozinho_ou_ao_lado_de_um_valido(href):
+    ruim = f"https://{HOST}{href}"
+    for itens in (_html(_item(ruim)), _html(_item(_URL, ruim)), _html(_item(_URL), _item(ruim))):
+        with pytest.raises(Unavailable) as exc:
+            _recursos(itens)
+        assert exc.value.evidencia["motivo"] == "download_malformado"
+
+
+def test_link_com_texto_baixar_e_href_sem_a_palavra_recusa_a_pagina():
+    html = _html('<li class="resource-item"><a href="' + _URL + '">x</a><a href="/arquivos/a.json">Baixar</a></li>')
+    with pytest.raises(Unavailable) as exc:
+        _recursos(html)
+    assert exc.value.evidencia["motivo"] == "download_malformado"
+
+
+def test_toggle_real_href_cardinal_continua_aceito():
+    assert [r.nome for r in _real()] == _NORMAIS  # a página real traz `href="#"` no toggle e é lida
+
+
+@pytest.mark.parametrize("ruim", ['<a href="#download">x</a>', '<a href="/dataset/p/resource/x">Download</a>'])
+def test_fragmento_download_e_texto_download_recusam_sozinhos_e_ao_lado_de_um_valido(ruim):
+    for item in (f'<li class="resource-item">{ruim}</li>', f'<li class="resource-item"><a href="{_URL}">x</a>{ruim}</li>'):
+        with pytest.raises(Unavailable) as exc:
+            _recursos(_html(item))
+        assert exc.value.evidencia["motivo"] == "download_malformado"

@@ -2786,13 +2786,31 @@
   "url": "https://dadosabertos.web.stj.jus.br/api/3/action/package_show?id=espelhos-de-acordaos-primeira-turma",
   "url_final": "https://dadosabertos.web.stj.jus.br/api/3/action/package_show?id=espelhos-de-acordaos-primeira-turma"
  },
+ "stj_portal_conjunto_oficial_recortado": {
+  "bytes": 7344,
+  "capturado_em": "2026-12-12T23:25:00+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/html; charset=utf-8",
+  "file": "stj_portal_conjunto_oficial_recortado.html",
+  "metodo": "GET",
+  "origem_metadados": "recorte_de_captura_oficial",
+  "recorte_de_captura_oficial": {
+   "original_bytes": 123733,
+   "original_sha256": "f73e24442eb34d5c52799c3ee7e44d2c7337c137f16931b6ebd8cb464a975f52",
+   "proposito": "RECORTE da página oficial do conjunto `espelhos-de-acordaos-primeira-turma` (captura única de 12/12/2026, hora aproximada, pelo portão do STJ, com o agente identificado do projeto e o `robots.txt` lido antes; a página do conjunto é permitida): da seção `section.resources` ficam o `ul.resource-list` e 5 dos 58 itens, sem nenhuma edição de conteúdo, entre um cabeçalho e um rodapé mínimos de documento: os 4 recursos de dados mensais (31/08, 30/09, 31/10 e 30/11 de 2025) e o item do próprio portal sem arquivo (`data-id` 8a7fac9f-3f11-44ba-8c3b-a8e060f78a32, título \"Recurso sem nome\", só \"Mais informações\", sem `/download/`) entre eles. A página não tem nome de pessoa nem link `/api/`. Roteiro de recaptura: pedir a página do conjunto pelo portão do projeto (nunca `/api/`), copiar `section#dataset-resources` até o fim do `ul.resource-list` e manter o item sem download e os itens 42, 43, 45 e 46 (contando a partir de 1) da ordem da página; conferir `original_sha256` e `original_bytes` contra a captura inteira, guardada fora do repositório. A diferença entre capturas do mesmo dia é esperada (partes dinâmicas da página). Uso autorizado pelo titular em 11/12/2026, depois da leitura do Termo de Uso do portal de dados abertos do STJ."
+  },
+  "sha256": "a124921cfcea2799358ed9e033fb71c782d9f53c9ec77d10493fe9d2c18e46e9",
+  "status": 200,
+  "url": "https://dadosabertos.web.stj.jus.br/dataset/espelhos-de-acordaos-primeira-turma",
+  "url_final": "https://dadosabertos.web.stj.jus.br/dataset/espelhos-de-acordaos-primeira-turma"
+ },
  "stj_portal_conjunto_sintetico": {
-  "bytes": 4575,
+  "bytes": 5484,
   "categoria": "sintetica",
   "file": "stj_portal_conjunto_sintetico.html",
   "gerador": "tests/stj_portal_helper.py:pagina_sintetica",
-  "proposito": "página HTML INVENTADA de um conjunto do portal de dados abertos do STJ (lista de recursos com o link de download de cada um, mais links de API que o leitor deve ignorar), para provar a listagem pelo HTML (`stj_portal.listar_recursos`) sem rede: nomes de recurso, UUIDs e textos são inventados; nenhum dado de fonte real. Não é captura. A recaptura oficial da página e a conferência do molde com o portal real ficam com os mantenedores",
-  "sha256": "0fbb4b1a6b90c7aaed843120d92218a9d700ec82820632b7275aa9931e1e51da"
+  "proposito": "página HTML INVENTADA de um conjunto do portal de dados abertos do STJ (lista de recursos no molde da página real: `a.heading`, toggle `href=\"#\"`, \"Mais informações\" e \"Baixar\"; sem link de API), para provar a listagem pelo HTML (`stj_portal.listar_recursos`) sem rede: nomes de recurso, UUIDs e textos são inventados; nenhum dado de fonte real. Não é captura",
+  "sha256": "500df4690d0bf3a7ba93a63a9cddcc0f0ed04f59aa71243f773a406504b7f3b9"
  },
  "stj_precedentes_processos": {
   "bytes": 1627,

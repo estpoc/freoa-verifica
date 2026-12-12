@@ -81,10 +81,10 @@ ITENS = (  # (id inventado, nome, formato)
 )
 
 
-def pagina_sintetica(itens=ITENS, *, conjunto=CONJUNTO, pacote=PACOTE) -> bytes:
+def pagina_sintetica(itens=ITENS, *, pacote=PACOTE) -> bytes:
     """Gerador da fixture `stj_portal_conjunto_sintetico.html`: página no molde do portal de um conjunto de dados (lista de
-    recursos com o link de download de cada um), toda inventada. Há links de API FORA dos itens e um DENTRO de um item: o
-    leitor tem de ignorá-los. Nenhum dado de fonte real."""
+    recursos; cada item com `a.heading`, o toggle `href="#"`, "Mais informações" e "Baixar"), toda inventada. Não supõe
+    link de API nem a forma do menu além do link de download. Nenhum dado de fonte real."""
     li = []
     for rid, nome, fmt in itens:
         li.append(
@@ -93,17 +93,17 @@ def pagina_sintetica(itens=ITENS, *, conjunto=CONJUNTO, pacote=PACOTE) -> bytes:
             f'<span class="format-label" property="dc:format" data-format="{fmt.lower()}">{fmt}</span></a>\n'
             f'        <p class="description">Recurso inventado para teste.</p>\n'
             f'        <div class="dropdown btn-group">\n'
+            f'          <a href="#" class="btn dropdown-toggle" data-bs-toggle="dropdown">Explorar</a>\n'
             f'          <ul class="dropdown-menu">\n'
-            f'            <li><a href="https://dadosabertos.web.stj.jus.br/dataset/{pacote}/resource/{rid}/download/{nome}"'
-            f' class="resource-url-analytics">Baixar</a></li>\n'
-            f'            <li><a href="/api/3/action/resource_show?id={rid}">API</a></li>\n'
+            f'            <li><a class="dropdown-item" href="/dataset/{pacote}/resource/{rid}">Mais informações</a></li>\n'
+            f'            <li><a class="dropdown-item resource-url-analytics" target="_blank" rel="noreferrer"'
+            f' href="https://dadosabertos.web.stj.jus.br/dataset/{pacote}/resource/{rid}/download/{nome}">Baixar</a></li>\n'
             f'          </ul>\n'
             f'        </div>\n'
             f'      </li>')
     return (
         '<!DOCTYPE html>\n<html lang="pt-BR">\n<head><meta charset="utf-8"><title>Conjunto fictício</title></head>\n'
-        f'<body>\n  <h1>Conjunto fictício de espelhos</h1>\n'
-        f'  <a href="/api/3/action/package_show?id={conjunto}">Data API</a>\n'
-        '  <section>\n    <h2>Recursos</h2>\n    <ul class="resource-list">\n'
+        '<body>\n  <h1>Conjunto fictício de espelhos</h1>\n'
+        '  <section class="resources">\n    <h2>Recursos</h2>\n    <ul class="resource-list">\n'
         + "\n".join(li) +
         '\n    </ul>\n  </section>\n</body>\n</html>\n').encode("utf-8")

@@ -4911,8 +4911,10 @@ class Verifica:
                     # Com estado de sincronização (semente anterior na mesma instância), a falha por recurso fica
                     # em last_failures: a fonte não é declarada "ok" por silêncio (FIX17/F-23).
                     falhas = list(getattr(conn_obj, "last_failures", None) or [])
+                    avisos = list(getattr(conn_obj, "last_warnings", None) or [])  # avisos não mudam o status
                     relatorio.append({"fonte": cid, "status": "parcial" if falhas else "ok",
                                       "resultado": str(result)[:200],
+                                      **({"avisos": [{"chave": k, "aviso": m} for k, m in avisos[:20]]} if avisos else {}),
                                       **({"falhas": [{"chave": k, "motivo": m} for k, m in falhas[:20]]}
                                          if falhas else {})})
                 else:

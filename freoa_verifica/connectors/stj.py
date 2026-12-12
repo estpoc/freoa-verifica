@@ -194,6 +194,8 @@ class StjConnector(Connector):
         self.db_path = Path(db_path) if db_path else _DEFAULT_DB
         self.home: Path | None = None  # definido pelo serviço (como nos demais conectores)
         self.sync_state = None
+        self.last_skipped: list[dict[str, Any]] = []  # itens da página sem download, por conjunto (`conjunto`, `data_id`, `motivo`)
+        self.last_warnings: list[tuple[str, str]] = []  # avisos da rodada (chave, texto): NÃO são falhas e não mudam o status
         self._last_resource = None
         self._last_items = None
         self.resource_dir = self.db_path.parent / "stj-resources"
@@ -232,9 +234,23 @@ class StjConnector(Connector):
         """Recursos do conjunto pela página HTML do portal (decisão 0106), no formato que o `sync` consome."""
         with self._operacao():
             recursos = listar_recursos(conjunto, portao or self._portao_do_conector())
+        self.last_skipped = [p for p in self.last_skipped if p["conjunto"] != conjunto]
+        self.last_skipped += [{"conjunto": conjunto, **p} for p in getattr(recursos, "pulados", ())]
         return [{k: v for k, v in {"id": r.id, "name": r.nome, "format": r.formato, "url": r.url,
                                    "size": r.tamanho, "last_modified": r.data_declarada}.items() if v is not None}
                 for r in recursos]
+
+    def _avisar_pulados(self, conjunto: str) -> None:
+        """Pulados do conjunto viram aviso visível (`last_warnings`), canal separado de `last_failures`."""
+        chave = f"package:{conjunto}"
+        self.last_warnings = [w for w in self.last_warnings if w[0] != chave]
+        n = sum(1 for p in self.last_skipped if p["conjunto"] == conjunto)
+        if n:
+            self.last_warnings.append((chave, f"itens_sem_download={n}"))
+
+    def _nota_pulados(self, conjunto: str) -> str:
+        n = sum(1 for p in self.last_skipped if p["conjunto"] == conjunto)
+        return f"; pulados={n}" if n else ""
 
     def health(self) -> HealthReport:
         with self._operacao():  # um só escopo: o bloqueio de uma sonda vale para as seguintes (sem pedidos evitáveis)
@@ -257,7 +273,8 @@ class StjConnector(Connector):
 
         try:
             recursos = self.listar_recursos(_ESPELHOS[0])
-            probes.append(HealthProbe("positivo", "ok" if recursos else "failed", _ESPELHOS[0]))
+            probes.append(HealthProbe("positivo", "ok" if recursos else "failed",
+                                      _ESPELHOS[0] + self._nota_pulados(_ESPELHOS[0])))
         except Exception as exc:
             probes.append(HealthProbe("positivo", "unavailable", str(exc)[:200]))
             return encerrar()
@@ -289,7 +306,7 @@ class StjConnector(Connector):
                         HealthProbe(
                             "documento",
                             "ok" if ok else "failed",
-                            f"n={len(data) if isinstance(data, list) else 0}",
+                            f"n={len(data) if isinstance(data, list) else 0}" + self._nota_pulados(_ESPELHOS[4]),
                         )
                     )
         except Exception as exc:
@@ -542,6 +559,7 @@ class StjConnector(Connector):
                 rows_by_key.setdefault(str(existing_key), []).append(rowid)
             inserted = 0
             self.last_failures = []
+            self.last_warnings = []
             packages = [p for p in (orgaos or _ESPELHOS) if p != _PRECEDENTES]
             if precedentes is None:
                 precedentes = not orgaos or _PRECEDENTES in orgaos
@@ -560,6 +578,7 @@ class StjConnector(Connector):
                     continue
                 if self.sync_state:
                     self.sync_state.set("stj_resource", f"package:{pkg}", "metadados")
+                self._avisar_pulados(pkg)  # aviso visível por conjunto, sem virar falha
                 monthly = [r for r in recursos
                            if _monthly_name(str(r.get("name", "")))
                            and str(r.get("format", "")).upper() == "JSON"
@@ -726,7 +745,9 @@ class StjConnector(Connector):
     def _sync_precedentes(self, conn: sqlite3.Connection, rows_by_key: dict, max_itens: int | None) -> int:
         """Temas.csv + Processos.csv (portal) -> mesmo FTS dos espelhos; paradigmas = leadingCase 'S'."""
         res: dict[str, str | None] = {}
-        for r in self.listar_recursos(_PRECEDENTES):
+        recursos_prec = self.listar_recursos(_PRECEDENTES)
+        self._avisar_pulados(_PRECEDENTES)
+        for r in recursos_prec:
             nome = str(r.get("name") or "").casefold()  # o portal registra `temas.csv`; a caixa não distingue
             if nome in res and res[nome] != r.get("url"):
                 raise Unavailable("stj_precedentes_recurso_ambiguo")
