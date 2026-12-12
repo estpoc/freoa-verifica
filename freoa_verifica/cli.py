@@ -219,6 +219,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("acervo", help="manutenção do acervo local")
     ac = p.add_subparsers(dest="acervo_cmd", required=True)
+    pcarga = ac.add_parser("carregar", help="carga federal retomável, sem verificação")
+    pcarga.add_argument("--fase", required=True, choices=("nucleo", "leis"))
+    pcarga.add_argument("--ate", type=float)
+    pcarga.add_argument("--limite", type=int)
+    _add_json_flag(pcarga)
+    pcob = ac.add_parser("cobertura", help="cobertura de capturas no índice federal")
+    _add_json_flag(pcob)
     pi = ac.add_parser("indexar-federal", help="indexa candidatos federais; exige listagem completa")
     pi.add_argument("--nucleo", action="store_true", help="semeia o núcleo por normas.leg.br")
     _add_json_flag(pi)
@@ -591,6 +598,25 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(codigo or (1 if isinstance(data, dict) and data.get("status") == "erro" else 0))
 
         if args.cmd == "acervo":
+            if args.acervo_cmd == "cobertura":
+                from freoa_verifica.carga import cobertura
+
+                _print_result(cobertura(svc.conn), as_json=as_json, titulo="Cobertura de capturas")
+                raise SystemExit(0)
+            if args.acervo_cmd == "carregar":
+                from dataclasses import asdict
+
+                from freoa_verifica.carga import carregar
+                from freoa_verifica.orcamento_planalto import Orcamento
+
+                try:
+                    rel = carregar(svc, svc.conn, Orcamento(svc.home / "orcamento_planalto.json"),
+                                   args.fase, args.ate, limite=args.limite)
+                except ValueError as exc:
+                    parser.error(str(exc))
+                _print_result(asdict(rel), as_json=as_json, titulo="Carga de diplomas")
+                completa = not rel.pendentes and not rel.retidos and rel.interrompido is None
+                raise SystemExit(0 if completa or rel.interrompido == "ate" else 2)
             if args.acervo_cmd == "ressincronizar-situacao":
                 data = svc.ressincronizar_situacao()
                 codigo = _print_result(data, as_json=as_json, titulo="Situação das obras")
