@@ -2426,6 +2426,306 @@
   "proposito": "ZIP de textos INVENTADOS na disposição do par herdado do ramo `feat/stj-integras-1.4` (2 membros, na ordem e com os nomes e os `seqDocumento` do `metadados.json` vizinho, para o cruzamento; texto de cada membro: português jurídico genérico escrito para o teste, sem nome de pessoa, sem número de processo e sem trecho de decisão; mantidos o marcador de tipo no início, os separadores `<br>`, CR e LF e o número de segmentos de cada membro). Não é captura nem recorte de fonte real, e NÃO é idêntico ao `textos.zip` do ramo `feat/stj-integras-1.4` (tests/test_stj_integras.py e tests/test_stj_integras_epocas.py, decisão 0044 do ramo). A recaptura oficial e a regeneração ficam com os mantenedores",
   "sha256": "1999d3dbda4d7dd51ba0f19bdc80e881f7aa25783761c80716646db4007e92ea"
  },
+ "stj_oficial_2022_s2_metadados": {
+  "bytes": 1631,
+  "categoria": "sintetica",
+  "file": "stj_integras_oficial/2022-s2/stj_oficial_2022_s2_metadados.json",
+  "gerador": "scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "metadados inventados que acompanham o recorte oficial stj_oficial_2022_s2_textos: cópia byte a byte de stj_integras_2022_s2_metadados (tests/fixtures/stj_integras/2022-s2), com os `seqDocumento` dos textos mantidos para o cruzamento e idêntica ao JSON interno do ZIP recortado, que o leitor exige. Não são os metadados oficiais.",
+  "sha256": "1ada2dd82bc832745da6c835dd9ffbec32d34d06ed33f30c84d6f7131da542d8"
+ },
+ "stj_oficial_2022_s2_textos": {
+  "bytes": 2679,
+  "capturado_em": "2026-12-11T19:00:47.725093+00:00",
+  "categoria": "captura_real",
+  "content_type": "application/zip",
+  "file": "stj_integras_oficial/2022-s2/stj_oficial_2022_s2_textos.zip",
+  "metodo": "GET",
+  "origem_metadados": "recorte_de_captura_oficial",
+  "recorte_de_captura_oficial": {
+   "gerador": "scripts/recortar_stj_integras.py (recortar_zip e metadados_sinteticos), com a zlib-ng 1.3.1 do Python 3.14.6",
+   "original_bytes": 157731,
+   "original_sha256": "60410befc0ba5c354fba6223e27f0165d51fc112f0d22e396152378728f6647e",
+   "proposito": "RECORTE de captura oficial do projeto (recaptura de 11/12/2026, pelo portão do STJ, recibo acima): o ZIP oficial 2022-s2.zip sem os textos fora da lista `textos_mantidos`, com texto REAL dos mantidos (decisões em que nenhuma parte é pessoa natural, conferido por leitura integral de cada texto) e, na disposição em subpasta, o JSON interno inventado (metadados sintéticos, idêntico a `stj_oficial_2022_s2_metadados`). O sha256 do ZIP recortado depende da implementação de DEFLATE (zlib-ng, não a zlib 1.3.1 do manifesto sintético): a verificação é por este sha256 e pelo `original_sha256`, não por regeneração. Os originais completos ficam fora do repositório. Uso autorizado pelo titular em 11/12/2026, depois da leitura do Termo de Uso do portal de dados abertos do STJ.",
+   "recibo_arquivo": "stj_integras_oficial/2022-s2/stj_oficial_2022_s2_textos.captura.json",
+   "recibo_original": {
+    "arquivo": "stj_integras_2022_s2_textos.zip",
+    "bytes": 157731,
+    "cabecalhos": {
+     "content-length": "157731",
+     "content-type": "application/zip",
+     "date": "Fri, 11 Dec 2026 19:00:50 GMT",
+     "last-modified": "Mon, 26 Dec 2022 17:21:37 GMT"
+    },
+    "capturado_em": "2026-12-11T19:00:47.725093+00:00",
+    "categoria": null,
+    "conector": "stj",
+    "confirmacao_host": null,
+    "confirmado_por_titular": false,
+    "content_type": "application/zip",
+    "evidencia": {},
+    "fonte_sonda": null,
+    "metodo": "GET",
+    "motivo": null,
+    "parametros": {
+     "alvo": "recurso",
+     "arquivo": "20221223.zip",
+     "conjunto": "a2cd85cc-1391-4ebc-aeed-a45dd75a7987",
+     "recurso": "71a71725-b857-4b50-a13c-e6125a7919ac"
+    },
+    "sha256": "60410befc0ba5c354fba6223e27f0165d51fc112f0d22e396152378728f6647e",
+    "sonda": true,
+    "status": 200,
+    "unavailable": false,
+    "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/71a71725-b857-4b50-a13c-e6125a7919ac/download/20221223.zip",
+    "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/71a71725-b857-4b50-a13c-e6125a7919ac/download/20221223.zip",
+    "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+    "versao": "1.4.0a13"
+   },
+   "recibo_sha256": "8c102950d2a6573e2569fc9ec2469f2bdb97aee75c3901372aea0c6ada0d53b0",
+   "textos_mantidos": [
+    "174210849"
+   ]
+  },
+  "sha256": "7a8b4d291d9d267e6193b6c428a0e9eaee3619bbe1b175033a9718a0afe72fcf",
+  "status": 200,
+  "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/71a71725-b857-4b50-a13c-e6125a7919ac/download/20221223.zip",
+  "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/71a71725-b857-4b50-a13c-e6125a7919ac/download/20221223.zip",
+  "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+ },
+ "stj_oficial_2022_s2_textos__captura": {
+  "bytes": 1263,
+  "categoria": "metadados_captura",
+  "descreve": "stj_oficial_2022_s2_textos",
+  "file": "stj_integras_oficial/2022-s2/stj_oficial_2022_s2_textos.captura.json",
+  "sha256": "8c102950d2a6573e2569fc9ec2469f2bdb97aee75c3901372aea0c6ada0d53b0"
+ },
+ "stj_oficial_2023_s1_metadados": {
+  "bytes": 1703,
+  "categoria": "sintetica",
+  "file": "stj_integras_oficial/2023-s1/stj_oficial_2023_s1_metadados.json",
+  "gerador": "scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "metadados inventados que acompanham o recorte oficial stj_oficial_2023_s1_textos: cópia byte a byte de stj_integras_2023_s1_metadados (tests/fixtures/stj_integras/2023-s1), com os `seqDocumento` dos textos mantidos para o cruzamento e idêntica ao JSON interno do ZIP recortado, que o leitor exige. Não são os metadados oficiais.",
+  "sha256": "6bcddc48031ba86510baf847d7344bf19a5be0dc701dc00ff64e9068448ad10d"
+ },
+ "stj_oficial_2023_s1_textos": {
+  "bytes": 6650,
+  "capturado_em": "2026-12-11T19:01:19.625290+00:00",
+  "categoria": "captura_real",
+  "content_type": "application/zip",
+  "file": "stj_integras_oficial/2023-s1/stj_oficial_2023_s1_textos.zip",
+  "metodo": "GET",
+  "origem_metadados": "recorte_de_captura_oficial",
+  "recorte_de_captura_oficial": {
+   "gerador": "scripts/recortar_stj_integras.py (recortar_zip e metadados_sinteticos), com a zlib-ng 1.3.1 do Python 3.14.6",
+   "original_bytes": 38663,
+   "original_sha256": "c35baccaeea8ee6d63b64a1b3a640951e865fe00a671968b2fe7c7dd1903a69f",
+   "proposito": "RECORTE de captura oficial do projeto (recaptura de 11/12/2026, pelo portão do STJ, recibo acima): o ZIP oficial 2023-s1.zip sem os textos fora da lista `textos_mantidos`, com texto REAL dos mantidos (decisões em que nenhuma parte é pessoa natural, conferido por leitura integral de cada texto) e, na disposição em subpasta, o JSON interno inventado (metadados sintéticos, idêntico a `stj_oficial_2023_s1_metadados`). O sha256 do ZIP recortado depende da implementação de DEFLATE (zlib-ng, não a zlib 1.3.1 do manifesto sintético): a verificação é por este sha256 e pelo `original_sha256`, não por regeneração. Os originais completos ficam fora do repositório. Uso autorizado pelo titular em 11/12/2026, depois da leitura do Termo de Uso do portal de dados abertos do STJ.",
+   "recibo_arquivo": "stj_integras_oficial/2023-s1/stj_oficial_2023_s1_textos.captura.json",
+   "recibo_original": {
+    "arquivo": "stj_integras_2023_s1_textos.zip",
+    "bytes": 38663,
+    "cabecalhos": {
+     "content-length": "38663",
+     "content-type": "application/zip",
+     "date": "Fri, 11 Dec 2026 19:01:25 GMT",
+     "last-modified": "Thu, 05 Jan 2023 16:11:58 GMT"
+    },
+    "capturado_em": "2026-12-11T19:01:19.625290+00:00",
+    "categoria": null,
+    "conector": "stj",
+    "confirmacao_host": null,
+    "confirmado_por_titular": false,
+    "content_type": "application/zip",
+    "evidencia": {},
+    "fonte_sonda": null,
+    "metodo": "GET",
+    "motivo": null,
+    "parametros": {
+     "alvo": "recurso",
+     "arquivo": "20230104.zip",
+     "conjunto": "a2cd85cc-1391-4ebc-aeed-a45dd75a7987",
+     "recurso": "574d2e93-8d4b-40a4-b937-c169884dde89"
+    },
+    "sha256": "c35baccaeea8ee6d63b64a1b3a640951e865fe00a671968b2fe7c7dd1903a69f",
+    "sonda": true,
+    "status": 200,
+    "unavailable": false,
+    "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/574d2e93-8d4b-40a4-b937-c169884dde89/download/20230104.zip",
+    "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/574d2e93-8d4b-40a4-b937-c169884dde89/download/20230104.zip",
+    "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+    "versao": "1.4.0a13"
+   },
+   "recibo_sha256": "6f5dd8d7a928b918e98c8d329d025d5e56088801bb9c4f948ef20a3e72c636a1",
+   "textos_mantidos": [
+    "173947926",
+    "174252854"
+   ]
+  },
+  "sha256": "afe137225a98b95e749d1c0335e99717d45955ab802a383219ff5027a3172ef7",
+  "status": 200,
+  "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/574d2e93-8d4b-40a4-b937-c169884dde89/download/20230104.zip",
+  "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/574d2e93-8d4b-40a4-b937-c169884dde89/download/20230104.zip",
+  "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+ },
+ "stj_oficial_2023_s1_textos__captura": {
+  "bytes": 1261,
+  "categoria": "metadados_captura",
+  "descreve": "stj_oficial_2023_s1_textos",
+  "file": "stj_integras_oficial/2023-s1/stj_oficial_2023_s1_textos.captura.json",
+  "sha256": "6f5dd8d7a928b918e98c8d329d025d5e56088801bb9c4f948ef20a3e72c636a1"
+ },
+ "stj_oficial_2023_s2_metadados": {
+  "bytes": 2487,
+  "categoria": "sintetica",
+  "file": "stj_integras_oficial/2023-s2/stj_oficial_2023_s2_metadados.json",
+  "gerador": "scripts/recortar_stj_integras.py:metadados_sinteticos",
+  "proposito": "metadados inventados que acompanham o recorte oficial stj_oficial_2023_s2_textos: cópia byte a byte de stj_integras_2023_s2_metadados (tests/fixtures/stj_integras/2023-s2), com os `seqDocumento` dos textos mantidos para o cruzamento e idêntica ao JSON interno do ZIP recortado, que o leitor exige. Não são os metadados oficiais.",
+  "sha256": "8d37c32a70d78f4b12f43f8fdbab6b0a73ef83153bbcdb32b222360b7922d1e3"
+ },
+ "stj_oficial_2023_s2_textos": {
+  "bytes": 3262,
+  "capturado_em": "2026-12-11T19:02:13.186883+00:00",
+  "categoria": "captura_real",
+  "content_type": "application/zip",
+  "file": "stj_integras_oficial/2023-s2/stj_oficial_2023_s2_textos.zip",
+  "metodo": "GET",
+  "origem_metadados": "recorte_de_captura_oficial",
+  "recorte_de_captura_oficial": {
+   "gerador": "scripts/recortar_stj_integras.py (recortar_zip e metadados_sinteticos), com a zlib-ng 1.3.1 do Python 3.14.6",
+   "original_bytes": 31495,
+   "original_sha256": "e02c58e35f73b5449a06ffa9d2e6cde38c2b206b3ac495cbd5fca043c5373fde",
+   "proposito": "RECORTE de captura oficial do projeto (recaptura de 11/12/2026, pelo portão do STJ, recibo acima): o ZIP oficial 2023-s2.zip sem os textos fora da lista `textos_mantidos`, com texto REAL dos mantidos (decisões em que nenhuma parte é pessoa natural, conferido por leitura integral de cada texto) e, na disposição em subpasta, o JSON interno inventado (metadados sintéticos, idêntico a `stj_oficial_2023_s2_metadados`). O sha256 do ZIP recortado depende da implementação de DEFLATE (zlib-ng, não a zlib 1.3.1 do manifesto sintético): a verificação é por este sha256 e pelo `original_sha256`, não por regeneração. Os originais completos ficam fora do repositório. Uso autorizado pelo titular em 11/12/2026, depois da leitura do Termo de Uso do portal de dados abertos do STJ.",
+   "recibo_arquivo": "stj_integras_oficial/2023-s2/stj_oficial_2023_s2_textos.captura.json",
+   "recibo_original": {
+    "arquivo": "stj_integras_2023_s2_textos.zip",
+    "bytes": 31495,
+    "cabecalhos": {
+     "content-length": "31495",
+     "content-type": "application/zip",
+     "date": "Fri, 11 Dec 2026 19:02:17 GMT",
+     "last-modified": "Tue, 11 Jul 2023 18:05:11 GMT"
+    },
+    "capturado_em": "2026-12-11T19:02:13.186883+00:00",
+    "categoria": null,
+    "conector": "stj",
+    "confirmacao_host": null,
+    "confirmado_por_titular": false,
+    "content_type": "application/zip",
+    "evidencia": {},
+    "fonte_sonda": null,
+    "metodo": "GET",
+    "motivo": null,
+    "parametros": {
+     "alvo": "recurso",
+     "arquivo": "20230711.zip",
+     "conjunto": "a2cd85cc-1391-4ebc-aeed-a45dd75a7987",
+     "recurso": "5155b13a-020b-405f-960d-cf2056115f0d"
+    },
+    "sha256": "e02c58e35f73b5449a06ffa9d2e6cde38c2b206b3ac495cbd5fca043c5373fde",
+    "sonda": true,
+    "status": 200,
+    "unavailable": false,
+    "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/5155b13a-020b-405f-960d-cf2056115f0d/download/20230711.zip",
+    "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/5155b13a-020b-405f-960d-cf2056115f0d/download/20230711.zip",
+    "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+    "versao": "1.4.0a13"
+   },
+   "recibo_sha256": "8ae699a5d892f8cfc360c90c662fa089d996d9c1def7ceb358686987352711f9",
+   "textos_mantidos": [
+    "196379197",
+    "198138898"
+   ]
+  },
+  "sha256": "7d26672f64259b5c184ced673aa6b787722f274b69b55f348f6d0e491ddc5ce4",
+  "status": 200,
+  "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/5155b13a-020b-405f-960d-cf2056115f0d/download/20230711.zip",
+  "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/5155b13a-020b-405f-960d-cf2056115f0d/download/20230711.zip",
+  "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+ },
+ "stj_oficial_2023_s2_textos__captura": {
+  "bytes": 1261,
+  "categoria": "metadados_captura",
+  "descreve": "stj_oficial_2023_s2_textos",
+  "file": "stj_integras_oficial/2023-s2/stj_oficial_2023_s2_textos.captura.json",
+  "sha256": "8ae699a5d892f8cfc360c90c662fa089d996d9c1def7ceb358686987352711f9"
+ },
+ "stj_oficial_2024_s2_metadados": {
+  "bytes": 2426,
+  "categoria": "sintetica",
+  "file": "stj_integras_oficial/2024-s2/stj_oficial_2024_s2_metadados.json",
+  "gerador": "manual (cópia dos metadados inventados de stj_integras_2024_s2_metadados)",
+  "proposito": "metadados inventados que acompanham o recorte oficial stj_oficial_2024_s2_textos: cópia de stj_integras_2024_s2_metadados (tests/fixtures/stj_integras/2024-s2), com os `seqDocumento` dos textos mantidos para o cruzamento, exceto o `tipoDocumento` de 285998080, que aqui é DECISÃO como no texto e nos metadados oficiais (a fixture sintética o tem como ACÓRDÃO). Não são os metadados oficiais.",
+  "sha256": "27e59e21feef227b31a946bfeb19d3a1c4246d2cb4fc069e4f4969983457f709"
+ },
+ "stj_oficial_2024_s2_textos": {
+  "bytes": 13790,
+  "capturado_em": "2026-12-11T19:03:13.233019+00:00",
+  "categoria": "captura_real",
+  "content_type": "application/zip",
+  "file": "stj_integras_oficial/2024-s2/stj_oficial_2024_s2_textos.zip",
+  "metodo": "GET",
+  "origem_metadados": "recorte_de_captura_oficial",
+  "recorte_de_captura_oficial": {
+   "gerador": "scripts/recortar_stj_integras.py (recortar_zip e metadados_sinteticos), com a zlib-ng 1.3.1 do Python 3.14.6",
+   "original_bytes": 1388960,
+   "original_sha256": "e21853fe5457484da74aecbce632dbdd68d691a4dec78c91241b50833d2ca134",
+   "proposito": "RECORTE de captura oficial do projeto (recaptura de 11/12/2026, pelo portão do STJ, recibo acima): o ZIP oficial 2024-s2.zip sem os textos fora da lista `textos_mantidos`, com texto REAL dos mantidos (decisões em que nenhuma parte é pessoa natural, conferido por leitura integral de cada texto) e, na disposição em subpasta, o JSON interno inventado (metadados sintéticos, idêntico a `stj_oficial_2024_s2_metadados`). O sha256 do ZIP recortado depende da implementação de DEFLATE (zlib-ng, não a zlib 1.3.1 do manifesto sintético): a verificação é por este sha256 e pelo `original_sha256`, não por regeneração. Os originais completos ficam fora do repositório. Uso autorizado pelo titular em 11/12/2026, depois da leitura do Termo de Uso do portal de dados abertos do STJ.",
+   "recibo_arquivo": "stj_integras_oficial/2024-s2/stj_oficial_2024_s2_textos.captura.json",
+   "recibo_original": {
+    "arquivo": "stj_integras_2024_s2_textos.zip",
+    "bytes": 1388960,
+    "cabecalhos": {
+     "content-length": "1388960",
+     "content-type": "application/zip",
+     "date": "Fri, 11 Dec 2026 19:03:33 GMT",
+     "last-modified": "Wed, 02 Apr 2025 23:04:11 GMT"
+    },
+    "capturado_em": "2026-12-11T19:03:13.233019+00:00",
+    "categoria": null,
+    "conector": "stj",
+    "confirmacao_host": null,
+    "confirmado_por_titular": false,
+    "content_type": "application/zip",
+    "evidencia": {},
+    "fonte_sonda": null,
+    "metodo": "GET",
+    "motivo": null,
+    "parametros": {
+     "alvo": "recurso",
+     "arquivo": "textos20241226.zip",
+     "conjunto": "a2cd85cc-1391-4ebc-aeed-a45dd75a7987",
+     "recurso": "ad3533ab-81a3-4178-88af-e9485cdfdcd1"
+    },
+    "sha256": "e21853fe5457484da74aecbce632dbdd68d691a4dec78c91241b50833d2ca134",
+    "sonda": true,
+    "status": 200,
+    "unavailable": false,
+    "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/ad3533ab-81a3-4178-88af-e9485cdfdcd1/download/textos20241226.zip",
+    "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/ad3533ab-81a3-4178-88af-e9485cdfdcd1/download/textos20241226.zip",
+    "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+    "versao": "1.4.0a13"
+   },
+   "recibo_sha256": "af36037ad6a8624bf41cf52b92791f9fc32bd94765c72fde64792bdba79128d6",
+   "textos_mantidos": [
+    "285998080",
+    "289406858",
+    "289486810"
+   ]
+  },
+  "sha256": "9a24d045cf03b291bd8d9c52cdbcebccafdaa6f4fa1a717b8f5310c9796d312c",
+  "status": 200,
+  "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/ad3533ab-81a3-4178-88af-e9485cdfdcd1/download/textos20241226.zip",
+  "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/ad3533ab-81a3-4178-88af-e9485cdfdcd1/download/textos20241226.zip",
+  "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+ },
+ "stj_oficial_2024_s2_textos__captura": {
+  "bytes": 1283,
+  "categoria": "metadados_captura",
+  "descreve": "stj_oficial_2024_s2_textos",
+  "file": "stj_integras_oficial/2024-s2/stj_oficial_2024_s2_textos.captura.json",
+  "sha256": "af36037ad6a8624bf41cf52b92791f9fc32bd94765c72fde64792bdba79128d6"
+ },
  "stj_package_primeira_turma": {
   "bytes": 42159,
   "capturado_em": "2026-10-17T21:41:10.308641+00:00",

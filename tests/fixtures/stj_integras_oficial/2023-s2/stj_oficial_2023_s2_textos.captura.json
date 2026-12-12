@@ -1,0 +1,34 @@
+{
+ "conector": "stj",
+ "versao": "1.4.0a13",
+ "url": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/5155b13a-020b-405f-960d-cf2056115f0d/download/20230711.zip",
+ "metodo": "GET",
+ "parametros": {
+  "alvo": "recurso",
+  "conjunto": "a2cd85cc-1391-4ebc-aeed-a45dd75a7987",
+  "recurso": "5155b13a-020b-405f-960d-cf2056115f0d",
+  "arquivo": "20230711.zip"
+ },
+ "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+ "capturado_em": "2026-12-11T19:02:13.186883+00:00",
+ "sonda": true,
+ "fonte_sonda": null,
+ "confirmacao_host": null,
+ "confirmado_por_titular": false,
+ "unavailable": false,
+ "motivo": null,
+ "categoria": null,
+ "evidencia": {},
+ "url_final": "https://dadosabertos.web.stj.jus.br/dataset/a2cd85cc-1391-4ebc-aeed-a45dd75a7987/resource/5155b13a-020b-405f-960d-cf2056115f0d/download/20230711.zip",
+ "status": 200,
+ "content_type": "application/zip",
+ "cabecalhos": {
+  "content-length": "31495",
+  "content-type": "application/zip",
+  "date": "Fri, 11 Dec 2026 19:02:17 GMT",
+  "last-modified": "Tue, 11 Jul 2023 18:05:11 GMT"
+ },
+ "sha256": "e02c58e35f73b5449a06ffa9d2e6cde38c2b206b3ac495cbd5fca043c5373fde",
+ "bytes": 31495,
+ "arquivo": "stj_integras_2023_s2_textos.zip"
+}

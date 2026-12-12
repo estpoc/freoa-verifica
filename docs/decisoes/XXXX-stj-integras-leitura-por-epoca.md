@@ -163,7 +163,7 @@ O bloqueador de auditoria do ramo (`docs/auditoria/1.4.0/pr10-adiamento.md`, B1 
   quem vincular itens da `2022_2023` tem de consultar `ItemPacote.recurso_por_extenso`.
 - O -02:00 de 23/12/2022 e 04/01/2023 não tem explicação confirmada. Outro instante em dia de outra época é recusado, e a
   causa deve ser investigada, não contornada.
-- Termo de Uso do portal (https://bdjur.stj.jus.br/jspui/handle/2011/179190, apontado na página inicial do portal): NÃO LIDO por este PR; a leitura e a conferência da licença ficam com o projeto.
+- Termo de Uso do portal (https://bdjur.stj.jus.br/jspui/handle/2011/179190, apontado na página inicial do portal): NÃO LIDO por este PR (#100); a leitura e a conferência da licença ficavam com o projeto. Situação atual: lido e aprovado pelo titular em 11/12/2026 (ver `docs/operacao/stj-integras-captura.md`, item 3.7).
 
 ## Testes
 
