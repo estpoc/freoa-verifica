@@ -77,7 +77,9 @@ def test_diff_por_merge_base_sem_renomeacao(monkeypatch):
     assert visto["check"] is True and "--no-renames" in visto["cmd"] and f"{'a' * 40}...{'b' * 40}" in visto["cmd"]
 
 
-CONDICAO = "${{ !cancelled() && !(needs.escopo.result == 'success' && needs.escopo.outputs.so_registro == 'true') }}"
+CONDICAO = "${{ !cancelled() }}"
+DISPENSA = "${{ needs.escopo.result == 'success' && needs.escopo.outputs.so_registro == 'true' }}"
+NAO_DISPENSADO = "env.DISPENSA != 'true'"
 
 
 def _chave_efetiva(bloco: str, chave: str) -> list[str]:
@@ -89,11 +91,21 @@ def _chave_efetiva(bloco: str, chave: str) -> list[str]:
     return valores
 
 
+def _passos(bloco: str) -> list[str]:
+    return ["      - " + p for p in bloco.split("\n      - ")[1:]]
+
+
+def _teste(ci: str) -> str:
+    return ci.split("\n  test:\n", 1)[1].split("\n  repositorio:", 1)[0]
+
+
 def test_workflow_falha_fechada():
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    teste = ci.split("\n  test:\n", 1)[1].split("\n  repositorio:", 1)[0]
+    teste = _teste(ci)
     assert _chave_efetiva(teste, "needs") == ["escopo"]
+    # A dispensa NÃO pode estar no `if:` do job: o job pulado reporta uma só checagem `test` e a matriz não expande.
     assert _chave_efetiva(teste, "if") == [CONDICAO]
+    assert "so_registro" not in CONDICAO
     repositorio = ci.split("\n  repositorio:\n", 1)[1].split("\n  lint:\n", 1)[0]
     lint = ci.split("\n  lint:\n", 1)[1]
     for bloco in (repositorio, lint):
@@ -101,31 +113,49 @@ def test_workflow_falha_fechada():
     assert "workflow_call" in ci and "fetch-depth: 0" in ci
 
 
+def test_so_registro_dispensa_os_passos_e_nao_a_matriz():
+    teste = _teste((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert "matrix: ${{ fromJSON(needs.escopo.outputs.matriz" in teste  # a matriz expande sempre
+    env = teste.split("    env:\n", 1)[1].split("\n    steps:", 1)[0]
+    assert env.strip() == "DISPENSA: " + DISPENSA
+    passos = _passos(teste)
+    primeiro, demais = passos[0], passos[1:]
+    # Primeiro passo: registra a dispensa e termina em sucesso (sem `continue-on-error`, sem `exit`).
+    assert "if: ${{ env.DISPENSA == 'true' }}" in primeiro and "dispensado: PR só de registro" in primeiro
+    assert "exit" not in primeiro and "continue-on-error" not in primeiro
+    assert len(demais) == 6  # checkout, setup-python, build, instalar, teste, teste serial
+    for passo in demais:
+        assert NAO_DISPENSADO in passo, passo
+    assert "continue-on-error" not in teste
+
+
 @pytest.mark.parametrize("bloco", [
     "    needs: escopo\n    # if: " + CONDICAO + "\n    if: false\n",
     "    needs: escopo\n    if: ${{ !cancelled() && needs.escopo.outputs.so_registro != 'true' }}\n",
     "    needs: escopo\n    if: ${{ needs.escopo.outputs.so_registro != 'true' }}\n",
     "    needs: escopo\n    if: " + CONDICAO + "\n    if: false\n",
+    "    needs: escopo\n    if: ${{ !cancelled() && !(needs.escopo.result == 'success' && "
+    "needs.escopo.outputs.so_registro == 'true') }}\n",
     "    needs: escopo\n",
 ])
 def test_condicao_afrouxada_ou_comentada_e_reprovada(bloco):
     assert _chave_efetiva(bloco, "if") != [CONDICAO]
 
 
-def _avaliar(cancelado: bool, resultado: str, saida: str) -> bool:
-    """Semântica da condição (docs do GitHub: `!cancelled()` remove o `success()` implícito)."""
-    return (not cancelado) and not (resultado == "success" and saida == "true")
+def _dispensa(resultado: str, saida: str) -> bool:
+    """Semântica de DISPENSA: só `escopo` com sucesso e `so_registro == 'true'` dispensa os passos."""
+    return resultado == "success" and saida == "true"
 
 
-@pytest.mark.parametrize("cancelado,resultado,saida,roda", [
-    (False, "success", "true", False),   # único caso que dispensa
-    (False, "success", "false", True),
-    (False, "failure", "true", True),    # saída publicada antes de falha posterior não dispensa
-    (False, "failure", "", True),
-    (False, "cancelled", "true", True),  # cancelamento isolado de `escopo`
-    (False, "skipped", "", True),
-    (True, "cancelled", "", False),      # workflow cancelado: nada roda
+@pytest.mark.parametrize("cancelado,resultado,saida,expande,dispensa", [
+    (False, "success", "true", True, True),      # PR só de registro: matriz expande, passos dispensados
+    (False, "success", "false", True, False),
+    (False, "failure", "true", True, False),     # saída publicada antes de falha posterior não dispensa
+    (False, "failure", "", True, False),
+    (False, "cancelled", "true", True, False),   # cancelamento isolado de `escopo`
+    (False, "skipped", "", True, False),
+    (True, "cancelled", "", False, False),       # workflow cancelado: nada roda
 ])
-def test_tabela_de_verdade_da_condicao(cancelado, resultado, saida, roda):
-    assert CONDICAO == "${{ !cancelled() && !(needs.escopo.result == 'success' && needs.escopo.outputs.so_registro == 'true') }}"
-    assert _avaliar(cancelado, resultado, saida) is roda
+def test_tabela_de_verdade_da_condicao(cancelado, resultado, saida, expande, dispensa):
+    assert (not cancelado) is expande  # CONDICAO == !cancelled()
+    assert _dispensa(resultado, saida) is dispensa
