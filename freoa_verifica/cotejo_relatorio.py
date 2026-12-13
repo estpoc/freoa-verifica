@@ -9,17 +9,52 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
+import tempfile
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 from freoa_verifica import concordancia
-from freoa_verifica.bateria import abrir_somente_leitura
+from freoa_verifica.bateria import BANCO
 from freoa_verifica.connectors.normas_leg import identidade
 from freoa_verifica.parsers.model import AmbiguousProvision, RevokedProvision, document_from_dict
 from freoa_verifica.store import repo
 
 _ESTADOS = ("concorda", "diverge_texto", "diverge_estado", "ausente", "nao_comparavel")
+# Forma inesperada de dado guardado (JSON malformado, tipo errado, chave ausente) vira status da obra.
+_ILEGIVEL = (ValueError, TypeError, KeyError, AttributeError, IndexError)
+
+
+@contextmanager
+def _abrir_sem_tocar(home: Path):
+    """Abre o banco sem criar, alterar nem remover arquivo algum do diretório (`mode=ro` ainda cria -wal/-shm).
+
+    Sem WAL com páginas pendentes, `immutable=1` lê o arquivo principal sem auxiliares. Com WAL não vazio,
+    lê-se uma cópia (banco + WAL) em diretório temporário, para enxergar as páginas do WAL sem escrever no acervo."""
+    banco = home / BANCO
+    if not banco.is_file():
+        raise FileNotFoundError(f"banco ausente: {banco}")
+    wal = banco.with_name(banco.name + "-wal")
+    if wal.is_file() and wal.stat().st_size > 0:
+        with tempfile.TemporaryDirectory(prefix="fv-relatorio-") as tmp:
+            copia = Path(tmp) / BANCO
+            shutil.copyfile(banco, copia)
+            shutil.copyfile(wal, copia.with_name(copia.name + "-wal"))
+            conn = sqlite3.connect(copia)
+            try:
+                conn.row_factory = sqlite3.Row
+                yield conn
+            finally:
+                conn.close()
+        return
+    conn = sqlite3.connect(f"{banco.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    try:
+        conn.row_factory = sqlite3.Row
+        yield conn
+    finally:
+        conn.close()
 
 
 def _chave_numero(numero: str) -> tuple:
@@ -112,21 +147,24 @@ def _obra(conn, home: Path, esp: str, numero: str, ano: int, work_id: str | None
         return {**base, "status": linha["status"]}
     if work_id is None:
         return {**base, "status": "sem_principal"}
-    cap = _principal(conn, work_id)
+    try:
+        cap = _principal(conn, work_id)
+    except _ILEGIVEL:  # histórico corrompido: sem monotonia verificável não há principal confiável
+        return {**base, "status": "principal_ilegivel"}
     if cap is None:
         return {**base, "status": "sem_principal"}
     base["principal"] = {"capture_id": cap["id"], "sha256": cap["sha256"], "data": cap["fetched_at"]}
     try:
         modelo = json.loads(cap["model_json"])
         doc = document_from_dict(modelo)
-    except (ValueError, TypeError, KeyError):
+    except _ILEGIVEL:
         return {**base, "status": "principal_ilegivel"}
     if doc.quarantined:
         return {**base, "status": "principal_em_quarentena"}
     try:
         leitura = concordancia.ler_haspart(json.loads(_ler_blob(home, linha["sha256"])),
                                            urn_esperada=linha["urn_fonte"])
-    except (ValueError, TypeError, OSError):
+    except (*_ILEGIVEL, OSError):
         return {**base, "status": "cotejo_ilegivel"}
     r = _comparar(doc, leitura)
     principais = {p.path for p in doc.provisions}
@@ -140,33 +178,34 @@ def _obra(conn, home: Path, esp: str, numero: str, ano: int, work_id: str | None
     }
 
 
+def _itens(conn, home: Path, obra: tuple[str, str, str] | None) -> list[dict]:
+    cotejos: dict[tuple, sqlite3.Row] = {}
+    if _tem_tabela(conn, "cotejo_normas"):
+        for r in conn.execute("SELECT * FROM cotejo_normas ORDER BY obtido_em, id"):
+            cotejos[(r["especie"], r["numero"], r["ano"])] = r  # último instante, desempate por id
+    obras_planalto: dict[tuple, str] = {}
+    if _tem_tabela(conn, "parsed_document"):
+        for r in conn.execute(
+            "SELECT DISTINCT w.kind, w.number, w.year, w.id FROM work w JOIN parsed_document pd ON pd.work_id=w.id "
+            "JOIN capture c ON c.id=pd.capture_id WHERE w.authority='federal' AND c.source_id='planalto' "
+            "AND pd.model_json IS NOT NULL ORDER BY w.id"):
+            obras_planalto.setdefault((r["kind"], str(r["number"]), r["year"]), r["id"])
+    chaves = set(cotejos) | set(obras_planalto)
+    if obra is not None:
+        k = identidade({"tipo": obra[0], "numero": obra[1], "ano": obra[2]})
+        chaves &= {(k.kind, k.number, k.year)}
+    return [_obra(conn, home, *k, obras_planalto.get(k), cotejos.get(k))
+            for k in sorted(chaves, key=lambda k: (k[0], k[2], _chave_numero(k[1])))]
+
+
 def relatorio(home: Path | str, *, obra: tuple[str, str, str] | None = None) -> dict:
     home = Path(home)
     try:
-        conn = abrir_somente_leitura(home)
+        with _abrir_sem_tocar(home) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            itens = _itens(conn, home, obra)
     except FileNotFoundError:
         return {"status": "banco_ausente", "obras": []}
-    try:
-        conn.execute("PRAGMA query_only=ON")
-        cotejos: dict[tuple, sqlite3.Row] = {}
-        if _tem_tabela(conn, "cotejo_normas"):
-            for r in conn.execute("SELECT * FROM cotejo_normas ORDER BY obtido_em, id"):
-                cotejos[(r["especie"], r["numero"], r["ano"])] = r  # último instante, desempate por id
-        obras_planalto: dict[tuple, str] = {}
-        if _tem_tabela(conn, "parsed_document"):
-            for r in conn.execute(
-                "SELECT DISTINCT w.kind, w.number, w.year, w.id FROM work w JOIN parsed_document pd ON pd.work_id=w.id "
-                "JOIN capture c ON c.id=pd.capture_id WHERE w.authority='federal' AND c.source_id='planalto' "
-                "AND pd.model_json IS NOT NULL ORDER BY w.id"):
-                obras_planalto.setdefault((r["kind"], str(r["number"]), r["year"]), r["id"])
-        chaves = set(cotejos) | set(obras_planalto)
-        if obra is not None:
-            k = identidade({"tipo": obra[0], "numero": obra[1], "ano": obra[2]})
-            chaves &= {(k.kind, k.number, k.year)}
-        itens = [_obra(conn, home, *k, obras_planalto.get(k), cotejos.get(k))
-                 for k in sorted(chaves, key=lambda k: (k[0], k[2], _chave_numero(k[1])))]
-    finally:
-        conn.close()
     totais = {"obras_comparadas": 0, "obras_fora": {}, "dispositivos": {"principal": 0, "cotejo": 0, "so_no_cotejo": 0},
               "excluidos": {}, "contagens": _zerar()}
     for o in itens:

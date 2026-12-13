@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -59,7 +58,7 @@ def semear_cotejo(conn, numero, ano, *, home, corpo=None, status="ok", obtido_em
     urn = f"urn:lex:br:federal:lei:{ano};{numero}"
     try:
         fonte = json.loads(corpo).get("legislationIdentifier")
-    except ValueError:
+    except (ValueError, AttributeError):
         fonte = None
     conn.execute(
         "INSERT INTO cotejo_normas (especie,numero,ano,urn_pedida,urn_fonte,status,sha256,url,final_url,"
@@ -227,16 +226,10 @@ def test_duas_execucoes_json_identico(home, capsys):
 
 
 def _foto(home):
-    banco = home / "verifica.sqlite3"
-    conn = sqlite3.connect(banco)
-    try:
-        tabelas = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY 1")]
-        dados = {t: [tuple(r) for r in conn.execute(f'SELECT * FROM "{t}" ORDER BY 1')] for t in tabelas}
-    finally:
-        conn.close()
-    arquivos = sorted((str(p.relative_to(home)), hashlib.sha256(p.read_bytes()).hexdigest())
-                      for p in home.rglob("*") if p.is_file() and p.suffix not in {".sqlite3-wal", ".sqlite3-shm"})
-    return dados, [a for a in arquivos if not a[0].endswith(("-wal", "-shm"))]
+    """Fotografia só por arquivo (nome, tamanho, hash), sem abrir conexão: nada no diretório pode mudar,
+    inclusive auxiliares -wal/-shm."""
+    return sorted((str(p.relative_to(home)), p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
+                  for p in home.rglob("*") if p.is_file())
 
 
 def test_banco_e_blobs_identicos_antes_e_depois(home):
@@ -313,3 +306,75 @@ def test_filtro_obra(home):
     rel = relatorio(home, obra=("lei", "14.430", "2022"))
     assert [o["numero"] for o in rel["obras"]] == ["14430"]
     assert rel["totais"]["obras_comparadas"] == 1
+
+
+def test_nao_cria_auxiliares_wal_nem_shm(home):
+    acervo_completo(home)
+    antes = _foto(home)
+    assert {n for n, _, _ in antes} >= {"verifica.sqlite3"}
+    relatorio(home)
+    depois = _foto(home)
+    assert depois == antes
+    assert not [n for n, _, _ in depois if n.endswith(("-wal", "-shm"))]
+
+
+def test_banco_com_wal_vivo_le_o_wal_sem_tocar_no_diretorio(home):
+    """Escritor ainda aberto com páginas só no WAL: o relatório as enxerga e não altera nenhum arquivo."""
+    conn = abrir(home)
+    try:
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        semear_principal(conn, "14430", 2022, home=home)
+        semear_cotejo(conn, "14430", 2022, home=home)
+        assert (home / "verifica.sqlite3-wal").stat().st_size > 0
+        antes = _foto(home)
+        rel = relatorio(home)
+        assert rel["status"] == "ok"
+        assert por_obra(rel)["14430"]["status"] == "ok"
+        assert _foto(home) == antes
+    finally:
+        conn.close()
+
+
+def _corromper(home, numero, valor, *, historica=False):
+    conn = abrir(home)
+    try:
+        if historica:
+            conn.execute(
+                "INSERT INTO capture(id, source_id, url, final_url, fetched_at, status, headers_json, "
+                "redirects_json, sha256, size) VALUES ('antiga','planalto','https://x/p','https://x/p',"
+                "'2026-11-01T10:00:00+00:00',200,'{}','[]',?,1)", ("0" * 64,))
+            conn.execute(
+                "INSERT INTO parsed_document(capture_id, profile, parser_version, work_id, model_json, "
+                "candidato_ao_vivo) VALUES ('antiga','planalto','v',?,?,0)", (f"w{numero}", valor))
+        else:
+            conn.execute("UPDATE parsed_document SET model_json=? WHERE work_id=?", (valor, f"w{numero}"))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("valor", ["{", "[]", "null", "42", '{"provisions": 3}', '{"provisions": [1]}'])
+@pytest.mark.parametrize("historica", [False, True])
+def test_modelo_ilegivel_nao_derruba_as_demais_obras(home, valor, historica):
+    acervo_completo(home)
+    _corromper(home, "14195", valor, historica=historica)
+    rel = relatorio(home)
+    obras = por_obra(rel)
+    assert obras["14195"]["status"] == "principal_ilegivel"
+    assert "contagens" not in obras["14195"]
+    assert obras["14430"]["status"] == "ok"
+    assert rel["status"] == "ok"
+    assert rel["totais"]["obras_fora"] == {"principal_ilegivel": 1}
+    assert rel["totais"]["obras_comparadas"] == 1
+
+
+def test_cotejo_com_forma_inesperada_nao_derruba_o_relatorio(home):
+    acervo_completo(home)
+    conn = abrir(home)
+    try:
+        semear_cotejo(conn, "14195", 2021, home=home, corpo=b"[]", obtido_em="2026-12-05T10:00:00+00:00")
+    finally:
+        conn.close()
+    obras = por_obra(relatorio(home))
+    assert obras["14195"]["status"] == "cotejo_ilegivel"
+    assert obras["14430"]["status"] == "ok"
