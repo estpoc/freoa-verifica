@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+import freoa_verifica
 from freoa_verifica import politica_captura, transport
 from freoa_verifica.assistida import automatizada
 from freoa_verifica.connectors import planalto
@@ -195,8 +196,13 @@ def test_health_semente_alteradores_e_renovacao(tmp_path, monkeypatch, navegador
     assert proibir_rede == []
 
 
+def test_ast_independe_do_local_dos_testes(monkeypatch, tmp_path):
+    monkeypatch.setitem(globals(), "__file__", str(tmp_path / "tests" / Path(__file__).name))
+    test_ast_marcador_privado_e_politica_preservada()
+
+
 def test_ast_marcador_privado_e_politica_preservada():
-    raiz = Path(__file__).resolve().parents[1] / "freoa_verifica"
+    raiz = Path(freoa_verifica.__file__).resolve().parent
     declaracoes = []
     for arquivo in raiz.rglob("*.py"):
         tree = ast.parse(arquivo.read_text(encoding="utf-8-sig"))
