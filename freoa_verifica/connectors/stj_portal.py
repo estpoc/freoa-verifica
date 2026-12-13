@@ -105,16 +105,22 @@ def recursos_da_pagina(resp, conjunto: str) -> list[RecursoPortal]:
     ids: set[str] = set()
     for item in itens:
         achados = {}
-        for ancora in item.xpath(".//a[@href]"):
+        for ancora in item.xpath(".//a"):
+            href = ancora.get("href")
+            texto = " ".join("".join(ancora.itertext()).split()).lower()
+            apresenta_download = texto in _TEXTO_DOWNLOAD or "download" in ancora.attrib
+            if href is None or not href.strip():  # âncora sem destino: se se apresenta como download, recusa a página
+                if apresenta_download:
+                    raise _inesperada("download_malformado")
+                continue
             try:
-                alvo = urlsplit(urljoin(pagina, ancora.get("href").strip()))
+                alvo = urlsplit(urljoin(pagina, href.strip()))
                 casa = _DOWNLOAD.fullmatch(alvo.path)
                 fora = alvo.scheme != "https" or alvo.netloc != HOST or alvo.query or alvo.fragment or alvo.port
             except ValueError as exc:  # href malformado (colchete de IPv6, porta inválida...)
                 raise _inesperada("href_malformado") from exc
             if casa is None:
-                texto = " ".join("".join(ancora.itertext()).split()).lower()
-                if _PARECE_DOWNLOAD.search(unquote(ancora.get("href"))) or texto in _TEXTO_DOWNLOAD:
+                if apresenta_download or _PARECE_DOWNLOAD.search(unquote(href)):
                     # link de download fora da forma canônica: recusa a página, nunca vira ignorado nem item "sem download"
                     raise _inesperada("download_malformado")
                 continue

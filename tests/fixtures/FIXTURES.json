@@ -2788,16 +2788,21 @@
  },
  "stj_portal_conjunto_oficial_recortado": {
   "bytes": 7344,
-  "capturado_em": "2026-12-12T23:25:00+00:00",
+  "capturado_em": "2026-12-12T22:12:25+00:00",
   "categoria": "captura_real",
   "content_type": "text/html; charset=utf-8",
   "file": "stj_portal_conjunto_oficial_recortado.html",
   "metodo": "GET",
   "origem_metadados": "recorte_de_captura_oficial",
   "recorte_de_captura_oficial": {
-   "original_bytes": 123733,
-   "original_sha256": "f73e24442eb34d5c52799c3ee7e44d2c7337c137f16931b6ebd8cb464a975f52",
-   "proposito": "RECORTE da página oficial do conjunto `espelhos-de-acordaos-primeira-turma` (captura única de 12/12/2026, hora aproximada, pelo portão do STJ, com o agente identificado do projeto e o `robots.txt` lido antes; a página do conjunto é permitida): da seção `section.resources` ficam o `ul.resource-list` e 5 dos 58 itens, sem nenhuma edição de conteúdo, entre um cabeçalho e um rodapé mínimos de documento: os 4 recursos de dados mensais (31/08, 30/09, 31/10 e 30/11 de 2025) e o item do próprio portal sem arquivo (`data-id` 8a7fac9f-3f11-44ba-8c3b-a8e060f78a32, título \"Recurso sem nome\", só \"Mais informações\", sem `/download/`) entre eles. A página não tem nome de pessoa nem link `/api/`. Roteiro de recaptura: pedir a página do conjunto pelo portão do projeto (nunca `/api/`), copiar `section#dataset-resources` até o fim do `ul.resource-list` e manter o item sem download e os itens 42, 43, 45 e 46 (contando a partir de 1) da ordem da página; conferir `original_sha256` e `original_bytes` contra a captura inteira, guardada fora do repositório. A diferença entre capturas do mesmo dia é esperada (partes dinâmicas da página). Uso autorizado pelo titular em 11/12/2026, depois da leitura do Termo de Uso do portal de dados abertos do STJ."
+   "conferencia_captura_do_autor": {
+    "original_bytes": 123733,
+    "original_sha256": "f73e24442eb34d5c52799c3ee7e44d2c7337c137f16931b6ebd8cb464a975f52",
+    "nota": "segunda captura da mesma página, feita pelo autor do PR no mesmo dia, usada só como conferência do recorte; a origem declarada é a captura do mantenedor"
+   },
+   "original_bytes": 124094,
+   "original_sha256": "5fa8b6abf0f3d0d847311fdbe47f1a28c306c0b1b250f366087c3551dcd66410",
+   "proposito": "RECORTE da página oficial do conjunto `espelhos-de-acordaos-primeira-turma` (captura do mantenedor de 2026-12-12T22:12:25Z, pelo `StjPortao` da `main`, status 200, `text/html; charset=utf-8`, sem redirecionamento; a página do conjunto é permitida): da seção `section.resources` ficam o `ul.resource-list` e 5 dos 58 itens, sem nenhuma edição de conteúdo, entre um cabeçalho e um rodapé mínimos de documento: os 4 recursos de dados mensais (31/08, 30/09, 31/10 e 30/11 de 2025) e o item do próprio portal sem arquivo (`data-id` 8a7fac9f-3f11-44ba-8c3b-a8e060f78a32, título \"Recurso sem nome\", só \"Mais informações\", sem `/download/`) entre eles. A página não tem nome de pessoa nem link `/api/`. Roteiro de recaptura: pedir a página do conjunto pelo portão do projeto (nunca `/api/`), copiar `section#dataset-resources` até o fim do `ul.resource-list` e manter o item sem download e os itens 42, 43, 45 e 46 (contando a partir de 1) da ordem da página; conferir `original_sha256` e `original_bytes` contra a captura inteira do mantenedor, guardada fora do repositório. A nossa captura do mesmo dia (`conferencia_captura_do_autor`, 123.733 bytes) difere em bytes (partes dinâmicas da página) e é só conferência, não origem. Uso autorizado pelo titular em 11/12/2026, depois da leitura do Termo de Uso do portal de dados abertos do STJ."
   },
   "sha256": "a124921cfcea2799358ed9e033fb71c782d9f53c9ec77d10493fe9d2c18e46e9",
   "status": 200,

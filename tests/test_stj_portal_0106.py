@@ -892,3 +892,20 @@ def test_fragmento_download_e_texto_download_recusam_sozinhos_e_ao_lado_de_um_va
         with pytest.raises(Unavailable) as exc:
             _recursos(_html(item))
         assert exc.value.evidencia["motivo"] == "download_malformado"
+
+
+@pytest.mark.parametrize("ruim", ["<a>Baixar</a>", '<a href="">Download</a>', '<a href="  ">Baixar</a>', "<a download>arquivo</a>",
+                                  '<a href="#" download="">arquivo</a>'])
+def test_ancora_com_cara_de_download_sem_href_util_recusa_a_pagina_e_nunca_vira_pulado(ruim):
+    html = _real_html().replace(
+        "</ul>\n</section>", f'<li class="resource-item" data-id="defeito">{ruim}</li></ul>\n</section>', 1)
+    assert "defeito" in html
+    with pytest.raises(Unavailable) as exc:
+        _real(html.encode("utf-8"))
+    assert exc.value.reason == LISTAGEM_INESPERADA and exc.value.evidencia["motivo"] == "download_malformado"
+
+
+def test_ancora_sem_href_sem_cara_de_download_continua_item_pulado():
+    html = _real_html().replace(
+        "</ul>\n</section>", '<li class="resource-item" data-id="sem"><a>Mais informações</a></li></ul>\n</section>', 1)
+    assert {"data_id": "sem", "motivo": "item_sem_download"} in _real(html.encode("utf-8")).pulados
