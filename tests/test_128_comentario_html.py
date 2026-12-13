@@ -33,6 +33,23 @@ def offline(monkeypatch):
     monkeypatch.setenv("FV_OFFLINE", "1")
 
 
+@pytest.fixture(params=[False, True], ids=["pi", "pi_como_comentario"])
+def representacao_pi(request, monkeypatch):
+    """Simula a representação HTML5 de <?...> como bogus comment da libxml2 nova."""
+    if request.param:
+        original = hd.lhtml.fromstring
+
+        def fromstring(*args, **kwargs):
+            root = original(*args, **kwargs)
+            for node in list(root.iter(etree.ProcessingInstruction)):
+                comment = etree.Comment("?" + node.target + " " + (node.text or ""))
+                comment.tail = node.tail
+                node.getparent().replace(node, comment)
+            return root
+
+        monkeypatch.setattr(hd.lhtml, "fromstring", fromstring)
+
+
 def _html(*ps):
     return ('<html><head><meta charset="utf-8"></head><body>'
             '<p>LEI Nº 999, DE 1 DE JANEIRO DE 2000</p>'
@@ -195,7 +212,7 @@ def test_leitura_27_citacao():
     (('Art. 1º O prazo é <?xml:namespace prefix = o ns = "urn:schemas-microsoft-com:office:office" />de dez dias.',), FRASE, "art. 1º", "verified", "TEXTO_OK"),
     ((A1, "<![if !supportEmptyParas]>&nbsp;<![endif]>", "<!--[if !supportLists]-->I - <!--[endif]-->a taxa;"), "a taxa;", "art. 1º, I", "verified", "TEXTO_OK"),
 ])
-def test_fachada_leitura(tmp_path, ps, trecho, cit, expected, reason):
+def test_fachada_leitura(tmp_path, ps, trecho, cit, expected, reason, representacao_pi):
     _status(_verify(tmp_path, ps, trecho, cit), expected, reason)
 
 
@@ -406,3 +423,35 @@ def test_19_paridade_pdf_cvm_sintetico(monkeypatch):
     monkeypatch.setattr(hd, "_conteudos_comentarios", lambda el: [])
     assert asdict(current) == asdict(parse_pdf_direto(body))
     assert hashlib.sha256(body).hexdigest() == before
+
+
+@pytest.mark.parametrize("conteudo", [
+    "<!--?xml:namespace x /-->",
+    "<!--<?xml:namespace x />-->",
+    "<?xml:namespace_extra x ?>",
+    "<?php x ?>",
+])
+def test_paridade_pi_nao_libera_comentario_ou_outro_alvo(tmp_path, representacao_pi, conteudo):
+    ps = ("Art. 1º O prazo é " + conteudo + "de dez dias.",)
+    assert _texts(_parse(*ps))["art1"] == [FRASE]
+    _marked(_parse(*ps), "art1")
+    _status(_verify(tmp_path, ps), "unknown", "UNCERTAIN_CONTINUATION")
+
+
+@pytest.mark.parametrize("source", [
+    '<p title="<?xml:namespace x />">texto</p>',
+    '<!--<?xml:namespace x />-->',
+    '<script><?xml:namespace x /></script>',
+    '<style><?xml:namespace x /></style>',
+    '<?xml:namespace_extra x ?>',
+    '<?XML:namespace x ?>',
+    '<![unknown[x]]><!--<?xml:namespace x />-->',
+])
+def test_namespace_so_normaliza_instrucao_com_alvo_exato(source):
+    assert hd._normalizar_namespace_inerte(source) == source
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_namespace_preserva_posicoes_e_cauda(newline):
+    source = newline + '<p>é <?xml:namespace x />de<?xml:namespace?>z.</p>'
+    assert hd._normalizar_namespace_inerte(source) == newline + '<p>é <!---->de<!---->z.</p>'

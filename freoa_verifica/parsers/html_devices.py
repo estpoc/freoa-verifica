@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 from lxml import etree
@@ -1410,6 +1411,46 @@ def _append_continuation(ctx: _Ctx, text: str, full_chunk: str) -> bool:
     return True
 
 
+class _NamespaceInerte(HTMLParser):
+    """Localiza PI inerte no original, antes de a libxml2 perder seu tipo.
+
+    HTML5 representa <?...> como comentário; aceitar esse conteúdo no DOM
+    liberaria também um comentário real <!--?xml:namespace ...-->.
+    O analisador léxico distingue instrução, comentário e atributo no original.
+    """
+
+    def __init__(self, source: str):
+        super().__init__(convert_charrefs=False)
+        self.starts = [0] + [m.end() for m in re.finditer("\n", source)]
+        self.spans: list[tuple[int, int]] = []
+
+    def handle_pi(self, data: str) -> None:
+        if re.match(r"xml:namespace(?:[ \t\r\n\f]|\?\Z|\Z)", data):
+            line, col = self.getpos()
+            start = self.starts[line - 1] + col
+            self.spans.append((start, start + len(data) + 3))
+
+
+def _normalizar_namespace_inerte(source: str) -> str:
+    if "<?xml:namespace" not in source:
+        return source
+    scanner = _NamespaceInerte(source)
+    try:
+        scanner.feed(source)
+        scanner.close()
+    except AssertionError:
+        # Python 3.11 rejeita certas declarações HTML malformadas. Sem análise
+        # léxica completa, não se concede inércia a nenhuma parte da entrada.
+        return source
+    parts = []
+    pos = 0
+    for start, end in scanner.spans:
+        parts.extend((source[pos:start], "<!---->"))
+        pos = end
+    parts.append(source[pos:])
+    return "".join(parts)
+
+
 def _comentario_inerte(node, conteudo: str) -> bool:
     return (
         (node.tag is etree.ProcessingInstruction and node.target == "xml:namespace")
@@ -1492,6 +1533,7 @@ def parse_html_devices(
     # HTMLParser: huge_tree/no_network (resolve_entities só existe no XMLParser).
     # 0096: leitura idêntica em qualquer libxml2 (referências de 128 a 159 e fechamentos de body/html soltos).
     html_text = normalizar_para_lxml(html_text)
+    html_text = _normalizar_namespace_inerte(html_text)
     parser = etree.HTMLParser(huge_tree=False, no_network=True, recover=True)
     root = lhtml.fromstring(html_text, parser=parser)
     depth = _max_element_depth(root)

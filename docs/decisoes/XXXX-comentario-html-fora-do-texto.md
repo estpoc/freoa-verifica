@@ -83,3 +83,20 @@ e comentário sem fechamento ficam para issues próprias. O alvo anterior pode
 ser um dispositivo vizinho: esse excesso de marca é aceito. A ausência de alvo
 antes do primeiro dispositivo gera registro sem bloqueio, não confirmação de
 conteúdo do comentário.
+
+## Correção de portabilidade do PR #142
+
+A libxml2 usada pelas wheels pode representar `<?...>` como instrução ou
+como comentário HTML5. Nesse segundo caso, o tipo do nó já não permite
+distinguir `<?xml:namespace ...>` de um comentário real parecido.
+A instrução com alvo exato `xml:namespace`, já inerte por esta decisão,
+é identificada lexicalmente no original e substituída por comentário vazio
+antes da leitura pela libxml2. Comentários, atributos e conteúdo de
+`script`/`style` não são reclassificados; os demais alvos continuam restritivos.
+Não se amplia a lista de inertes nem se altera o portão de continuidade.
+A correção integra a mesma versão 1.2.14/14 ainda em revisão no PR.
+
+A regressão simula a conversão de PI em comentário na fronteira da lxml,
+exercita toda a parametrização de fachada e mantém os resultados esperados.
+Comentários reais com `?xml:namespace` ou com a instrução embutida continuam
+produzindo `unknown/UNCERTAIN_CONTINUATION`.
