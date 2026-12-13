@@ -166,8 +166,11 @@ def _obra(conn, home: Path, esp: str, numero: str, ano: int, work_id: str | None
                                            urn_esperada=linha["urn_fonte"])
     except (*_ILEGIVEL, OSError):
         return {**base, "status": "cotejo_ilegivel"}
-    r = _comparar(doc, leitura)
-    principais = {p.path for p in doc.provisions}
+    try:
+        r = _comparar(doc, leitura)
+        principais = {p.path for p in doc.provisions}
+    except _ILEGIVEL:  # tipos invalidos podem emergir apenas ao consumir a redacao
+        return {**base, "status": "principal_ilegivel"}
     return {
         **base, "status": "ok",
         "dispositivos": {"principal": len(doc.provisions), "cotejo": len(leitura.dispositivos),

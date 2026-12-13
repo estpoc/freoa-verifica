@@ -378,3 +378,43 @@ def test_cotejo_com_forma_inesperada_nao_derruba_o_relatorio(home):
     obras = por_obra(relatorio(home))
     assert obras["14195"]["status"] == "cotejo_ilegivel"
     assert obras["14430"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("texto,veto", [
+    (42, False), ([], False), ({}, False), (True, False), (1.5, False),
+    (42, True), ([42], True),
+])
+def test_modelo_desserializavel_ilegivel_na_comparacao_isola_obra(home, texto, veto):
+    """Corrupcao sintetica em memoria; fixtures reais permanecem intactas."""
+    from freoa_verifica import concordancia, cotejo_relatorio
+    from freoa_verifica.parsers.model import document_from_dict
+
+    acervo_completo(home)
+    intacta = por_obra(relatorio(home))["14430"]
+    modelo = asdict(parse_planalto(_principal("14195", 2021)))
+    prov = next(p for p in modelo["provisions"] if p["path"] == "art4.par3")
+    red = next(r for r in reversed(prov["redactions"])
+               if not r["struck"] and not r["superseded_without_strike"])
+    red["text"] = texto
+    if veto:
+        red["annotations"].append({"kind": "veto", "raw": "(VETADO)"})
+    # Prova de que a falha nasce no consumo, nao na desserializacao do modelo.
+    doc = document_from_dict(modelo)
+    payload = json.loads(_cotejo_bytes("14195"))
+    leitura = concordancia.ler_haspart(payload, urn_esperada=payload["legislationIdentifier"])
+    with pytest.raises((ValueError, TypeError, AttributeError)):
+        cotejo_relatorio._comparar(doc, leitura)
+    _corromper(home, "14195", json.dumps(modelo, ensure_ascii=False))
+    antes = _foto(home)
+    rel = relatorio(home)
+    obras = por_obra(rel)
+    assert obras["14195"]["status"] == "principal_ilegivel"
+    assert not {"contagens", "dispositivos", "divergentes", "excluidos"} & obras["14195"].keys()
+    assert obras["14430"] == intacta
+    assert rel["status"] == "ok"
+    assert rel["totais"]["obras_fora"] == {"principal_ilegivel": 1}
+    assert rel["totais"]["obras_comparadas"] == 1
+    for campo in ("contagens", "dispositivos", "excluidos"):
+        assert rel["totais"][campo] == intacta[campo]
+    assert relatorio(home) == rel
+    assert _foto(home) == antes
