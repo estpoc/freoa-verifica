@@ -1451,7 +1451,7 @@ class Verifica:
     def _offline(self) -> bool:
         return self._read_only or os.environ.get("FV_OFFLINE", "").strip() in {"1", "true", "yes"}
 
-    def _capture_work(self, work: WorkKey, requested_work_date=None, *, versao="vigente", fonte=None) -> ResolvedWork | list[ResolvedWork] | None:
+    def _capture_work(self, work: WorkKey, requested_work_date=None, *, versao="vigente", fonte=None, rota_0098: bool = False) -> ResolvedWork | list[ResolvedWork] | None:
         if self._offline():
             return None
         key = {
@@ -1479,7 +1479,17 @@ class Verifica:
         consultadas: list[dict] = []
         for cid in dict.fromkeys(order):  # cada fonte uma vez por chamada (0058)
             if cid not in _LEGIS_NOVA_CAPTURA:
-                continue
+                if not (cid == "planalto" and rota_0098 and fonte == "planalto" and work.authority == "federal"):
+                    continue
+                from freoa_verifica.politica_captura import exigir_planalto_0098
+
+                try:
+                    exigir_planalto_0098(self.home)
+                except Unavailable as exc:
+                    errors.append(f"{cid}:{exc.reason}")
+                    consultadas.append({"fonte": cid, "resultado": "indisponivel", "motivo": exc.reason,
+                                        "categoria": exc.categoria})
+                    continue
             if cid == "normas_leg" and not self._rota_admitida(cid):
                 consultadas.append({"fonte": "normas_leg", "resultado": "fora_do_escopo_do_home",
                                     "motivo": None, "categoria": None})
