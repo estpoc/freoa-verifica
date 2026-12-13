@@ -28,8 +28,9 @@ from freoa_verifica.parsers.paths import (
     supplement_scope_from_heading,
 )
 
-PARSER_VERSION = "1.2.12"  # 1.2.12: cinco fórmulas de anúncio a mais em N5 (#101). 1.2.11: cabeçalho ANEXO marca REGULAMENTO_ANEXO (#102). 1.2.10: epígrafe própria (XXXX, Task 3.5a).
-# 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a). 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
+PARSER_VERSION = "1.2.13"  # 1.2.13: ressalva entre parênteses adjacente (só Planalto) vira incerta (#103). 1.2.12: cinco fórmulas de anúncio a mais em N5 (#101).
+# 1.2.11: cabeçalho ANEXO marca REGULAMENTO_ANEXO (#102). 1.2.10: epígrafe própria (XXXX, Task 3.5a). 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a).
+# 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
 # 1.2.5: marcas defensivas (0094); 1.2.4: fonte órfã sob o body (0091).
 
 DEFAULT_MAX_INPUT_BYTES = 30 * 1024 * 1024
@@ -572,6 +573,8 @@ class _Ctx:
     last_amend_host: str | None = None
     pending_rubrica: str | None = None
     restricoes: tuple[str, ...] = ()
+    planalto: bool = False
+    proximo_adjacente: bool = False  # o próximo bloco vem logo depois de dispositivo
 
 
 def _is_rubrica(el, texto: str) -> bool:
@@ -639,6 +642,7 @@ def _append_redaction(
         )
     )
     ctx.last_device_path = path
+    ctx.proximo_adjacente = True
 
 
 def _attach_annotations_to_last(ctx: _Ctx, annotations: list[Annotation]) -> bool:
@@ -1225,6 +1229,141 @@ def _record_editorial(ctx: _Ctx, text: str, full_chunk: str, *, uncertain: bool)
         )
 
 
+_PONTUACAO_FINAL = re.compile(r"[.;:!?][\"'\u201d\u2019\u00bb)\]]*\s*$")
+# Nota editorial (conteúdo entre parênteses, sem eles), regra genérica: começa, depois de
+# substantivo estrutural opcional (Artigo, Inciso, Parágrafo...), por termo editorial do Planalto
+# E traz referência identificável a ato (tipo + nº + número) ou decisão (tipo + número).
+# Sem referência só valem os termos que a dispensam por natureza (VETADO, NR, Vigência...).
+_ESTRUTURA_NOTA = (
+    r"(?:(?:artigo|art\.?|caput|par[áa]grafo(?:\s+[úu]nico)?|§+|inciso|al[íi]nea|item|anexo|cap[íi]tulo"
+    r"|se[çc][ãa]o|t[íi]tulo)(?:\s+(?:\d+[ºo°]?(?:-[a-z])?|[ivxlcdm]+|[a-z]))?\s+)?"
+)
+# Termos que citam o ato RESPONSÁVEL por `pelo/pela/por` (Incluído pela Lei nº...).
+_TERMO_PELA = (
+    r"(?:inclu[íi]d[oa]s?|acrescid[oa]s?|acrescentad[oa]s?|reda[çc][ãa]o|renumerad[oa]s?|revogad[oa]s?"
+    r"|alterad[oa]s?|vetad[oa]s?|convertid[oa]s?|transformad[oa]s?|retificad[oa]s?|suspens[oa]s?"
+    r"|declarad[oa]s?\s+inconstitucional)"
+)
+# Termos cuja referência vem imediatamente depois (Vide Lei nº..., Regulamento Decreto nº...).
+_TERMO_IMEDIATO = (
+    r"(?:vide|regulament(?:o|a[çc][ãa]o)|vig[êe]ncia|produ[çc][ãa]o\s+de\s+efeitos?|promulga[çc][ãa]o)"
+)
+# Número do ato: `nº`, `n º`, `n.º`, `n°`, `no`, `n o` (normalização), `n.`.
+_NUM_NOTA = r"n\s*[ºo°.]*\s*\d[\d.]*(?![\d\u00ba\u00aa\u00b0]|o\b)"
+_ATO_NOTA = (
+    r"(?:lei(?:\s+complementar|\s+delegada)?|decreto(?:-lei|\s+legislativo)?"
+    r"|emenda\s+constitucional(?:\s+de\s+revis[ãa]o)?|medida\s+provis[óo]ria|resolu[çc][ãa]o"
+    r"|portaria|instru[çc][ãa]o\s+normativa|ato\s+complementar|ato\s+institucional|conv[êe]nio)"
+    r"(?:\s+[^\W\d_]+)?\s+" + _NUM_NOTA
+)
+_DECISAO_NOTA = (
+    r"(?:adi[nc]?|adpf|adc|ado|re|rext|recurso\s+extraordin[áa]rio|recurso\s+especial|resp|hc|rcl|ms"
+    r"|s[úu]mula(?:\s+vinculante)?|tema)\s*(?:n\s*[ºo°.]*\s*)?\d[\d.]*(?![\d\u00ba\u00aa\u00b0]|o\b)"
+)
+_REF_NOTA = (
+    r"(?:(?:[oa]s?\s+)?arts?\.?\s*[^()]{1,40}?\s+d[ao]s?\s+)?(?:" + _ATO_NOTA + "|" + _DECISAO_NOTA + ")"
+)
+# Complemento estrutural curto entre o termo e `pela` (`do parágrafo único`, `do art. 5º`).
+_COMPLEMENTO_NOTA = r"(?:\s+(?:dada|da))?(?:\s+(?:d[oae]s?|ao|à)\s+\S+(?:\s+\S+){0,2})?"
+_NOTA_PELA_RE = re.compile(
+    r"^" + _ESTRUTURA_NOTA + _TERMO_PELA + r"\b" + _COMPLEMENTO_NOTA + r"\s+(?:pel[ao]s?|por)\s+" + _REF_NOTA,
+    re.I,
+)
+_NOTA_IMEDIATA_RE = re.compile(
+    r"^" + _ESTRUTURA_NOTA + _TERMO_IMEDIATO + r"\b[:\s]*(?:(?:o|a|os|as)\s+)?" + _REF_NOTA,
+    re.I,
+)
+# Forma real do Código Civil: `(Incluído Lei nº 14.690, de 2023)`, sem `pela`; só ato com número.
+_NOTA_INCLUIDO_SEM_PELA_RE = re.compile(
+    r"^" + _ESTRUTURA_NOTA + r"(?:inclu[íi]d[oa]s?|acrescid[oa]s?)\s+" + _ATO_NOTA, re.I
+)
+# Dispensam referência quando sozinhos (a nota inteira é o termo).
+_NOTA_SEM_REF_RE = re.compile(
+    r"^(?:regulamento|vig[êe]ncia(?:\s+encerrada)?|produ[çc][ãa]o\s+de\s+efeitos?|vetad[oa]s?|nr|revogad[oa]s?"
+    r"|promulga[çc][ãa]o\s+partes\s+vetadas|suprimid[oa]s?)\s*[.;]?$",
+    re.I,
+)
+# Marcas editoriais que não citam ato.
+_NOTA_MARCADA_RE = re.compile(
+    r"^(?:nota(?:\s+(?:editorial|explicativa|do\s+(?:editor|autor)))?\s*[:.]|nota\s+(?:editorial|explicativa)\b"
+    r"|obs\.|observa[çc][ãa]o\s*:|n\.\s*b\.|nb\s*[:.]|texto\s+(?:vetado|revogado|original)\b"
+    r"|efic[áa]cia\s+suspensa)",
+    re.I,
+)
+
+
+def _nota_valida(conteudo: str) -> bool:
+    """Conteúdo entre parênteses (sem eles; o da nota truncada vai até o fim) é nota editorial?"""
+    c = re.sub(r"\s+", " ", conteudo).strip()
+    if _NOTA_SEM_REF_RE.match(c) or _NOTA_MARCADA_RE.match(c):
+        return True
+    return bool(_NOTA_PELA_RE.match(c) or _NOTA_IMEDIATA_RE.match(c) or _NOTA_INCLUIDO_SEM_PELA_RE.match(c))
+
+
+def _grupos(t: str) -> list[tuple[int, int]]:
+    """Grupos entre parênteses balanceados de `t` (início, fim exclusivo); o aberto no fim vai até len."""
+    pilha: list[int] = []
+    grupos: list[tuple[int, int]] = []
+    for i, ch in enumerate(t):
+        if ch == "(":
+            pilha.append(i)
+        elif ch == ")" and pilha:
+            grupos.append((pilha.pop(), i + 1))
+    if pilha:
+        grupos.append((pilha[0], len(t)))  # truncada: do primeiro `(` aberto até o fim
+    return sorted(grupos)
+
+
+def _sem_notas_validas(t: str) -> str:
+    """Remove, uma a uma, as notas editoriais válidas; o que sobra é o que precisa de avaliação."""
+    mudou = True
+    while mudou:
+        mudou = False
+        for ini, fim in _grupos(t):
+            fechado = t[fim - 1] == ")" and _grupos_fechado(t, ini, fim)
+            conteudo = t[ini + 1:fim - 1] if fechado else t[ini + 1:fim]
+            if _nota_valida(conteudo):
+                t = t[:ini] + " " + t[fim:]
+                mudou = True
+                break
+    return t
+
+
+def _grupos_fechado(t: str, ini: int, fim: int) -> bool:
+    prof = 0
+    for i in range(ini, fim):
+        prof += (t[i] == "(") - (t[i] == ")")
+    return prof == 0
+
+
+# Prefixo sem letra, dígito nem parêntese (aspas, travessões, colchetes, marcadores, espaços).
+_VISIVEL_RE = re.compile(r"[^\s\u00ad\u200b-\u200f\u2060\ufeff]")
+_ABRE_ASPAS_RE = re.compile(r"^[^\w(]+")
+
+
+def _ressalva_entre_parenteses_solta(ctx: _Ctx, text: str) -> bool:
+    """Parágrafo que COMEÇA por parêntese, adjacente a dispositivo sem pontuação final (#103).
+
+    Depois de qualquer prefixo sem letra nem dígito (aspas, travessões, colchetes, espaços), o parágrafo que começa por parêntese não pode ser juntado
+    com segurança ao dispositivo (ressalva, com ou sem texto, letra, dígito ou pontuação depois do
+    fechamento) e o dispositivo recebe a marca, salvo se o parágrafo for formado SÓ por notas
+    editoriais válidas (nada sobra além de pontuação). Marcar em excesso é aceitável; nada é juntado."""
+    inicio = _ABRE_ASPAS_RE.sub("", text)
+    if not inicio.startswith("("):
+        return False
+    # Só notas editoriais válidas (nada sobra além de pontuação/aspas): nota pura, sem marca.
+    if not re.search(r"\w", _sem_notas_validas(inicio)):
+        return False
+    if not ctx.last_device_path:
+        return False
+    prov = ctx.provisions.get(ctx.last_device_path)
+    if not prov or not prov.redactions:
+        return False
+    vigentes = [r for r in prov.redactions if not r.struck]
+    ultima = (vigentes or prov.redactions)[-1].text.strip()
+    return bool(ultima) and not _PONTUACAO_FINAL.search(ultima)
+
+
 def _append_continuation(ctx: _Ctx, text: str, full_chunk: str) -> bool:
     """Agrega parágrafo sem rótulo ao dispositivo anterior, estendendo o span.
 
@@ -1328,14 +1467,17 @@ def parse_html_devices(
     blocks, merged_by_id, fronteira_ids = _iter_device_blocks(root, base_url)
     ctx = _Ctx()
     ctx.issues.extend(early_issues)
+    ctx.planalto = restricoes_planalto
     prev_in_bq = False
     restricoes = RestricoesPlanalto() if restricoes_planalto else None
     recuos_antes, _vivos = _textos_soltos_de_recuo(root, blocks) if restricoes else ({}, [])  # _vivos: ids estáveis
 
     for el in blocks:
+        adjacente = ctx.proximo_adjacente
         for recuo, solto, profundidade in recuos_antes.get(id(el), ()):
             restricoes.ler_recuo(recuo, solto, profundidade)  # texto solto de <blockquote>, na sua posição
         if id(el) in fronteira_ids:
+            ctx.proximo_adjacente = False
             trecho = _normalize_ws(paragraph_plain_text(el))[:160]
             ctx.issues.append(
                 Issue(
@@ -1349,7 +1491,11 @@ def parse_html_devices(
         merged = merged_by_id.get(id(el))
         full_plain = merged or paragraph_plain_text(el)
         if not full_plain:
-            continue
+            continue  # bloco vazio não desfaz a adjacência
+        # Só texto visível desfaz a adjacência: comentário, marcador de colagem e
+        # espaço invisível não contam, mesmo que full_plain (que lê comentários) não seja vazio.
+        if merged or _VISIVEL_RE.search(_normalize_ws(_texto_em_linha(el))):
+            ctx.proximo_adjacente = False
         if restricoes:
             # Nota depois dos dois-pontos (ex.: Produção de efeitos) não é
             # transcrição inline. Só a análise defensiva usa o texto sem notas.
@@ -1362,6 +1508,25 @@ def parse_html_devices(
                 ampliado = _normalize_ws(_texto_em_linha(el))
             texto_ampliado, _ = extract_annotations_from_text(ampliado)
             ctx.restricoes = restricoes.ler(el, texto_restricoes or full_plain, texto_ampliado or ampliado)
+
+        # #103 (só Planalto): marca ADICIONAL pura. Ressalva entre parênteses logo depois do
+        # dispositivo sem pontuação final pode completar o texto dele; a regra só observa o bloco
+        # (antes das heurísticas de título e caixa alta) e acrescenta UNCERTAIN_CONTINUATION ao
+        # dispositivo anterior. Não há `continue`, nem mudança de redação, anotação ou caminho.
+        # Detecção sem o texto de comentários HTML (`<!--StartFragment-->`), que `walk_text_parts`
+        # inclui no texto materializado; a redação servida não muda.
+        deteccao = full_plain if merged else _normalize_ws(_texto_em_linha(el))
+        if (ctx.planalto and adjacente and not ctx.in_quote
+                and _ressalva_entre_parenteses_solta(ctx, deteccao)):
+            marca = Issue(
+                "UNCERTAIN_CONTINUATION",
+                ctx.last_device_path,
+                full_plain[:160],
+                blocking_scope="provision",
+            )
+            if not any((i.code, i.path, i.detail) == (marca.code, marca.path, marca.detail)
+                       for i in ctx.issues):
+                ctx.issues.append(marca)
 
         in_bq = _in_blockquote(el)
         # Fim estrutural do bloco de emenda: saiu do </blockquote>

@@ -29,6 +29,7 @@ from freoa_verifica.texto_resposta import content_type_do_response, texto_da_res
 from freoa_verifica.transport import RespostaInvalida
 
 INTERVALO_MINIMO = 10.0
+BLOQUEIO_DESFECHO_DESCONHECIDO = timedelta(hours=24)
 TETO_SESSAO_INSTRUMENTO = 200
 TETO_CHAMADA_PRODUTO = 30
 _TERMO_PATH = urlsplit(TERMO_URL).path
@@ -42,6 +43,7 @@ _TENTATIVAS_DE_POLITICA = 4  # renovações/trocas de política durante as esper
 # Classes da tabela do §6, da mais específica à residual (precedência do item 3).
 A_HOST, TRES_XX, TRANSITORIA, ROBOTS, CORPO_MIME, RESIDUAL = (
     "host_persistente", "redirecionamento", "transitoria_1h", "robots_inconclusivo", "corpo_ou_mime", "residual")
+DESFECHO_DESCONHECIDO = "desfecho_desconhecido"
 
 
 def classificar(exc: Unavailable) -> str:
@@ -51,6 +53,8 @@ def classificar(exc: Unavailable) -> str:
         return A_HOST
     if exc.reason == "transporte_BlockedHost" or (isinstance(status, int) and 300 <= status <= 399):
         return TRES_XX
+    if exc.reason.startswith("transporte_") and exc.categoria is None:
+        return DESFECHO_DESCONHECIDO
     if exc.categoria == "fonte_fora" or exc.reason.startswith("http_5"):
         return TRANSITORIA
     if exc.reason == "corpo_vazio" or (exc.reason.startswith("transporte_") and exc.categoria == "resposta_inesperada"):
@@ -525,6 +529,9 @@ class Portao:
         try:
             if classe == A_HOST:
                 self.estado.bloquear_host(host, registro)
+            elif classe == DESFECHO_DESCONHECIDO:
+                registro["ate"] = iso(agora + BLOQUEIO_DESFECHO_DESCONHECIDO)
+                self.estado.bloquear_host(host, registro)
             elif classe == TRANSITORIA:
                 registro["ate"] = iso(agora + BLOQUEIO_TRANSITORIO)
                 self.estado.bloquear_host(host, registro)
@@ -541,4 +548,4 @@ class Portao:
         return Unavailable(exc.reason, exc.categoria, {**exc.evidencia, "url": url, "bloqueio": classe})
 
 
-__all__ = ["Portao", "classificar", "Escopo"]
+__all__ = ["Portao", "classificar", "Escopo", "DESFECHO_DESCONHECIDO", "BLOQUEIO_DESFECHO_DESCONHECIDO"]

@@ -28,7 +28,7 @@ from freoa_verifica.parsers.paths import (
 )
 from freoa_verifica.parsers.sentinel import run_sentinels
 
-PARSER_VERSION = HTML_PARSER_VERSION + "-cvm-editorial4"
+PARSER_VERSION = HTML_PARSER_VERSION + "-cvm-editorial6"
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 NS = {"w": W_NS}
@@ -86,6 +86,7 @@ _NOTE_TARGET_PREFIX = re.compile(
 class _Para:
     text: str
     struck: bool
+    source_index: int = 0
     struck_text: str = ""
     live_text: str = ""
     mixed: bool = False
@@ -404,7 +405,7 @@ def _read_paragraphs(
             f"profundidade {depth} excede max_nesting={max_nesting}"
         )
     out: list[_Para] = []
-    for p in root.xpath("//w:p", namespaces=NS):
+    for source_index, p in enumerate(root.xpath("//w:p", namespaces=NS)):
         texts: list[str] = []
         struck_flags: list[bool] = []
         for r in p.xpath(".//w:r", namespaces=NS):
@@ -435,6 +436,7 @@ def _read_paragraphs(
                 _Para(
                     text=text,
                     struck=False,
+                    source_index=source_index,
                     struck_text=struck_text,
                     live_text=live_text,
                     mixed=True,
@@ -442,7 +444,7 @@ def _read_paragraphs(
             )
         else:
             struck = bool(struck_flags) and all(struck_flags)
-            out.append(_Para(text=text, struck=struck))
+            out.append(_Para(text=text, struck=struck, source_index=source_index))
     return out
 
 
@@ -454,6 +456,9 @@ def _max_depth(el, depth: int = 0) -> int:
 
 
 def _title_ementa(paras: list[_Para]) -> tuple[str, str | None]:
+    from freoa_verifica.identity import epigrafe_propria
+
+    # A busca editorial abaixo permanece apenas para a extração da ementa.
     title = ""
     ementa = None
     for para in paras[:60]:
@@ -470,7 +475,17 @@ def _title_ementa(paras: list[_Para]) -> tuple[str, str | None]:
             break
         if _ART_RE.match(t):
             break
-    return title, ementa
+    def linhas_epigrafe():
+        # R4 depende da adjacência no XML, antes do descarte de parágrafos
+        # sem texto. Ementa e corpo conservam a sequência editorial anterior.
+        anterior = -1
+        for para in paras:
+            for _ in range(anterior + 1, para.source_index):
+                yield ""
+            yield para.text
+            anterior = para.source_index
+
+    return epigrafe_propria(linhas_epigrafe()), ementa
 
 
 def _classify(text: str) -> tuple[str, dict] | None:

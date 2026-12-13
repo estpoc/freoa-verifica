@@ -1061,7 +1061,25 @@ class Verifica:
         try:
             if not saved or not saved["model_json"] or not saved["events_json"]:
                 raise ValueError("modelo ausente")
-            doc = document_from_dict(json.loads(saved["model_json"]))
+            model = json.loads(saved["model_json"])
+            if isinstance(model, dict) and model.get("profile") in {"planalto", "cvm_docx"}:
+                # XXXX / 3.5az: o título legado pode ser uma remissão, não a epígrafe.
+                # Confira antes de desserializar: versão ausente também exige releitura.
+                profile = model["profile"]
+                version = model.get("parser_version")
+                pattern = r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})"
+                if profile == "cvm_docx":
+                    pattern += r"-cvm-editorial([0-9]{1,9})"
+                match = re.fullmatch(pattern, version) if isinstance(version, str) else None
+                parts = tuple(map(int, match.groups())) if match else ()
+                compatible = (parts >= (1, 2, 10) if profile == "planalto" else
+                              len(parts) == 4 and parts[:3] >= (1, 2, 12) and parts[3] >= 5)
+                if not compatible:
+                    reason = f"{profile}_modelo_requer_reprocessamento"
+                    raise SourceUnavailable(reason, [
+                        {"fonte": "planalto" if profile == "planalto" else "cvm_normas",
+                         "resultado": "indisponivel", "motivo": reason, "categoria": None}])
+            doc = document_from_dict(model)
             events = json.loads(saved["events_json"])
             if not isinstance(events, dict) or set(events) != {p.path for p in doc.provisions}:
                 raise ValueError("eventos ausentes")
@@ -2795,13 +2813,34 @@ class Verifica:
         data: str | None = None,
         modo: str = "literal",
         proposicao: str | None = None,
-        *,
-        _path: str | None = None,
-        _cite: Citation | None = None,
     ) -> dict[str, Any]:
         """0100, seção 2: `citacao` aceita URN LexML com fragmento (lida como a citação em texto equivalente; URN
         inválida ou sem leitura exata segue como citação não reconhecida, nunca confirma) e a resposta acrescenta
-        `id_lexml`, `urn_lexml` e `resolucao_presumida`, só aditivos, antes de gravar o recibo."""
+        `id_lexml`, `urn_lexml` e `resolucao_presumida`, só aditivos, antes de gravar o recibo.
+        A referência interna da citação extraída não faz parte da API pública (issue #76): ela só chega por
+        `_REFERENCIA_DE_TEXTO`, que só `verificar_texto` preenche, e o privado a confere com a própria entrada."""
+        ref = _REFERENCIA_DE_TEXTO.get()
+        if ref is not None:
+            _REFERENCIA_DE_TEXTO.set(None)  # uso único: chamada aninhada não herda a referência
+        return self._verificar_citacao_com_referencia(
+            citacao, trecho, data, modo, proposicao, _path=ref.path if ref else None, _cite=ref)
+
+    def _verificar_citacao_com_referencia(
+        self,
+        citacao: str,
+        trecho: str | None = None,
+        data: str | None = None,
+        modo: str = "literal",
+        proposicao: str | None = None,
+        *,
+        _path: str | None,
+        _cite: Citation | None,
+    ) -> dict[str, Any]:
+        """Corpo de `verificar_citacao`; só `verificar_texto` passa referência, e ela é a da própria entrada (#76)."""
+        if _cite is not None and (_cite.raw != citacao or _path != _cite.path):
+            raise ValueError("referência interna não pertence à citação de entrada")
+        if _cite is None and _path is not None:
+            raise ValueError("_path sem _cite")
         caput_expresso = False
         urn = citacao if _classe_entrada_lexml(citacao) == "urn" else None
         if urn is not None:
@@ -3267,7 +3306,11 @@ class Verifica:
             elif cite.work is None and cite.decision is None:
                 status = "formato_invalido"
             else:
-                verif = self.verificar_citacao(cite.raw, trecho=trecho, data=data, modo="literal", _path=cite.path, _cite=cite)
+                token_ref = _REFERENCIA_DE_TEXTO.set(cite)
+                try:
+                    verif = self.verificar_citacao(cite.raw, trecho=trecho, data=data, modo="literal")
+                finally:
+                    _REFERENCIA_DE_TEXTO.reset(token_ref)
                 identity = verif.get("identity", {})
                 status = {"verified":"encontrada", "ambiguous":"ambigua", "unavailable":"indisponivel", "unknown":"indisponivel"}.get(identity.get("status"), "indisponivel")
                 if identity.get("reason_code") in {"formato_invalido", "CITACAO_NAO_RECONHECIDA"}:
@@ -5420,6 +5463,11 @@ def _recibo_da_recusa(self, nome: str, out: dict[str, Any], entrada: dict[str, A
         self.conn, entrada["texto" if texto else "citacao"], None if texto else entrada.get("trecho"),
         entrada.get("data"), "literal" if texto else entrada.get("modo", "literal"), recibo, ferramenta=nome)
     return out
+
+
+# Referência da citação extraída por `verificar_texto` para a chamada aninhada de `verificar_citacao` (issue #76):
+# fora da assinatura pública, de uso único e conferida pelo método privado contra a própria entrada.
+_REFERENCIA_DE_TEXTO: ContextVar[Citation | None] = ContextVar("fv_referencia_de_texto", default=None)
 
 
 def _guardar(fn):

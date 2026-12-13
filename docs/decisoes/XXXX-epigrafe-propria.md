@@ -133,3 +133,57 @@ Regressões sintéticas em memória no arquivo de integração cobrem os quatro
 perfis compartilhados, parsers Planalto/PDF, caminho público com artigo e
 texto e controles de números inteiros e pontuados válidos. Nenhuma captura
 real, gramática de citação ou lista de espécies foi alterada.
+
+## Epígrafe própria no DOCX da CVM, 2026-12-12
+
+Task 3.5ay: R1 a R4 e R6 passam a reger também a seleção do título no
+perfil `cvm_docx`. `_title_ementa` aplica `epigrafe_propria` aos parágrafos
+do corpo em ordem. Uma remissão posterior, mesmo como linha nua, não
+substitui nem completa a primeira epígrafe; permanece somente a continuação
+estrita de data de R4. Epígrafe não reconhecida ou incompleta devolve título
+vazio, sem identidade. Nenhum cabeçalho ou prefixo foi acrescentado.
+
+A extração da ementa conserva o percurso editorial anterior, separado do
+título devolvido. O sufixo do parser passa de `-cvm-editorial4` para
+`-cvm-editorial5`. Modelo persistido anterior continua no escopo da 3.5az.
+
+A regressão usa DOCX sintético gerado em memória por zipfile/XML: matriz de
+40 combinações, reproduções CMN e portaria com remissão nua, incompletude,
+cabeçalho conhecido e data em dois parágrafos. As capturas reais 044, 080,
+160 e 175 são controles com chaves manuais e hashes do manifesto.
+
+### Pendência da auditoria Sol — R4, 2026-12-12
+
+O incremento ainda não atende integralmente R4: `_read_paragraphs` descarta
+parágrafos sem texto antes de `_title_ementa`. Assim, a sequência
+`RESOLUÇÃO CVM Nº 44, DE 23 DE`, parágrafo vazio, `AGOSTO DE 2021`
+chega ao seletor como dois parágrafos consecutivos e confirma indevidamente
+a identidade. A regressão pública `test_r4_nao_pula_paragrafo_vazio_na_data`
+registra o bloqueador, sem xfail ou enfraquecimento de asserção.
+
+Devolvido ao Fable: autorizar a preservação dos parágrafos vazios em
+`_read_paragraphs` (fora do escopo original, restrito a `_title_ementa` e
+versão), mantendo o descarte deles nos demais percursos de extração.
+Não há mudança em `identity.py`; a função compartilhada recusa corretamente
+a sequência quando recebe o parágrafo vazio. A extensão não está aprovada.
+
+### Correção da pendência R4 — t35ayr2, 2026-12-12
+
+A solicitação da rodada 2 autoriza corrigir a classe inteira do bloqueador
+acima. `_read_paragraphs` passa a conservar em cada parágrafo textual seu
+índice na sequência XML original; `_title_ementa` restitui as lacunas como
+linhas vazias somente para `epigrafe_propria`. Assim, parágrafos vazios,
+somente com propriedades, quebra, tabulação ou texto vazio não tornam
+consecutivas partes separadas da data. Espaços normalizados continuam vazios.
+
+O percurso da ementa, inclusive seu limite de 60 parágrafos, e a extração do
+corpo conservam exatamente a sequência anterior. O sufixo passa a
+`-cvm-editorial6` para distinguir a interpretação corrigida. Não se altera
+`identity.py`, a gramática R4, cabeçalhos, prefixos ou capturas reais.
+
+As regressões sintéticas em memória cruzam seis formas XML de vazio com
+1, 2, 5 e 20 ocorrências, seguidas também de remissão nua. Antes da correção,
+20 combinações e a reprodução já existente confirmavam indevidamente; os
+quatro casos com espaços já recusavam. Um controle preserva ementa e corpo
+mesmo com 65 parágrafos vazios antes do título e antes da ementa. Os controles
+de data consecutiva e das quatro capturas reais permanecem sem xfail.
