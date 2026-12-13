@@ -235,6 +235,9 @@ def build_parser() -> argparse.ArgumentParser:
     alvo.add_argument("--obra", nargs=3, metavar=("ESPECIE", "NUMERO", "ANO"))
     pct.add_argument("--renovar", action="store_true", help="nova obtenção, somente com --obra")
     _add_json_flag(pct)
+    pcc = ac.add_parser("concordancia", help="relatório de concordância Planalto x cotejo guardado (somente leitura)")
+    pcc.add_argument("--obra", nargs=3, metavar=("ESPECIE", "NUMERO", "ANO"))
+    _add_json_flag(pcc)
     ps = ac.add_parser("ressincronizar-situacao", help="relê a situação cadastral dos atos CVM/BCB/CMN (C2)")
     _add_json_flag(ps)
     pr = ac.add_parser("reconstruir", help="reconstrói os derivados do home numa cópia e troca o banco (C6)")
@@ -433,6 +436,20 @@ def main(argv: list[str] | None = None) -> None:
             pos_instalacao=args.pos_instalacao)
         _print_result(data, as_json=as_json, titulo="Bateria do acervo")
         raise SystemExit({"ok": 0, "parcial": 2}.get(data["status"], 1))
+
+    if args.cmd == "acervo" and args.acervo_cmd == "concordancia":
+        # Fora de `Verifica`: abre o banco com mode=ro; sem rede, sem escrita (tcol4).
+        from freoa_verifica import cotejo_relatorio
+        from freoa_verifica.connectors.base import Unavailable
+        from freoa_verifica.store.db import data_home
+
+        try:
+            data = cotejo_relatorio.relatorio(Path(args.home) if args.home else data_home(),
+                                              obra=tuple(args.obra) if args.obra else None)
+        except Unavailable as exc:
+            parser.error(exc.reason)
+        _print_result(data, as_json=as_json, titulo="Concordância do acervo")
+        raise SystemExit({"ok": 0, "banco_ausente": 1}.get(data["status"], 2))
 
     if args.cmd == "acervo" and args.acervo_cmd == "cotejar":
         from freoa_verifica import cotejo
