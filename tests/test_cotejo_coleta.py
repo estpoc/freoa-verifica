@@ -256,6 +256,36 @@ def test_renovar_nucleo_erro_uso_sem_rede(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "verifica.sqlite3").exists()
 
 
+@pytest.mark.parametrize("alvo", ["nucleo", "obra", "renovar"])
+def test_constituicao_sem_conferir_fora_do_cotejo(tmp_path, monkeypatch, capsys, alvo):
+    key = {"tipo": "constituicao", "numero": 1988, "ano": 1988}
+    assert nl.identidade(key).kind == "constituicao"
+    # Resposta válida disponível: a exclusão não pode depender de falha da fonte.
+    url = api(key)
+    con, tr = ambiente(tmp_path, {url: corpo({"urn": nl.urn_da_chave(nl.identidade(key))}, key)})
+    if alvo == "nucleo":
+        nucleo(monkeypatch, tmp_path, [entrada(especie="constituicao", numero=1988, ano=1988,
+                                              conferir=False)])
+        args = ["--nucleo"]
+    else:
+        args = ["--obra", "constituicao", "1988", "1988"]
+        if alvo == "renovar":
+            args.append("--renovar")
+    conn = db.connect(tmp_path / "verifica.sqlite3")
+    try:
+        antes = foto(conn)
+        code, resumo = cli_run(monkeypatch, capsys, tmp_path, con, args)
+        assert tr.urls == []
+        assert not conn.execute("SELECT * FROM cotejo_normas").fetchall()
+        assert foto(conn) == antes
+        assert code == 2
+        assert resumo == {"status": "parcial", "contagens": dict.fromkeys(STATUS, 0),
+                          "pulado": 0, "fora_do_cotejo": 1, "nao_tentado": 0,
+                          "indisponibilidade": None}
+    finally:
+        conn.close()
+
+
 def test_fora_do_cotejo_e_arquivo_inteiro_validado(tmp_path, monkeypatch, capsys):
     con, tr = ambiente(tmp_path)
     entradas = [entrada(conferir=True), entrada(especie="constituicao", numero=None, ano=1988, conferir=True),
