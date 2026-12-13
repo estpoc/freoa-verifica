@@ -229,6 +229,12 @@ def build_parser() -> argparse.ArgumentParser:
     pi = ac.add_parser("indexar-federal", help="indexa candidatos federais; exige listagem completa")
     pi.add_argument("--nucleo", action="store_true", help="semeia o núcleo por normas.leg.br")
     _add_json_flag(pi)
+    pct = ac.add_parser("cotejar", help="coleta maior-detalhe para cotejo, sem alterar o acervo")
+    alvo = pct.add_mutually_exclusive_group(required=True)
+    alvo.add_argument("--nucleo", action="store_true")
+    alvo.add_argument("--obra", nargs=3, metavar=("ESPECIE", "NUMERO", "ANO"))
+    pct.add_argument("--renovar", action="store_true", help="nova obtenção, somente com --obra")
+    _add_json_flag(pct)
     ps = ac.add_parser("ressincronizar-situacao", help="relê a situação cadastral dos atos CVM/BCB/CMN (C2)")
     _add_json_flag(ps)
     pr = ac.add_parser("reconstruir", help="reconstrói os derivados do home numa cópia e troca o banco (C6)")
@@ -427,6 +433,34 @@ def main(argv: list[str] | None = None) -> None:
             pos_instalacao=args.pos_instalacao)
         _print_result(data, as_json=as_json, titulo="Bateria do acervo")
         raise SystemExit({"ok": 0, "parcial": 2}.get(data["status"], 1))
+
+    if args.cmd == "acervo" and args.acervo_cmd == "cotejar":
+        from freoa_verifica import cotejo
+        from freoa_verifica.connectors.base import Unavailable
+        from freoa_verifica.connectors.normas_leg import NormasLegConnector, identidade
+        from freoa_verifica.store.db import connect, data_home
+
+        if args.renovar and args.nucleo:
+            parser.error("--renovar exige --obra")
+        try:
+            if args.nucleo:
+                entradas = cotejo.entradas_nucleo()
+            else:
+                especie, numero, ano = args.obra
+                key = identidade({"tipo": especie, "numero": numero, "ano": ano})
+                entradas = [{"especie": key.kind, "numero": key.number, "ano": key.year,
+                             "conferir": False, "rotulo": " ".join(args.obra)}]
+        except (ValueError, Unavailable) as exc:
+            parser.error(exc.reason if isinstance(exc, Unavailable) else str(exc))
+        home = Path(args.home) if args.home else data_home()
+        conn = connect(home / "verifica.sqlite3")
+        try:
+            resumo = cotejo.coletar(conn, NormasLegConnector(home=home), entradas,
+                                    home=home, renovar=args.renovar)
+            _print_result(resumo, as_json=as_json)
+            raise SystemExit(0 if resumo["status"] == "ok" else 2)
+        finally:
+            conn.close()
 
     if args.cmd == "acervo" and args.acervo_cmd == "indexar-federal":
         from dataclasses import asdict

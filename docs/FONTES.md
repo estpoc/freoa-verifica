@@ -93,3 +93,20 @@ A consulta exige espécie, número e ano; Constituição usa `1988-10-05;1988`. 
 Todas as requisições usam o transporte comum e UA identificado. O portão reutiliza o avaliador RFC 9309 da Câmara com os mesmos tokens, política de 24 h, persistência em `<home>/normas_leg`, trava por host, intervalo `max(5 s, Crawl-delay)` e teto de 12 requisições por chamada. Não segue redirects nem repete internamente. 401/403/429/desafio ou robots proibindo bloqueiam até reabertura registrada; 5xx/timeout bloqueiam por uma hora. Não há fallback após barreira. A reabertura explícita em Python é `NormasLegConnector(home=...).portao().reabrir("<decisão>")`; descarta a política para exigir nova leitura de robots.
 
 A evidência inclui: “Fonte: normas.leg.br (Congresso Nacional), licença CC BY 4.0; texto sem valor oficial”. A atribuição acompanha texto e recortes, inclusive após reabertura offline. A resposta da fonte declara a licença; esta implementação não afirma nova captura ao vivo neste ambiente.
+
+
+### Coleta de cotejo maior-detalhe (tcol2)
+
+`fv acervo cotejar --nucleo --json` coleta metadados pela mesma URL de
+search, sob o NormasPortao identificado. A alternativa individual é
+`fv acervo cotejar --obra lei 14195 2021 --json`; `--renovar` só se aplica
+à obra individual e preserva as obtenções anteriores. O núcleo é retomável:
+qualquer linha já guardada é pulada. O limite de 12 requisições inclui
+robots; indisponibilidade encerra o lote com exit 2, sem fallback.
+
+Bytes e recibos ficam em blobs e na tabela exclusiva `cotejo_normas`, sem
+captura ou alteração do acervo. O status `ok` significa apenas identidade
+conferida e hasPart legível com dispositivos; não é estado de verificação
+nem afirma vigência. Ausência, hasPart vazio, identidade divergente e forma
+inesperada são registrados separadamente. Falha de transporte/MIME/JSON não
+é guardada como ausência. Nenhuma coleta real foi executada nesta task.

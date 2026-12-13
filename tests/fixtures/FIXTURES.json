@@ -1920,6 +1920,44 @@
   "file": "normas_leg/normas_leg_meta_lc118.captura.json",
   "sha256": "feeb8f19c826463b4683b55b82bd951add98cdf1db992d02413a555621d5918d"
  },
+ "normas_leg_meta_lei14195": {
+  "bytes": 714903,
+  "capturado_em": "2026-12-11T22:41:35.002795+00:00",
+  "categoria": "captura_real",
+  "content_type": "application/json",
+  "file": "normas_leg/normas_leg_meta_lei14195.json",
+  "origem_metadados": "captura_instrumento",
+  "sha256": "8308927837bd5ff74c997c3e31f9462ff0447154af4d7b73d3b0e1f723a15809",
+  "status": 200,
+  "url": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2021;14195&tipo_documento=maior-detalhe",
+  "url_final": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2021;14195&tipo_documento=maior-detalhe"
+ },
+ "normas_leg_meta_lei14195__captura": {
+  "bytes": 948,
+  "categoria": "metadados_captura",
+  "descreve": "normas_leg_meta_lei14195",
+  "file": "normas_leg/normas_leg_meta_lei14195.captura.json",
+  "sha256": "47ed319c8a09427260f9145a73754ba331ab9ca79030f2d7df5e66288f0172d9"
+ },
+ "normas_leg_meta_lei14430": {
+  "bytes": 300465,
+  "capturado_em": "2026-12-11T22:44:44.723709+00:00",
+  "categoria": "captura_real",
+  "content_type": "application/json",
+  "file": "normas_leg/normas_leg_meta_lei14430.json",
+  "origem_metadados": "captura_instrumento",
+  "sha256": "67f2148922a975bcd241d57137dc5516cef26077a05dd1dd73a72fd99d5994db",
+  "status": 200,
+  "url": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2022;14430&tipo_documento=maior-detalhe",
+  "url_final": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2022;14430&tipo_documento=maior-detalhe"
+ },
+ "normas_leg_meta_lei14430__captura": {
+  "bytes": 948,
+  "categoria": "metadados_captura",
+  "descreve": "normas_leg_meta_lei14430",
+  "file": "normas_leg/normas_leg_meta_lei14430.captura.json",
+  "sha256": "51e5407ca0b332c15bd2e0a4af9856e6f2f557b86fb844765cbd40bd3743aa58"
+ },
  "normas_leg_meta_mp2158": {
   "bytes": 21400,
   "capturado_em": "2026-11-14T11:32:43.032134+00:00",

@@ -1,0 +1,27 @@
+{
+ "conector": "normas_leg",
+ "versao": "1.4.0a13",
+ "url": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2021;14195&tipo_documento=maior-detalhe",
+ "metodo": "GET",
+ "parametros": null,
+ "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+ "capturado_em": "2026-12-11T22:41:35.002795+00:00",
+ "sonda": true,
+ "fonte_sonda": null,
+ "confirmacao_host": null,
+ "confirmado_por_titular": false,
+ "unavailable": false,
+ "motivo": null,
+ "categoria": null,
+ "evidencia": {},
+ "url_final": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2021;14195&tipo_documento=maior-detalhe",
+ "status": 200,
+ "content_type": "application/json",
+ "cabecalhos": {
+  "content-type": "application/json",
+  "date": "Fri, 11 Dec 2026 22:41:52 GMT"
+ },
+ "sha256": "8308927837bd5ff74c997c3e31f9462ff0447154af4d7b73d3b0e1f723a15809",
+ "bytes": 714903,
+ "arquivo": "normas_leg_meta_lei14195.json"
+}
