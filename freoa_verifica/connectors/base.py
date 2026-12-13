@@ -192,7 +192,7 @@ def sob_guarda(fn):
 
 
 # Métodos que podem chegar à rede: chamados diretamente (sem a fachada), cada um abre a própria guarda (FIX17/F-23).
-ENTRADAS_DE_REDE = ("health", "search", "search_paginado", "resolve", "fetch", "fetch_situacao", "sync", "package_show")
+ENTRADAS_DE_REDE = ("health", "search", "search_paginado", "resolve", "fetch", "fetch_situacao", "sync", "listar_recursos")
 
 
 class Connector(ABC):

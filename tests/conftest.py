@@ -101,6 +101,17 @@ def normas_leg_sem_rede(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def stj_portao_sem_espera(request, monkeypatch, tmp_path):
+    """O conector STJ pede tudo ao portal pelo `StjPortao` (robots, 10 s por host): nos testes o relógio é falso (nada dorme),
+    o `robots.txt` é simulado e o estado do portão fica no temporário do teste. Testes `live` usam o portão real."""
+    if request.node.get_closest_marker("live"):
+        return
+    from tests import stj_portal_helper
+
+    stj_portal_helper.instalar(monkeypatch, tmp_path / "stj-portao-home")
+
+
+@pytest.fixture(autouse=True)
 def isolated_staging(tmp_path, monkeypatch):
     """Todo staging de testes permanece no temporario do proprio teste."""
     monkeypatch.setenv("FV_STAGING_DIR", str(tmp_path / "staging-root"))
