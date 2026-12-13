@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
 from freoa_verifica.aliases import WorkKey
-from freoa_verifica.connectors.base import Candidate, Connector, HealthProbe, HealthReport, Unavailable, register
+from freoa_verifica.connectors.base import Candidate, Connector, HealthProbe, HealthReport, Unavailable, register, sob_guarda
 from freoa_verifica.connectors.camara_estado import Estado
 from freoa_verifica.connectors.camara_portao import Portao
 from freoa_verifica.connectors.httputil import connector_fetch
@@ -202,6 +202,41 @@ class NormasLegConnector(Connector):
     def _erro(self, resp):
         exc = Unavailable("resposta_inesperada", evidencia={"url": resp.url, "sha256": resp.sha256})
         return self.portao().falha_de_resposta(exc, resp.url)
+
+    @sob_guarda
+    def cotejo(self, key):
+        """Obtém maior-detalhe para cotejo, sem alimentar os caches de busca/texto."""
+        from freoa_verifica.concordancia import ler_haspart
+
+        w = identidade(key)
+        urn = urn_da_chave(w)
+        resp = self.portao().obter(url_metadados(urn))
+        try:
+            payload = json.loads(texto_do_response(resp))
+            if not isinstance(payload, dict):
+                raise ValueError("formato")
+        except (ValueError, TypeError, Unavailable):
+            raise self._erro(resp) from None
+        full = payload.get("legislationIdentifier")
+        resultado = {"resposta": resp, "urn_pedida": urn,
+                     "urn_fonte": full if isinstance(full, str) else None}
+        if payload == {"urn": urn}:
+            return {**resultado, "status": "ausente_na_fonte"}
+        match = URN.fullmatch(full) if isinstance(full, str) else None
+        try:
+            if not match or (match[1], int(match[2][:4]), match[3]) != (TIPOS[w.kind], w.year, w.number):
+                raise ValueError("identidade")
+            if len(match[2]) > 4:
+                date.fromisoformat(match[2])
+            if w.kind == "constituicao" and full != urn:
+                raise ValueError("data_constituicao")
+        except ValueError:
+            return {**resultado, "status": "identidade_divergente"}
+        try:
+            leitura = ler_haspart(payload, urn_esperada=full)
+        except (ValueError, TypeError):
+            return {**resultado, "status": "resposta_inesperada"}
+        return {**resultado, "status": "ok" if leitura.dispositivos else "sem_haspart"}
 
     def search(self, q, **filtros):
         from freoa_verifica.citation import parse_one

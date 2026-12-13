@@ -1,0 +1,27 @@
+{
+ "conector": "normas_leg",
+ "versao": "1.4.0a13",
+ "url": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2022;14430&tipo_documento=maior-detalhe",
+ "metodo": "GET",
+ "parametros": null,
+ "user_agent": "freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)",
+ "capturado_em": "2026-12-11T22:44:44.723709+00:00",
+ "sonda": true,
+ "fonte_sonda": null,
+ "confirmacao_host": null,
+ "confirmado_por_titular": false,
+ "unavailable": false,
+ "motivo": null,
+ "categoria": null,
+ "evidencia": {},
+ "url_final": "https://normas.leg.br/api/public/normas?urn=urn:lex:br:federal:lei:2022;14430&tipo_documento=maior-detalhe",
+ "status": 200,
+ "content_type": "application/json",
+ "cabecalhos": {
+  "content-type": "application/json",
+  "date": "Fri, 11 Dec 2026 22:44:49 GMT"
+ },
+ "sha256": "67f2148922a975bcd241d57137dc5516cef26077a05dd1dd73a72fd99d5994db",
+ "bytes": 300465,
+ "arquivo": "normas_leg_meta_lei14430.json"
+}

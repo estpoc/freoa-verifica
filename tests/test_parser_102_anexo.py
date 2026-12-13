@@ -3,11 +3,14 @@
 HTML sintético inline (nenhuma captura real; nada em FIXTURES.json). Só sinaliza: os caminhos não mudam.
 """
 import itertools
+from hashlib import sha256
 
 import pytest
 
 from freoa_verifica.parsers.planalto import parse_planalto
 from freoa_verifica.parsers.planalto_restricoes import RestricoesPlanalto
+from freoa_verifica.aliases import WorkKey
+from freoa_verifica.verify import MemoryResolver, ResolvedWork, verificar
 
 _BASE = "https://www.planalto.gov.br/ccivil_03/leis/"
 _DECRETO = "DECRETO Nº 999, DE 1 DE JANEIRO DE 2000"
@@ -110,6 +113,32 @@ def test_anexo_revogado_marca_perda_de_cobertura_aceita():
 def test_artigo_unico_continua_sem_virar_dispositivo():
     d = _parse("Artigo único. Este Decreto entra em vigor na data de sua publicação.")
     assert _caminhos(d) == []
+
+
+@pytest.mark.parametrize("inicio", ["Art. 1º", "Artigo único."])
+@pytest.mark.parametrize("cabecalho", [
+    "ANEXO", "ANEXO ÚNICO", "ANEXO – TABELA DE CARGOS",
+    "ANEXO AO DECRETO Nº 999", "REGULAMENTO",
+    "Brasília, 1 de janeiro de 2000",
+])
+def test_anexo_nao_confirma_as_tres_dimensoes_do_decreto(inicio, cabecalho):
+    """Sintético inline: ausência da restrição confirma indevidamente o art. 3."""
+    texto = "A licença será anual."
+    html = (f'<html><head><meta charset="utf-8"></head><body><p>{_DECRETO}</p>'
+            f'<p>{inicio} Fica aprovado o Código anexo.</p><p>{cabecalho}</p>'
+            f'<p>Art. 3º {texto}</p></body></html>').encode()
+    doc = parse_planalto(html, base_url=_BASE)
+    resolver = MemoryResolver()
+    resolver.add(ResolvedWork(
+        "sintetico", WorkKey("federal", "decreto", "999", 2000), doc,
+        "2000-01-01", "captura-sintetica", sha256(html).hexdigest(),
+        _BASE + "sintetico.htm", "2026-12-11T00:00:00+00:00", False,
+    ))
+    resultado = verificar("art. 3º do Decreto 999/2000", trecho=texto,
+                          resolver=resolver, persistir=False)
+    for dimensao in (resultado.identity, resultado.text, resultado.temporal):
+        assert dimensao.status == "unknown", resultado
+        assert dimensao.reason_code == "REGULAMENTO_ANEXO", resultado
 
 
 class _El:
