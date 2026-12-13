@@ -66,7 +66,7 @@ def _verificar(tmp_path, *ps, cit="art. 1º"):
 
 
 def test_versao():
-    assert PARSER_VERSION == "1.2.13"
+    assert PARSER_VERSION == "1.2.14"
 
 
 def test_reproducao_da_issue_marca_o_artigo_e_nao_muda_a_redacao():
@@ -284,8 +284,6 @@ def test_bloco_vazio_nao_desfaz_a_adjacencia(tmp_path, vazio):
     assert _verificar(tmp_path, *ps)["text"]["status"] == "unknown"
 
 
-@pytest.mark.xfail(strict=True, reason="#128: o leitor da base lê o conteúdo de comentários HTML como texto; o "
-                   "parágrafo só com comentário vira título e a ressalva seguinte fica sem alvo (limite (iv))")
 def test_paragrafo_so_com_comentario_tomado_por_titulo_issue_128(tmp_path):
     ps = (f"Art. 1º {FRASE}", "<!--CAPÍTULO I-->", "(exceto MEI)", "Art. 2º Esta Lei entra em vigor.")
     assert _verificar(tmp_path, *ps)["text"]["status"] == "unknown"
@@ -504,7 +502,7 @@ def test_texto_depois_do_parentese_nao_pode_ser_juntado_e_marca(tmp_path, bloco)
 
 @pytest.mark.parametrize("bloco", [
     "exceto MEI) e outros", "texto antes (exceto MEI)", "— texto (exceto MEI)",
-    "<!--c-->texto antes (exceto MEI)",
+    "<!--StartFragment-->texto antes (exceto MEI)",
     "(Incluído pela Lei nº 1, de 2020)", "(Vigência) (Vide Lei nº 8, de 1990);",
 ])
 def test_paragrafo_que_nao_comeca_por_parentese_ou_so_de_notas_validas_nao_marca(bloco):

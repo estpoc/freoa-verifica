@@ -72,6 +72,7 @@ de anotações, incorporação de pontuação, redação, caminhos) fica idênti
   dispositivo anterior, e a ressalva seguinte fica sem alvo). É defeito anterior da base, tratado na issue
   #128; esta regra não o corrige. O caso fica como `xfail` estrito
   (`test_paragrafo_so_com_comentario_tomado_por_titulo_issue_128`), para a correção aparecer sozinha.
+  Limite (iv) corrigido pela [decisão XXXX da #128](XXXX-comentario-html-fora-do-texto.md), inclusive a retirada desse `xfail`.
 - Não há inferência de vigência nem de caminho; nunca se acrescenta `verified`.
 
 `DERIVED_VERSION` sobe para 13, porque a leitura de documentos já indexados muda (marca nova).
