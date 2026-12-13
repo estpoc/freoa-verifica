@@ -20,7 +20,7 @@ dependencies = [
 [project.optional-dependencies]
 server = ["fastapi", "uvicorn"]
 pdf-fast = ["PyMuPDF"]
-test = ["pytest", "pytest-xdist", "fastapi", "httpx", "uvicorn"]
+test = ["PyYAML==6.0.3", "pytest", "pytest-xdist", "fastapi", "httpx", "uvicorn"]
 
 [project.scripts]
 fv = "freoa_verifica.cli:main"
