@@ -14,14 +14,15 @@ from freoa_verifica.orcamento_planalto import Orcamento, Permissao
 from freoa_verifica.parsers.planalto import parse_planalto
 from freoa_verifica.service import Verifica
 from freoa_verifica.verify import SourceUnavailable
+from tests.test_issue73_nucleo import navegador  # noqa: F401
 
 
 @pytest.fixture
 def carga(monkeypatch):
     assert importlib.util.find_spec("freoa_verifica.carga"), "controlador de carga ausente"
     modulo = importlib.import_module("freoa_verifica.carga")
-    # Simula a habilitação ainda pendente do Fable apenas para os dublês.
-    monkeypatch.setattr(modulo, "exigir_nova_captura", lambda _: None)
+    # Isola o portão apenas nos testes unitários legados do controlador.
+    monkeypatch.setattr(modulo, "exigir_planalto_0098", lambda _: None)
     return modulo
 
 
@@ -78,11 +79,11 @@ def proibido(*args, **kwargs):
 @pytest.mark.parametrize("offline", [False, True])
 @pytest.mark.parametrize("existente", [False, True])
 def test_pre_voo_preserva_orcamento(carga, ambiente, monkeypatch, offline, existente):
-    from freoa_verifica.politica_captura import exigir_nova_captura
+    from freoa_verifica.politica_captura import exigir_planalto_0098
 
     semear(ambiente)
     monkeypatch.setenv("FV_OFFLINE", "1" if offline else "0")
-    monkeypatch.setattr(carga, "exigir_nova_captura", exigir_nova_captura)
+    monkeypatch.setattr(carga, "exigir_planalto_0098", exigir_planalto_0098)
     monkeypatch.setattr(ambiente, "_capture_work", proibido)
     caminho = ambiente.home / "orcamento.json"
     if existente:
@@ -122,14 +123,14 @@ def test_offline_retomada_local(carga, ambiente, monkeypatch, somente_leitura):
 
 @pytest.mark.parametrize("completa", [False, True])
 def test_cli_politica_real(carga, ambiente, monkeypatch, capsys, completa):
-    from freoa_verifica.politica_captura import exigir_nova_captura
+    from freoa_verifica.politica_captura import exigir_planalto_0098
 
     semear(ambiente)
     if completa:
         for n in (1, 2):
             capturar(ambiente, WorkKey("federal", "lei", str(n), 2020))
         executar(carga, ambiente)  # somente retomada local
-    monkeypatch.setattr(carga, "exigir_nova_captura", exigir_nova_captura)
+    monkeypatch.setattr(carga, "exigir_planalto_0098", exigir_planalto_0098)
     monkeypatch.setattr(Verifica, "_capture_work", proibido)
     monkeypatch.setattr(Orcamento, "permitir", proibido)
     monkeypatch.setattr(Orcamento, "registrar", proibido)
@@ -174,7 +175,7 @@ def test_fase_completa_nao_consulta_pre_voo(carga, ambiente, monkeypatch):
     semear(ambiente)
     for n in (1, 2):
         capturar(ambiente, WorkKey("federal", "lei", str(n), 2020))
-    monkeypatch.setattr(carga, "exigir_nova_captura", proibido)
+    monkeypatch.setattr(carga, "exigir_planalto_0098", proibido)
     monkeypatch.setattr(ambiente, "_offline", proibido)
     monkeypatch.setattr(Orcamento, "permitir", proibido)
     monkeypatch.setattr(Orcamento, "registrar", proibido)
@@ -189,7 +190,7 @@ def test_cai_no_terceiro_e_retoma_sem_duplicar(carga, ambiente, monkeypatch):
     chamadas = []
 
     def captura(work, **kwargs):
-        assert kwargs == {"requested_work_date": "2020-01-01", "fonte": "planalto"}
+        assert kwargs == {"requested_work_date": "2020-01-01", "fonte": "planalto", "rota_0098": True}
         chamadas.append(work.number)
         if len(chamadas) == 3:
             raise SourceUnavailable("planalto:NAVEGADOR_INDISPONIVEL")
@@ -338,9 +339,9 @@ def test_retomada_recusa_captura_invalida(carga, ambiente, monkeypatch, alteraca
 
 
 def test_servico_real_nao_disfarca_politica_como_ausencia(carga, ambiente, monkeypatch):
-    from freoa_verifica.politica_captura import exigir_nova_captura
+    from freoa_verifica.politica_captura import exigir_planalto_0098
 
-    monkeypatch.setattr(carga, "exigir_nova_captura", exigir_nova_captura)
+    monkeypatch.setattr(carga, "exigir_planalto_0098", exigir_planalto_0098)
     semear(ambiente)
     monkeypatch.delenv("FV_OFFLINE")
     r = executar(carga, ambiente)
@@ -454,3 +455,195 @@ def test_sem_reordenar_fila_nem_importar_conector(carga, ambiente, monkeypatch):
     assert "freoa_verifica.transport" not in imports
     assert all(not m.startswith("freoa_verifica.connectors.") or m == "freoa_verifica.connectors.base"
                for m in imports)
+
+
+# Integração 3.4d2: controlador, serviço, conector e orçamento reais.
+
+
+@pytest.fixture
+def rota0098(ambiente, monkeypatch, navegador, proibir_rede):
+    from unittest.mock import Mock
+    from freoa_verifica import transport
+    from freoa_verifica.assistida import automatizada
+    from freoa_verifica.connectors import planalto
+
+    automatizada.config_gravar(ambiente.home, True)
+    browser = Mock(return_value=navegador)
+    http = Mock(side_effect=AssertionError("HTTP direto proibido"))
+    monkeypatch.setattr(transport, "capturar_navegador", browser)
+    monkeypatch.setattr(planalto, "connector_fetch", http)
+    yield ambiente, browser
+    http.assert_not_called()
+    assert proibir_rede == []
+
+
+def semear0098(svc, numero="6404", especie="lei", ano=1976, data="1976-12-15"):
+    svc.conn.execute(
+        "INSERT INTO indice_federal(urn, especie, numero, ano, data, situacao_fonte, "
+        "url_planalto, prioridade) VALUES (?, ?, ?, ?, ?, 'vigente_segundo_a_fonte', ?, 2)",
+        (f"urn:teste:{especie}:{numero}", especie, numero, ano, data,
+         "https://outro.invalid/url-do-indice-nao-deve-ser-usada"))
+    svc.conn.commit()
+
+
+def executar0098(svc):
+    from freoa_verifica import carga as real
+    return executar(real, svc, fase="leis")
+
+
+def test_0098_captura_marca_recibo_e_orcamento(rota0098, monkeypatch):
+    from unittest.mock import Mock
+    from freoa_verifica.store import repo
+
+    svc, browser = rota0098
+    semear0098(svc)
+    o = Orcamento(svc.home / "orcamento.json")
+    permitir, registrar = Mock(wraps=o.permitir), Mock(wraps=o.registrar)
+    monkeypatch.setattr(o, "permitir", permitir)
+    monkeypatch.setattr(o, "registrar", registrar)
+    from freoa_verifica import carga as real
+    r = real.carregar(svc, svc.conn, o, "leis", dormir=lambda _: None)
+    assert (r.capturados, r.retidos, r.pendentes, r.interrompido) == (1, 0, 0, None)
+    cid = svc.conn.execute("SELECT capture_id FROM indice_federal").fetchone()[0]
+    cap = repo.get_capture(svc.conn, cid)
+    assert cap["source_id"] == "planalto"
+    assert cap["modalidade_acesso"] == "navegador_automatizado"
+    assert repo.conferir_recibo_navegador(cap) == browser.return_value.navegador_automatizado
+    browser.assert_called_once()
+    permitir.assert_called_once_with("carga")
+    registrar.assert_called_once_with(200, False)
+    assert "outro.invalid" not in str(browser.call_args)
+
+
+@pytest.mark.parametrize("estado", ["ausente", "desligada", "{", '{"planalto": "true"}',
+                                   '{"planalto": 1}', '{"planalto": true, "extra": false}', '[]'])
+@pytest.mark.parametrize("existente", [False, True])
+def test_0098_pre_voo_recusa_sem_efeitos(rota0098, monkeypatch, estado, existente):
+    from tests.test_politica_planalto_0098 import configurar
+    from freoa_verifica import carga as real
+
+    svc, browser = rota0098
+    semear0098(svc)
+    (svc.home / "navegador-0098.json").unlink()
+    configurar(svc.home, estado)
+    caminho = svc.home / "orcamento.json"
+    if existente:
+        Orcamento(caminho).registrar(200, False)
+    antes = caminho.read_bytes() if existente else None
+    monkeypatch.setattr(Orcamento, "permitir", proibido)
+    monkeypatch.setattr(Orcamento, "registrar", proibido)
+    r = real.carregar(svc, svc.conn, Orcamento(caminho), "leis", dormir=proibido)
+    motivo = ("acervo_legado_sem_nova_captura" if estado in {"ausente", "desligada"}
+              else "CONFIG_NAVEGADOR_INVALIDA")
+    assert (r.interrompido, r.motivo, r.retidos, r.capturados) == ("fonte_indisponivel", motivo, 0, 0)
+    assert marcas(svc) == 0
+    assert svc.conn.execute("SELECT count(*) FROM carga_retencao").fetchone()[0] == 0
+    assert (caminho.read_bytes() if caminho.exists() else None) == antes
+    browser.assert_not_called()
+
+
+def test_0098_outra_obra_retida_e_fila_segue(rota0098):
+    svc, browser = rota0098
+    semear0098(svc, "6500")
+    semear0098(svc)
+    r = executar0098(svc)
+    assert (r.capturados, r.retidos, r.pendentes, r.interrompido) == (1, 1, 0, None)
+    assert r.retencoes[0]["motivo"] == "identidade_do_item_divergente"
+    assert svc.conn.execute("SELECT capture_id FROM indice_federal WHERE numero='6500'").fetchone()[0] is None
+    assert browser.call_count == 2
+    assert "6500" in browser.call_args_list[0].args[0]
+    assert "6404" in browser.call_args_list[1].args[0]
+
+
+@pytest.mark.parametrize("motivo,interrompido", [
+    ("DESAFIO_NAVEGADOR", "disjuntor"),
+    ("NAVEGADOR_INDISPONIVEL", "navegador_indisponivel"),
+    ("STATUS_NAVEGADOR_RECUSADO", "fonte_indisponivel"),
+    ("CONFIG_NAVEGADOR_INVALIDA", "fonte_indisponivel"),
+    ("acervo_legado_sem_nova_captura", "fonte_indisponivel"),
+])
+def test_0098_falha_real_interrompe_sem_reter(rota0098, motivo, interrompido):
+    from freoa_verifica.connectors.base import Unavailable
+
+    svc, browser = rota0098
+    semear0098(svc)
+    semear0098(svc, "6385", data="1976-12-07")
+    browser.side_effect = Unavailable(motivo)
+    r = executar0098(svc)
+    assert (r.interrompido, r.motivo, r.retidos, r.capturados, r.pendentes) == (
+        interrompido, "planalto:" + motivo, 0, 0, 2)
+    assert marcas(svc) == 0
+    assert svc.conn.execute("SELECT count(*) FROM carga_retencao").fetchone()[0] == 0
+    browser.assert_called_once()
+    if motivo == "DESAFIO_NAVEGADOR":
+        permissao = Orcamento(svc.home / "orcamento.json").permitir("carga")
+        assert not permissao.ok
+        assert permissao.motivo == "disjuntor"
+
+
+def test_0098_decreto_sem_regra_nao_usa_url_indice(rota0098):
+    svc, browser = rota0098
+    semear0098(svc, "11129", "decreto", 2022, "2022-07-11")
+    r = executar0098(svc)
+    assert (r.capturados, r.retidos, r.interrompido) == (0, 1, None)
+    assert r.retencoes[0]["motivo"] == "sem_rota"
+    assert marcas(svc) == 0
+    browser.assert_not_called()
+
+
+@pytest.mark.parametrize("host", ["outro.invalid", "portaldalegislacao.presidencia.gov.br"])
+def test_0098_outro_host_retido_sem_marca(carga, ambiente, monkeypatch, host):
+    semear(ambiente, 1)
+
+    def captura(work, **kw):
+        body = ("<html><h1>LEI Nº 1, DE 1 DE JANEIRO DE 2020</h1>"
+                "<p>Art. 1º Texto sintético para testar recusa de host.</p></html>").encode()
+        rw = ambiente.indexar_obra(
+            source_id="planalto", work_key=work, document=parse_planalto(body), body=body,
+            url=f"https://{host}/ccivil_03/leis/l1.htm", fetched_at="2026-12-01T00:00:00+00:00",
+            work_date="2020-01-01", content_type="text/html; charset=utf-8")
+        ambiente.conn.commit()
+        return rw
+
+    monkeypatch.setattr(ambiente, "_capture_work", captura)
+    r = executar(carga, ambiente)
+    assert (r.capturados, r.retidos, marcas(ambiente)) == (0, 1, 0)
+    assert r.retencoes[0]["motivo"] == "fonte_nao_planalto"
+
+
+def test_0098_fase_completa_config_desligada(ambiente, monkeypatch, capsys):
+    from freoa_verifica.assistida import automatizada
+
+    semear(ambiente)
+    for n in (1, 2):
+        capturar(ambiente, WorkKey("federal", "lei", str(n), 2020))
+    automatizada.config_gravar(ambiente.home, False)
+    caminho = ambiente.home / "orcamento_planalto.json"
+    Orcamento(caminho).registrar(200, False)
+    antes = caminho.read_bytes()
+    monkeypatch.setattr(Orcamento, "permitir", proibido)
+    monkeypatch.setattr(Orcamento, "registrar", proibido)
+    monkeypatch.setattr(Verifica, "_capture_work", proibido)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--home", str(ambiente.home), "acervo", "carregar", "--fase", "nucleo", "--json"])
+    assert exc.value.code == 0
+    assert json.loads(capsys.readouterr().out)["interrompido"] is None
+    assert caminho.read_bytes() == antes
+    assert marcas(ambiente) == 2
+
+
+def test_0098_imports_sem_transporte_nem_conector_concreto():
+    import ast
+    from pathlib import Path
+    from freoa_verifica import carga as real
+
+    tree = ast.parse(Path(real.__file__).read_text(encoding="utf-8"))
+    nomes = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            nomes.extend(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            nomes.extend(f"{node.module}.{a.name}" for a in node.names)
+    assert not any(n == "freoa_verifica.transport" or n.startswith("freoa_verifica.transport.") for n in nomes)
+    assert all(not n.startswith("freoa_verifica.connectors.") or n.startswith("freoa_verifica.connectors.base.")
+               for n in nomes)
