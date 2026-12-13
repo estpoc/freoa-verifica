@@ -204,11 +204,19 @@ def test_ast_independe_do_local_dos_testes(monkeypatch, tmp_path):
 def test_ast_marcador_privado_e_politica_preservada():
     raiz = Path(freoa_verifica.__file__).resolve().parent
     declaracoes = []
+    chamadas = []
     for arquivo in raiz.rglob("*.py"):
         tree = ast.parse(arquivo.read_text(encoding="utf-8-sig"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                assert not any(k.arg == "rota_0098" for k in node.keywords), arquivo
+                if any(k.arg == "rota_0098" for k in node.keywords):
+                    donos = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                             and node in ast.walk(n)]
+                    chamadas.append((arquivo.relative_to(raiz).as_posix(), [n.name for n in donos]))
+                    assert isinstance(node.func, ast.Attribute) and node.func.attr == "_capture_work"
+                    kw = {k.arg: k.value for k in node.keywords}
+                    assert isinstance(kw["rota_0098"], ast.Constant) and kw["rota_0098"].value is True
+                    assert isinstance(kw.get("fonte"), ast.Constant) and kw["fonte"].value == "planalto"
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 args = node.args
                 if any(a.arg == "rota_0098" for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]):
@@ -216,6 +224,7 @@ def test_ast_marcador_privado_e_politica_preservada():
                     assert "rota_0098" in [a.arg for a in args.kwonlyargs]
             if arquivo.name == "politica_captura.py" and isinstance(node, ast.Attribute):
                 assert node.attr not in {"environ", "getenv"}
+    assert chamadas == [("carga.py", ["_capturar"])]
     assert declaracoes == [("service.py", "_capture_work")]
     assert politica_captura.LEGIS_NOVA_CAPTURA == frozenset(politica_captura.LEGIS_CONNECTORS) - {"planalto"}
     with pytest.raises(Unavailable, match=FECHADA):

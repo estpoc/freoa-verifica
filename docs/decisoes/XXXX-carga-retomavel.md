@@ -62,7 +62,7 @@ mais o patch de `efa6340`, aplicado sem conflito e sem escrita em `.git`.
 Somente leitura interrompe com `interrompido="offline"`, `motivo="offline"`
 antes da retomada local, sem escrita. Nos demais serviços, a retomada local
 precede o pré-voo. Só havendo item a tentar, antes da primeira permissão,
-a carga consulta o modo offline e depois `exigir_nova_captura("planalto")`.
+a carga consulta o modo offline e depois `exigir_planalto_0098(svc.home)` (3.4d2).
 Offline interrompe com o mesmo motivo; política recusada interrompe como
 `fonte_indisponivel`, com o motivo da política. Nenhum dos dois consome ou
 registra orçamento, espera, retém ou marca o item da tentativa. Fase completa
@@ -79,8 +79,9 @@ A tabela fechada inclui `IDENTIDADE_NAO_DECLARADA`: retém com motivo
 o item e segue a fila. Motivo desconhecido continua interrompendo.
 `None` após pré-voo aprovado continua retenção `sem_rota`.
 
-A rota do Planalto fica fechada pela política até a Task 3.4d. A carga em
-home real com item pendente sai com `fonte_indisponivel` e exit 2, conforme
-decisão do Fable de 12/12/2026. Serviço e política não foram alterados.
+A Task 3.4d2 liga a carga ao portão privado da 3.4d1: configuração 0098
+válida e ligada no home abre a rota, com `fonte="planalto", rota_0098=True`.
+Configuração ausente, desligada ou inválida interrompe antes do orçamento
+com `fonte_indisponivel` e exit 2. Serviço e política não mudam nesta ligação.
 Os testes de captura usam dublês, sem rede e com home temporário; não provam
 disponibilidade da rota real nem representam aprovação D5.

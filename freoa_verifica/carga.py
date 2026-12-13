@@ -15,7 +15,7 @@ from freoa_verifica.aliases import WorkKey
 from freoa_verifica.connectors.base import Unavailable, sob_guarda
 from freoa_verifica.identity import IdentityMismatch, validate_identity
 from freoa_verifica.parsers.model import document_from_dict
-from freoa_verifica.politica_captura import exigir_nova_captura
+from freoa_verifica.politica_captura import exigir_planalto_0098
 from freoa_verifica.store import blobs, repo
 from freoa_verifica.verify import SourceAmbiguous, SourceUnavailable
 
@@ -47,11 +47,11 @@ def _capturar(svc, item):
     virar None/sem_rota e retenção. Não se habilita a rota por efeito da carga.
     """
     try:
-        exigir_nova_captura("planalto")
+        exigir_planalto_0098(svc.home)
     except Unavailable as exc:
         raise SourceUnavailable(exc.reason, [{"fonte": "planalto", "motivo": exc.reason,
                                                **exc.classificacao()}]) from exc
-    return svc._capture_work(_chave(item), requested_work_date=item.data, fonte="planalto")
+    return svc._capture_work(_chave(item), requested_work_date=item.data, fonte="planalto", rota_0098=True)
 
 
 def _home(conn):
@@ -230,7 +230,7 @@ def carregar(svc, conn, orcamento, fase, ate=None, *, limite=None, dormir=time.s
                 interrompido = motivo = "offline"
                 break
             try:
-                exigir_nova_captura("planalto")
+                exigir_planalto_0098(svc.home)
             except Unavailable as exc:
                 interrompido, motivo = "fonte_indisponivel", exc.reason
                 break
