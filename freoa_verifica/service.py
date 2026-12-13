@@ -1061,7 +1061,25 @@ class Verifica:
         try:
             if not saved or not saved["model_json"] or not saved["events_json"]:
                 raise ValueError("modelo ausente")
-            doc = document_from_dict(json.loads(saved["model_json"]))
+            model = json.loads(saved["model_json"])
+            if isinstance(model, dict) and model.get("profile") in {"planalto", "cvm_docx"}:
+                # XXXX / 3.5az: o título legado pode ser uma remissão, não a epígrafe.
+                # Confira antes de desserializar: versão ausente também exige releitura.
+                profile = model["profile"]
+                version = model.get("parser_version")
+                pattern = r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})"
+                if profile == "cvm_docx":
+                    pattern += r"-cvm-editorial([0-9]{1,9})"
+                match = re.fullmatch(pattern, version) if isinstance(version, str) else None
+                parts = tuple(map(int, match.groups())) if match else ()
+                compatible = (parts >= (1, 2, 10) if profile == "planalto" else
+                              len(parts) == 4 and parts[:3] >= (1, 2, 12) and parts[3] >= 5)
+                if not compatible:
+                    reason = f"{profile}_modelo_requer_reprocessamento"
+                    raise SourceUnavailable(reason, [
+                        {"fonte": "planalto" if profile == "planalto" else "cvm_normas",
+                         "resultado": "indisponivel", "motivo": reason, "categoria": None}])
+            doc = document_from_dict(model)
             events = json.loads(saved["events_json"])
             if not isinstance(events, dict) or set(events) != {p.path for p in doc.provisions}:
                 raise ValueError("eventos ausentes")
