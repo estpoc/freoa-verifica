@@ -706,9 +706,18 @@ def _number_from_match(m: re.Match[str], kind: str) -> str:
 # Decisões / súmulas / temas / processo
 # ---------------------------------------------------------------------------
 
-_DECISION_CLASSES = (
-    r"(?:AgInt\s+no\s+)?(?:AREsp|REsp|EREsp|ARE|RE|ADI|ADC|ADPF|HC|MS|Rcl|AI)"
-)
+# Classe completa, com a cadeia de recursos internos ("EDcl nos EDcl no AgInt no AREsp"): cada nível é um julgado
+# próprio, e a leitura não pode ficar com o fim da cadeia (o julgado principal). `AR` só em maiúsculas.
+_CLASSES_BASE = r"(?:AREsp|REsp|EREsp|ARE|RE|ADI|ADC|ADPF|HC|MS|Rcl|AI|(?-i:AR))"
+_CLASSES_NIVEL = r"(?:EDcl|AgInt|AgRg|EDv|AREsp|REsp|EREsp|ARE|RE)"
+_DECISION_CLASSES = rf"(?:{_CLASSES_NIVEL}\s+n[oa]s?\s+)*{_CLASSES_BASE}"
+
+
+def classe_chave(value: str | None) -> str:
+    """Chave de comparação de classe: sem acento, caixa nem espaços, e com no/nos/na/nas uniformizados
+    ("EDcl no EDcl no REsp" casa "EDcl nos EDcl no REsp"). A preposição é grafia, não nível da cadeia."""
+    sem_acento = "".join(c for c in unicodedata.normalize("NFKD", value or "") if not unicodedata.combining(c))
+    return "".join("no" if t in {"no", "nos", "na", "nas"} else t for t in sem_acento.lower().split())
 
 _DECISION_RE = re.compile(
     rf"\b({_DECISION_CLASSES})\s*(?:n\.?[º°o]?\.?\s*)?([\d.]+)"
@@ -858,16 +867,11 @@ _FALSE_FRIENDS = re.compile(
 
 
 def _court_of_class(cls: str) -> str:
-    c = cls.upper().replace(" ", "")
-    if c.startswith("AGINT"):
-        c = re.sub(r"^AGINTNO", "", c)
-    stj = {"RESP", "ARESP", "ERESP", "AGINTNOARESP", "AGINTNORESP"}
+    # O tribunal se lê pela classe-base, o fim da cadeia ("EDcl no AgInt no AREsp" -> AREsp).
+    base = (cls.split() or [""])[-1].upper()
+    stj = {"RESP", "ARESP", "ERESP"}
     stf = {"RE", "ARE", "ADI", "ADC", "ADPF", "HC", "MS", "RCL", "AI"}
-    base = c
-    for prefix in ("AGINTNO",):
-        if base.startswith(prefix):
-            base = base[len(prefix) :]
-    if base in stj or c in stj:
+    if base in stj:
         return "stj"
     if base in stf:
         return "stf"

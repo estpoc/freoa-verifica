@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from freoa_verifica.citation import classe_chave
 from freoa_verifica.connectors.base import (
     Candidate,
     CandidateList,
@@ -386,12 +387,15 @@ class StjConnector(Connector):
                 hits = []
                 for row in rows:
                     item = json.loads(row[0])
-                    cls = str(item.get('siglaClasse') or '').upper()
+                    cls = classe_chave(str(item.get('siglaClasse') or ''))
                     num = re.sub(r'\D','',str(item.get('numeroProcesso') or ''))
                     requested = re.sub(r'\D','',str(key['numero']))
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
-                    if cls == str(key['classe']).upper() and num == requested and (not key.get('uf') or uf == str(key['uf']).upper()):
+                    if cls == classe_chave(str(key['classe'])) and num == requested and (not key.get('uf') or uf == str(key['uf']).upper()):
                         hits.append(str(item.get('id') or item.get('numeroDocumento')))
+                # Todas as correspondências da classe completa e do número ficam em `ultimos_acertos`: o serviço
+                # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
+                self.ultimos_acertos = list(hits)
                 if len(hits) != 1:
                     return None
                 key = hits[0]

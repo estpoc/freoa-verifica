@@ -159,14 +159,26 @@ class TcuConnector(Connector):
                     if it.get("key") == key_s:
                         return _cand(self.id, it)
             return None
-        # numero/ano
+        # numero/ano: o número recomeça por colegiado, então número e ano não individualizam o acórdão. Reúne TODAS
+        # as correspondências da varredura (em `ultimos_acertos`) e só devolve candidato se houver exatamente uma;
+        # varredura que termina no limite sem esgotar a lista é indisponibilidade, nunca "não encontrado".
         m = re.match(r"(\d+)/(\d{4})", key_s)
         if m:
             num, ano = m.group(1), m.group(2)
-            for inicio in range(0, 200, 50):
-                for it in self._page(inicio=inicio, quantidade=50):
+            acertos: list[Candidate] = []
+            inicio = 0
+            while True:
+                if inicio >= MAX_SCAN:
+                    raise Unavailable("tcu_resolucao_incompleta_limite_de_varredura")
+                lote = self._page(inicio=inicio, quantidade=MAX_QUANTIDADE)
+                for it in lote:
                     if str(it.get("numeroAcordao")) == num and str(it.get("dataSessao") or "")[-4:] == ano:
-                        return _cand(self.id, it)
+                        acertos.append(_cand(self.id, it))
+                if len(lote) < MAX_QUANTIDADE:
+                    break
+                inicio += len(lote)
+            self.ultimos_acertos = acertos
+            return acertos[0] if len(acertos) == 1 else None
         return None
 
     def fetch(self, candidate: Candidate) -> Response:
