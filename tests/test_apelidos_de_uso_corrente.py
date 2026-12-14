@@ -206,6 +206,17 @@ ENTRADAS_DE_INTERFERENCIA = [
 ]
 
 
+# Decisão 0102, R-A: lista fechada de rebaixamentos com opt-in ligado.
+REBAIXADAS_PELA_0102 = [
+    'art. 4º do ECA, art. 5º do CPC',
+    'art. 5º do CPC: “Leia a CLT agora.”',
+    'art. 5º da Lei nº 8.069/1990, c/c art. 4º do ECA',
+    'art. 1º do CPC e art. 2º do Código Penal',
+    'art. 186 do Código Civil, ECA, art. 4º',
+    'art. 5º da Constituição Federal, CLT, art. 7º',
+]
+
+
 @pytest.mark.parametrize("texto", ENTRADAS_DE_INTERFERENCIA)
 def test_apelido_novo_nao_altera_nada_do_que_o_extrator_de_sempre_emite(texto):
     base = extract(texto, apelidos_novos=False)
@@ -214,9 +225,19 @@ def test_apelido_novo_nao_altera_nada_do_que_o_extrator_de_sempre_emite(texto):
     assert all(c.apelido_novo for c in extract(texto) if c not in base)
     a_base = parse_one(texto)
     if base and not (len(base) == 1 and base[0].path is None and a_base.apelido_novo):
+        import dataclasses
+
         from freoa_verifica.citation import _extract_base
 
-        assert a_base == max(_extract_base(texto.strip()), key=lambda c: c.span[1] - c.span[0])
+        esperada = max(_extract_base(texto.strip()), key=lambda c: c.span[1] - c.span[0])
+        assert _citation.parse_one(texto, apelidos_novos=False) == esperada
+        assert (a_base != esperada) == (texto in REBAIXADAS_PELA_0102)
+        if texto not in REBAIXADAS_PELA_0102:
+            assert a_base == esperada
+        else:
+            assert dataclasses.replace(a_base, confidence=esperada.confidence, flags=esperada.flags) == esperada
+            assert esperada.confidence == "exata" and a_base.confidence == "provavel"
+            assert a_base.flags and set(a_base.flags) <= _citation.FLAGS_COBERTURA
 
 
 

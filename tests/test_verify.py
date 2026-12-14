@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from freoa_verifica.aliases import WorkKey
@@ -15,6 +17,107 @@ LSA_KEY = WorkKey("federal", "lei", "6404", 1976)
 RCVM160_KEY = WorkKey("cvm", "resolucao", "160", 2022)
 WORK_DATE_LSA = "1976-12-15"
 WORK_DATE_RCVM160 = "2022-07-13"
+
+
+@pytest.mark.parametrize("apelidos", [False, True])
+@pytest.mark.parametrize("padding", ["", "  "])
+@pytest.mark.parametrize("persistir", [False, True])
+def test_r2_lista_eca_nao_verifica_texto_so_do_primeiro(tmp_path, apelidos, padding, persistir):
+    from hashlib import sha256
+
+    from freoa_verifica.verify import ResolvedWork
+
+    # Sintética, gerada aqui em memória para isolar a guarda de confiança;
+    # não representa captura oficial nem prova o conteúdo real do ECA.
+    body = (
+        b'<html><head><title>Lei 8.069/1990</title></head><body>'
+        b'<p>LEI 8.069, DE 13 DE JULHO DE 1990</p>'
+        b'<p>Art. 3. Texto sintetico primeiro.</p><p>Art. 4. Texto sintetico segundo.</p></body></html>'
+    )
+    document = parse_planalto(body)
+    assert {p.path for p in document.provisions} >= {'art3', 'art4'}
+    resolver = MemoryResolver()
+    resolver.add(ResolvedWork(
+        work_id='sintetica-eca', work_key=WorkKey('federal', 'lei', '8069', 1990),
+        document=document, work_date='1990-07-13', capture_id='sintetica',
+        sha256=sha256(body).hexdigest(), url='https://www.planalto.gov.br/sintetica',
+        fetched_at='2026-12-01T00:00:00Z', quarantined=False,
+    ))
+    trecho = document.provision('art3').current_text()
+    control = verificar('art. 3º da Lei nº 8.069/1990', trecho=trecho, resolver=resolver, persistir=False)
+    assert control.identity.status == 'verified', control.identity
+    assert control.text.status == 'verified'
+    conn = connect(tmp_path / 'r2.sqlite3')
+    try:
+        result = verificar(
+            f'{padding}arts. 3º e 4º da Lei nº 8.069/1990{padding}', trecho=trecho,
+            resolver=resolver, repo=conn, persistir=persistir, apelidos_novos=apelidos,
+        )
+        assert result.identity.status == 'unknown'
+        assert result.identity.reason_code == 'ASSOCIACAO_REQUER_CONFERENCIA'
+        assert result.text.status == 'not_assessed'
+        if persistir:
+            saved = json.loads(conn.execute('SELECT result_json FROM run WHERE id=?', (result.run_id,)).fetchone()[0])
+            assert saved['identity']['status'] == 'unknown'
+            assert saved['text']['status'] == 'not_assessed'
+        else:
+            assert result.run_id is None
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("dispositivo", [
+    "art. 62, inciso I e II, alínea a",
+    "art. 109, inciso iI",
+    "art. 109, iI",
+    "art. 109, lXxViIi",
+    "art. 100, I, C, alínea a",
+    "art. 137, III, C, alínea a",
+    "art. 188, I, C, alínea a",
+    "art. 206, I, C, alínea a",
+])
+@pytest.mark.parametrize("persistir", [False, True])
+def test_residuo_d5_r2_nao_confirma_com_captura_real(env, dispositivo, persistir):
+    conn, resolver, _, _ = env
+    result = verificar(
+        f"{dispositivo}, da Lei 6.404/1976", repo=conn,
+        resolver=resolver, persistir=persistir,
+    )
+    assert result.identity.status != "verified"
+    assert result.identity.reason_code == "ASSOCIACAO_REQUER_CONFERENCIA"
+    assert result.text.status == "not_assessed"
+    assert result.temporal.status == "unknown"
+    if persistir:
+        row = conn.execute("SELECT result_json FROM run WHERE id=?", (result.run_id,)).fetchone()
+        saved = json.loads(row[0])
+        assert saved["identity"]["status"] == "unknown"
+        assert saved["text"]["status"] == "not_assessed"
+        assert saved["temporal"]["status"] == "unknown"
+    else:
+        assert result.run_id is None
+
+
+@pytest.mark.parametrize("dispositivo", [
+    "art. 62, inciso I, alínea a", "art. 109, inciso II",
+])
+def test_controle_d5_r2_confirma_dispositivo_com_captura_real(env, dispositivo):
+    _, resolver, _, _ = env
+    result = verificar(
+        f"{dispositivo}, da Lei 6.404/1976", resolver=resolver, persistir=False,
+    )
+    assert result.identity.status == "verified"
+    assert result.identity.reason_code == "OBRA_E_CAMINHO_OK"
+
+
+@pytest.mark.parametrize('persistir', [False, True])
+def test_r5_prosa_sem_atomo_preserva_confronto(env, persistir):
+    conn, resolver, _, _ = env
+    simple = 'art. 109, inciso II, da Lei 6.404/1976'
+    a = verificar(simple, resolver=resolver, repo=conn, persistir=persistir)
+    b = verificar('zebra ' + simple, resolver=resolver, repo=conn, persistir=persistir)
+    assert a.identity == b.identity
+    assert a.text == b.text
+    assert a.temporal == b.temporal
 
 
 @pytest.fixture

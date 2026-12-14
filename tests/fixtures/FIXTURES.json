@@ -1015,6 +1015,14 @@
   "url": "synthetic://challenge",
   "url_final": "synthetic://challenge"
  },
+ "citacao_0102_baseline": {
+  "bytes": 2676027,
+  "categoria": "sintetica",
+  "file": "citacao_0102_baseline.json",
+  "gerador": "tests/gerar_linha_de_base_citacao.py:gerar",
+  "proposito": "0102 T4: monotonicidade de confiança, obra e caminho contra origin/main",
+  "sha256": "9f9ffe26a0650a610001d8479b78854ee20f0b8cba800247bb4ebe22b1a26061"
+ },
  "cvm_decisoes_feed": {
   "bytes": 16528,
   "capturado_em": "2026-10-17T21:40:07.253455+00:00",

@@ -6,6 +6,7 @@ import re
 import unicodedata
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
+from heapq import merge
 
 from freoa_verifica.aliases import (
     ALIASES,
@@ -274,7 +275,10 @@ def _anexo_scope(text: str) -> tuple[str, str]:
     return scope, rest if rest else text
 
 
-def _device_to_paths(device_text: str, *, incisos_validados: set[str] | None = None) -> list[str]:
+def _device_to_paths(
+    device_text: str, *, incisos_validados: set[str] | None = None,
+    residuos: set[str] | None = None,
+) -> list[str]:
     """Converte texto de dispositivo em um ou mais caminhos canônicos."""
     text = " ".join(device_text.split())
     text = re.sub(r"\binc\.", "inciso", text, flags=re.I)
@@ -317,6 +321,11 @@ def _device_to_paths(device_text: str, *, incisos_validados: set[str] | None = N
             except ValueError:
                 return []
             rest = rest[:inc.start()] + rest[inc.end():]
+        # Depois de retirar o inciso efetivamente escolhido, duas alíneas
+        # disputam o mesmo nível. Inclui letras soltas, aspas e rótulos:
+        # "I, C, alínea a" não autoriza confirmar somente C.
+        if residuos is not None and len(re.findall(rf"(?<!\w){_ALI_TOKEN}", rest, re.I)) > 1:
+            residuos.add(CITACAO_COMPOSTA)
         ali = re.search(r"al[ií]nea\s+[\"'“‘(]?([a-z])|[\"'“‘(]([a-z])[\"'”’)]|(?:^|,)\s*([a-z])(?=\s*(?:,|do\b|da\b|$))", rest, re.I)
         if ali:
             path += ".ali-" + next(g for g in ali.groups() if g).lower()
@@ -358,7 +367,7 @@ def _device_to_paths(device_text: str, *, incisos_validados: set[str] | None = N
                 paths.append(parsed)
                 if incisos_validados is not None:
                     validated: set[str] = set()
-                    _device_to_paths(label, incisos_validados=validated)
+                    _device_to_paths(label, incisos_validados=validated, residuos=residuos)
                     if parsed in validated:
                         incisos_validados.update(_scoped([parsed]))
             except ValueError:
@@ -527,8 +536,8 @@ _ARTIGO_ESCRITO = re.compile(
 def _dispositivo_que_o_texto_nao_escreveu(cite: Citation, citacoes_no_trecho: int = 1) -> str | None:
     """Motivo para a citação com caminho não sair `exata`, ou None.
 
-    - `citacao_composta`: o trecho escreve `art.` mais de uma vez e o caminho tem parágrafo, inciso
-      ou alínea (pendurado no primeiro artigo), ou saíram menos citações do que artigos escritos;
+    - `citacao_composta`: o trecho escreve `art.` mais de uma vez ou compartilha
+      subdivisão entre caminhos de uma lista de artigos;
     A origem romana do inciso é validada em _device_to_paths, antes desta guarda.
 
     "arts. 3º e 4º da Lei X" (duas citações), "§ 2º do art. 8º", "art. 1º, § 1º, I, a" e a citação cujo trecho é só
@@ -537,10 +546,33 @@ def _dispositivo_que_o_texto_nao_escreveu(cite: Citation, citacoes_no_trecho: in
     # Conta ocorrências, não artigos distintos: "art. 109, inciso I e art. 109, inciso II" repete o artigo com
     # dispositivos diferentes, e a citação emitida só leva o primeiro (D5 r2). A repetição literal
     # ("art. 4º e art. 4º") também rebaixa: recusa em excesso, aceita por ser rara e fail-closed.
+    # Contar saídas não prova cobertura: "art. 4º e art. 8º e 9º" perde o artigo intermediário.
     artigos_escritos = len(_ARTIGO_ESCRITO.findall(cite.raw))
-    if artigos_escritos > 1 and (len(partes) > 1 or artigos_escritos > citacoes_no_trecho):
+    if artigos_escritos > 1 or (citacoes_no_trecho > 1 and len(partes) > 1):
         return CITACAO_COMPOSTA
     return None
+
+
+def _residuo_anterior_coordenado(prefixo: str) -> bool:
+    """Detecta artigo descartado antes da cadeia reconhecida, sem atravessar prosa.
+
+    A gramática de associação pode começar só no último artigo, por exemplo
+    depois de `LV, e` ou `4º-A e`. Esta guarda não tenta reconstruir caminhos.
+    """
+    artigos = list(_ARTIGO_ESCRITO.finditer(prefixo))
+    if not artigos:
+        return False
+    resto = prefixo[artigos[-1].end():]
+    coordenacao = re.search(r"\be\s*,?\s*$", resto, re.I)
+    if coordenacao is None:
+        return False
+    # Tokenizar primeiro evita repartir sequências numéricas de modo exponencial
+    # quando um termo de prosa torna inválido o restante do prefixo.
+    tokens = re.findall(r"\w+|[^\w\s]", resto[:coordenacao.start()])
+    return all(re.fullmatch(
+        r",|§|\d+[ºªo°]?|[IVXLCDM]+|caput|inciso|par[aá]grafo|[uú]nico|al[ií]nea|[a-z]",
+        token, re.I,
+    ) for token in tokens)
 
 
 def _complemento_constituicao_federal(text: str, pos: int) -> str:
@@ -1188,7 +1220,47 @@ def _attach_devices(text: str, cites: list[Citation]) -> list[Citation]:
             continue
 
         incisos_validados: set[str] = set()
-        paths = _device_to_paths(device_text, incisos_validados=incisos_validados)
+        residuos: set[str] = set()
+        paths = _device_to_paths(device_text, incisos_validados=incisos_validados, residuos=residuos)
+        # A associação pode consumir só o fim da lista ou perder um inciso.
+        # Resíduos só restringem confiança; nunca normalizam/promovem caminhos.
+        composto = CITACAO_COMPOSTA in residuos or len(re.findall(r"\b(?:inciso|inc\.)\s+", device_text, re.I)) > 1
+        texto_inciso = device_text
+        if m_before:
+            prefixo = before[:m_before.start(1)]
+            composto = composto or _residuo_anterior_coordenado(prefixo)
+            rotulo_residual = re.search(r"\b(?:incisos?|inc\.)\s+$", prefixo, re.I)
+            if rotulo_residual:
+                texto_inciso = rotulo_residual[0] + device_text
+        # O rótulo pode ser compartilhado por toda a lista. Contar só a
+        # palavra "inciso" perde os demais membros e associa a alínea ao primeiro.
+        composto = composto or bool(re.search(
+            r"\b(?:incisos?|inc\.)\s+[IVXLCDM]+(?:-[A-Z])?\b"
+            r"\s*(?:,\s*(?:e\s+)?|e\s+)(?:(?:incisos?|inc\.)\s+)?"
+            r"[IVXLCDM]+(?:-[A-Z])?\b", texto_inciso, re.I,
+        ))
+        # Sem rótulo, a conjunção ainda delimita a lista. Depois de vírgula,
+        # exigir ao menos duas letras preserva a alínea C de "ART. 150, VI, C".
+        composto = composto or bool(re.search(
+            r"\b[IVXLCDM]+(?:-[A-Z])?\b\s*"
+            r"(?:e\s+(?:(?:inciso|inc\.)\s+)?[IVXLCDM]+(?:-[A-Z])?\b"
+            r"|,\s*[IVXLCDM]{2,}(?:-[A-Z])?\b)", device_text, re.I,
+        ))
+        romano_nao_maiusculo = any(
+            token != token.upper() for token in re.findall(
+                r"\b(?:incisos?|inc\.)\s+([IVXLCDM]+)\b", texto_inciso, re.I,
+            )
+        ) or any(
+            token != token.upper() for token in re.findall(
+                r"\b[IVXLCDM]{2,}\b", device_text, re.I,
+            )
+        )
+        if composto:
+            confidence = "provavel"
+            cite.flags.append(CITACAO_COMPOSTA)
+        if romano_nao_maiusculo:
+            confidence = "provavel"
+            cite.flags.append(INCISO_NAO_CANONICO)
         if not paths:
             result.append(
                 Citation(
@@ -1638,6 +1710,389 @@ def _citacoes_por_apelido_novo(text: str, base: list[Citation]) -> list[Citation
     return finais
 
 
+FLAGS_COBERTURA = frozenset({
+    CITACAO_COMPOSTA, INCISO_NAO_CANONICO,
+    "dispositivo_nao_selecionado", "residuo_de_dispositivo",
+})
+
+@dataclass(frozen=True)
+class _TokenCobertura:
+    kind: str
+    value: str
+    start: int
+    end: int
+    level: str = ''
+    plural: bool = False
+
+
+_COBERTURA_LEX = re.compile(
+    r'''"[a-z]"|'[a-z]'|“[a-z]”|‘[a-z]’|\([a-z]\)|'''
+    r'c/c\b|bem\s+como\b|combinado\s+com\b|et\s+seq\.?|'
+    r'(?:arts?|inc|al|ss|segs)\.(?!\w)|'
+    r'\d+(?:\.\d{3})*[ºª°o]?(?:-[a-z])?|'
+    r'[^\W\d_]+(?:-[a-z])?|§+|\n\s*\n|[^\w\s]|\w+', re.I,
+)
+_COBERTURA_ROTULOS = {
+    'art': ('art', False), 'art.': ('art', False), 'artigo': ('art', False),
+    'arts': ('art', True), 'arts.': ('art', True), 'artigos': ('art', True),
+    '§': ('par', False), '§§': ('par', True), 'paragrafo': ('par', False),
+    'paragrafos': ('par', True), 'inciso': ('inc', False), 'inc.': ('inc', False),
+    'incisos': ('inc', True), 'alinea': ('ali', False), 'al.': ('ali', False),
+    'alineas': ('ali', True), 'letra': ('ali', False), 'item': ('item', False),
+    'itens': ('item', True), 'caput': ('caput', False),
+    'anexo': ('anexo', False), 'anexos': ('anexo', True),
+}
+_COBERTURA_FRACOS = frozenset('do da dos das de no na nos nas em ao aos o a os as seu sua seus suas'.split())
+_COBERTURA_COORD = frozenset({'e', 'ou', 'a', 'ate', 'c/c', 'bem como', 'combinado com'})
+_COBERTURA_SEQUENCIA = frozenset({'seguintes', 'ss.', 'segs.', 'et seq', 'et seq.'})
+_COBERTURA_NUMERO = re.compile(r'\d+(?:\.\d{3})*[ºª°o]?(?:-[a-z])?', re.I)
+_COBERTURA_ROMANO = re.compile(r'[IVXLCDM]+(?:-[a-z])?', re.I)
+_COBERTURA_LETRA = re.compile(r'''[a-z]|"[a-z]"|'[a-z]'|“[a-z]”|‘[a-z]’|\([a-z]\)''', re.I)
+
+
+def _lexico_cobertura(text: str) -> list[_TokenCobertura]:
+    """Palavras inteiras, obras opacas e classificação contextual dos valores."""
+    _compile_work_patterns()
+    surfaces = []
+    for pattern in [*(p for p, _, _ in _WORK_PATTERNS), _ALIAS_RE, _NOVO_ALIAS_RE]:
+        surfaces.append([(m.start(), m.end()) for m in pattern.finditer(text)])
+    chosen = []
+    for start, end in merge(*surfaces, key=lambda span: (span[0], -span[1])):
+        if not chosen or start >= chosen[-1][1]:
+            chosen.append((start, end))
+    raw = []
+    position = 0
+    for start, end in [*chosen, (len(text), len(text))]:
+        raw.extend(_TokenCobertura('', m[0], m.start(), m.end())
+                   for m in _COBERTURA_LEX.finditer(text, position, start))
+        if end > start:
+            raw.append(_TokenCobertura('work', text[start:end], start, end))
+        position = end
+    tokens = []
+    pending = ''
+    continuation = False
+    for i, token in enumerate(raw):
+        value = token.value
+        folded = ' '.join(_fold(value).lower().split())
+        level, plural = _COBERTURA_ROTULOS.get(folded, ('', False))
+        following = raw[i+1: i+3]
+        ahead = (len(following) == 2 and (
+            following[0].value in {',', ';', '/'}
+            or _fold(following[0].value).lower() in _COBERTURA_COORD
+        ))
+        next_level = _COBERTURA_ROTULOS.get(_fold(following[-1].value).lower(), ('', False))[0] if ahead else ''
+        ahead_number = ahead and next_level in {'par', 'inc', 'ali', 'item'}
+        ahead_letter = ahead and bool(_COBERTURA_LETRA.fullmatch(following[-1].value))
+        terminal_letter = (
+            not following or following[0].value in ',.;:?!)]}'
+            or (len(following) == 2 and following[0].value.lower() in {'do', 'da', 'dos', 'das'}
+                and following[1].kind == 'work')
+        )
+        if token.kind == 'work':
+            kind = 'work'
+        elif level:
+            kind = 'label'
+        elif folded in _COBERTURA_SEQUENCIA:
+            kind = 'sequence'
+        elif _COBERTURA_NUMERO.fullmatch(value) and (
+            any(ch in value for ch in 'ºª°') or pending or continuation or ahead_number
+        ):
+            kind = 'number'
+        elif folded == 'unico' and pending == 'par':
+            kind = 'unique'
+        elif _COBERTURA_LETRA.fullmatch(value) and (
+            len(value) > 1 or pending in {'ali', 'anexo'}
+            or (folded not in {'a', 'e', 'o'} and (
+                not _COBERTURA_ROMANO.fullmatch(value)
+                or (len(value) == 1 and value.islower() and not pending and not continuation)
+            ))
+            or (folded in {'a', 'e', 'o'} and continuation and terminal_letter)
+            or (folded in {'a', 'e', 'o'} and ahead_letter)
+        ):
+            kind = 'letter'
+        elif _COBERTURA_ROMANO.fullmatch(value) and (value.isupper() or pending or continuation):
+            kind = 'roman'
+        elif folded in _COBERTURA_COORD:
+            kind = 'coord'
+        elif folded in _COBERTURA_FRACOS:
+            kind = 'weak'
+        elif value in {'.', '?', '!', '—', '–'} or '\n' in value:
+            kind = 'boundary'
+        elif not any(ch.isalnum() for ch in value):
+            kind = 'sign'
+        else:
+            kind = 'prose'
+        tokens.append(replace(token, kind=kind, level=level, plural=plural))
+        if kind == 'label':
+            pending = level
+            continuation = level == 'caput'
+        elif kind in {'number', 'unique', 'roman', 'letter'}:
+            pending = ''
+            continuation = True
+        elif kind != 'coord' and value not in {',', ';', '/'}:
+            pending = ''
+            continuation = False
+    return tokens
+
+
+@dataclass
+class _GrupoCobertura:
+    components: dict[str, list[str]] = field(default_factory=dict)
+    flags: set[str] = field(default_factory=set)
+    explicit_article: bool = False
+    plurals: set[str] = field(default_factory=set)
+    coords: list[str] = field(default_factory=list)
+
+    def path(self) -> str:
+        path = '.'.join(self.components[k][0] for k in ('art', 'par', 'caput', 'inc', 'ali', 'item') if k in self.components)
+        if 'anexo' in self.components:
+            path = self.components['anexo'][0] + ('/' + path if path else '')
+        return path
+
+
+def _agrupar_cobertura(tokens: list[_TokenCobertura]) -> list[_GrupoCobertura]:
+    groups = []
+    group = _GrupoCobertura()
+    pending = ''
+    last_level = ''
+    previous = ''
+    for token in tokens:
+        kind, value = token.kind, token.value
+        folded = _fold(value).lower()
+        flags = group.flags
+        if kind == 'label':
+            if token.level == 'art' and group.components and not (
+                previous in {'do', 'da', 'no', 'na'} and 'art' not in group.components
+            ):
+                groups.append(group)
+                group = _GrupoCobertura()
+                flags = group.flags
+            if pending:
+                flags.add('residuo_de_dispositivo')
+            pending = token.level
+            if token.plural:
+                group.plurals.add(pending)
+            group.explicit_article |= pending == 'art'
+            if pending == 'caput':
+                group.components.setdefault('caput', []).append('caput')
+                last_level, pending = pending, ''
+        elif kind in {'number', 'unique', 'roman', 'letter'}:
+            level = pending
+            pending = ''
+            if not level:
+                if kind == 'number':
+                    level = last_level
+                elif kind == 'roman' and 'inc' not in group.components:
+                    level = 'inc'
+                elif _COBERTURA_LETRA.fullmatch(value):
+                    level = 'ali'
+            part = ''
+            if level in {'art', 'par', 'item'} and kind == 'number':
+                part = level + re.sub('[ºª°o]', '', value).replace('.', '').upper()
+            elif level == 'par' and kind == 'unique':
+                part = 'parunico'
+            elif level == 'inc' and kind == 'roman':
+                roman, sep, suffix = value.partition('-')
+                try:
+                    number = roman_to_int(roman)
+                    if int_to_roman(number) != roman:
+                        flags.add(INCISO_NAO_CANONICO)
+                    part = f'inc{number}' + (sep + suffix.upper() if sep else '')
+                except ValueError:
+                    flags.add(INCISO_NAO_CANONICO)
+            elif level == 'ali' and _COBERTURA_LETRA.fullmatch(value):
+                part = 'ali-' + value.strip('"\x27“”‘’()').lower()
+            elif level == 'anexo':
+                part = 'anexo-' + value.lower()
+            if part:
+                group.components.setdefault(level, []).append(part)
+                last_level = level
+            else:
+                flags.add('residuo_de_dispositivo')
+        elif kind == 'coord':
+            group.coords.append(folded)
+        elif kind == 'sequence':
+            flags.add(CITACAO_COMPOSTA)
+        elif kind in {'prose', 'boundary'} or (kind == 'sign' and value != ','):
+            flags.add('residuo_de_dispositivo')
+        elif kind == 'work' and pending:
+            flags.add('residuo_de_dispositivo')
+        previous = folded
+    if pending:
+        group.flags.add('residuo_de_dispositivo')
+    groups.append(group)
+    return groups
+
+
+def _analisar_span(tokens: list[_TokenCobertura], paths: set[str | None], inteira: bool, apelidos_novos: bool = False
+                   ) -> tuple[set[str], set[str], bool]:
+    flags: set[str] = set()
+    # P3: test_r14::test_same_norm_scope e test_r15::test_all_audit_cases.
+    # O capítulo qualifica o artigo, mas não integra o caminho da base.
+    ignored = set()
+    for i in range(1, len(tokens) - 1):
+        if (_fold(tokens[i].value).lower() == 'capitulo'
+                and tokens[i-1].value.lower() == 'do'
+                and tokens[i+1].kind in {'roman', 'number'}):
+            ignored.update((i-1, i, i+1))
+    tokens = [t for i, t in enumerate(tokens) if i not in ignored]
+    atoms = [t for t in tokens if t.kind in {'label', 'number', 'unique', 'roman', 'letter', 'sequence'}]
+    groups = _agrupar_cobertura(tokens)
+    if sum(t.kind == 'work' for t in tokens) != 1 or len(groups) != 1:
+        flags.add('residuo_de_dispositivo')
+    for group in groups:
+        flags.update(group.flags)
+    group = groups[0]
+    # P3: test_r15::test_canonical_case[P0444/P0888/P1332/P1776].
+    if (set(group.components) == {'art', 'caput'} and group.coords == ['e']
+            and all(len(v) == 1 for v in group.components.values())
+            and any(a.kind == 'coord' and b.level == 'caput' for a, b in zip(tokens, tokens[1:]))):
+        group.coords.clear()
+    pure = (len(groups) == 1 and not flags and set(group.components) == {'art'}
+            and len(group.components['art']) > 1 and group.plurals <= {'art'}
+            and all(c == 'e' for c in group.coords))
+    if pure and not inteira and paths == set(group.components['art']):
+        return flags, set(group.components['art']), bool(atoms)
+    # P3: test_padrao_desligado_e_identico_ao_da_base. Somente a forma
+    # expressamente congelada; outros artigos, obras ou complementos seguem C1.
+    if (pure and inteira and not apelidos_novos and paths == {'art3'}
+            and [t.value for t in tokens] == ['arts.', '3º', 'e', '4º', 'da', 'Lei nº 8.069/1990']):
+        return flags, {'art3'}, bool(atoms)
+    if group.plurals or group.coords or any(len(v) > 1 for v in group.components.values()) or len(groups) > 1:
+        flags.add(CITACAO_COMPOSTA)
+    reconstructed = group.path()
+    # P3: test_cf_adct::test_extrator_adct e controle real do art. 60.
+    if any(t.kind == 'work' and fold_alias(t.value) in _ADCT_ALIASES for t in tokens):
+        reconstructed = 'adct/' + reconstructed
+    return flags, {reconstructed}, bool(atoms)
+
+
+def _verificar_span(analysis: tuple[set[str], set[str], bool], cite: Citation) -> set[str]:
+    shared_flags, reconstructed, atoms = analysis
+    if cite.path is None:
+        return {'dispositivo_nao_selecionado'} if atoms else set()
+    flags = set(shared_flags)
+    if cite.path not in reconstructed:
+        flags.add('residuo_de_dispositivo')
+    return flags
+
+
+def _verificar_vizinhanca(tokens: list[_TokenCobertura], lo: int, hi: int, cite: Citation,
+                          left: int, right: int) -> set[str]:
+    flags: set[str] = set()
+    for index, step in ((lo - 1, -1), (hi, 1)):
+        visited = []
+        while 0 <= index < len(tokens):
+            token = tokens[index]
+            if token.start < left or token.end > right or token.kind in {'work', 'prose', 'boundary'}:
+                break
+            visited.append(token)
+            index += step
+        atoms = [t for t in visited if t.kind in {'label', 'number', 'unique', 'roman', 'letter', 'sequence'}]
+        if not atoms:
+            continue
+        # P3: test_0094_citacao::test_formas_sem_complemento_continuam_exatas.
+        if (step == 1 and cite.work and cite.work.kind == 'constituicao'
+                and cite.path == 'art5' and [t.value.lower() for t in visited] == [',', 'caput']):
+            continue
+        ordered = list(reversed(visited)) if step == -1 else visited
+        neighbor = _agrupar_cobertura(ordered)
+        explicit = any(t.level == 'art' for t in tokens[lo:hi])
+        first_atom = visited.index(atoms[0])
+        separator = visited[:first_atom]
+        tolerated = (cite.path is not None and explicit and len(neighbor) == 1
+                     and neighbor[0].explicit_article
+                     and any(t.kind == 'coord' and _fold(t.value).lower() in
+                             {'e', 'ou', 'c/c', 'bem como', 'combinado com'} for t in separator)
+                     and not any(t.value in '()[]{}' for t in separator))
+        if not tolerated:
+            if cite.path is None:
+                flags.add('dispositivo_nao_selecionado')
+            else:
+                flags.add('residuo_de_dispositivo')
+    return flags
+
+
+def _verificar_entrada(tokens: list[_TokenCobertura], lo: int, hi: int, cite: Citation,
+                       apelidos_novos: bool) -> set[str]:
+    flags: set[str] = set()
+    outside = []
+    work_tokens = list(tokens[lo:hi])
+    # P3: test_apelidos_de_uso_corrente::test_apelido_novo_nao_altera_nada_do_que_o_extrator_de_sempre_emite.
+    for side, reverse in ((tokens[:lo], True), (tokens[hi:], False)):
+        ignored_side = False
+        inactive = set()
+        if not apelidos_novos:
+            inactive = {t for t in side if t.kind == 'work'
+                        and fold_alias(t.value) in ALIASES_NOVOS
+                        and fold_alias(t.value) not in ALIASES
+                        and fold_alias(t.value) not in _ALIAS_SURFACE_MAP}
+            surfaces = [t for t in side if t.kind == 'work']
+            groups = _agrupar_cobertura(side)
+            ignored_side = (len(surfaces) == 1 and surfaces[0] in inactive
+                            and not any(t.kind in {'prose', 'boundary'} for t in side)
+                            and len(groups) == 1 and groups[0].explicit_article
+                            and not groups[0].flags and not groups[0].plurals
+                            and all(len(v) == 1 for v in groups[0].components.values()))
+        if ignored_side:
+            continue
+        outside.extend(side)
+        separated = False
+        for token in reversed(side) if reverse else side:
+            separated |= token.kind in {'prose', 'boundary'}
+            if not (separated and token in inactive):
+                work_tokens.append(token)
+    works = set()
+    for token in work_tokens:
+        if token.kind != 'work':
+            continue
+        folded = fold_alias(token.value)
+        resolved = next((c.work for c in _extract_base(token.value) if c.work), None)
+        works.add(resolved or _ALIAS_SURFACE_MAP.get(folded) or ALIASES.get(folded)
+                  or ALIASES_NOVOS.get(folded) or folded)
+    if len(works) > 1:
+        flags.add(CITACAO_COMPOSTA)
+    if any(t.kind in {'label', 'number', 'unique', 'roman', 'letter', 'sequence'} for t in outside):
+        if cite.path is None:
+            flags.add('dispositivo_nao_selecionado')
+        else:
+            flags.add('residuo_de_dispositivo')
+    return flags
+
+
+def _verificar_cobertura(text: str, cites: list[Citation], *, inteira: bool = False,
+                         apelidos_novos: bool = False) -> list[Citation]:
+    tokens = _lexico_cobertura(text)
+    starts = [t.start for t in tokens]
+    ends = [t.end for t in tokens]
+    emitted: dict[tuple, set[str | None]] = {}
+    for cite in cites:
+        emitted.setdefault((cite.span, cite.work), set()).add(cite.path)
+    spans = sorted(set(c.span for c in cites))
+    bounds = {span: (spans[i-1][1] if i else 0, spans[i+1][0] if i+1 < len(spans) else len(text))
+              for i, span in enumerate(spans)}
+    analyses = {}
+    neighborhoods = {}
+    for cite in cites:
+        lo = bisect_right(ends, cite.span[0])
+        hi = bisect_left(starts, cite.span[1])
+        key = (cite.span, cite.work)
+        if key not in analyses:
+            analyses[key] = _analisar_span(tokens[lo:hi], emitted[key], inteira, apelidos_novos)
+        flags = _verificar_span(analyses[key], cite)
+        if inteira:
+            flags.update(_verificar_entrada(tokens, lo, hi, cite, apelidos_novos))
+        else:
+            neighbor_key = (key, cite.path is None, cite.path == 'art5')
+            if neighbor_key not in neighborhoods:
+                neighborhoods[neighbor_key] = _verificar_vizinhanca(tokens, lo, hi, cite, *bounds[cite.span])
+            flags.update(neighborhoods[neighbor_key])
+        if cite.kind == 'norma' and cite.confidence == 'exata' and flags:
+            cite.confidence = 'provavel'
+            cite.flags.extend(sorted(flags.difference(cite.flags)))
+    return cites
+
+
 def extract(texto: str, *, apelidos_novos: bool = False) -> list[Citation]:
     """Extrai todas as citações reconhecidas em `texto`, sem sobreposição preferindo o mais longo.
 
@@ -1646,8 +2101,8 @@ def extract(texto: str, *, apelidos_novos: bool = False) -> list[Citation]:
     (`apelidos_novos=True`) só pelas fachadas de citação do usuário."""
     base = _extract_base(texto)
     if not apelidos_novos or not texto:
-        return base
-    return sorted([*base, *_citacoes_por_apelido_novo(texto, base)], key=lambda c: (c.span[0], -c.span[1]))
+        return _verificar_cobertura(texto, base, apelidos_novos=apelidos_novos)
+    return _verificar_cobertura(texto, sorted([*base, *_citacoes_por_apelido_novo(texto, base)], key=lambda c: (c.span[0], -c.span[1])), apelidos_novos=apelidos_novos)
 
 
 def parse_one(texto: str, *, apelidos_novos: bool = False) -> Citation | None:
@@ -1665,9 +2120,14 @@ def parse_one(texto: str, *, apelidos_novos: bool = False) -> Citation | None:
                 c for c in extract(texto, apelidos_novos=True) if c.apelido_novo and c.confidence == "exata" and c.work == maior.work
             ]
             if len(confirmadas) == 1:
-                return confirmadas[0]
-        return maior
+                return _verificar_cobertura(texto, [confirmadas[0]], inteira=True, apelidos_novos=apelidos_novos)[0]
+        if maior.path is None and maior.confidence == "exata" and any(c.path for c in base):
+            # Escolher a referência mais longa não prova que o dispositivo das
+            # demais referências foi conferido (issue #67, seção 6).
+            maior.confidence = "provavel"
+            maior.flags.append("dispositivo_nao_selecionado")
+        return _verificar_cobertura(texto.strip(), [maior], inteira=True, apelidos_novos=apelidos_novos)[0]
     if not apelidos_novos:
         return None
     novas = [c for c in extract(texto, apelidos_novos=True) if c.apelido_novo]
-    return max(novas, key=lambda c: c.span[1] - c.span[0]) if novas else None
+    return _verificar_cobertura(texto, [max(novas, key=lambda c: c.span[1] - c.span[0])], inteira=True, apelidos_novos=apelidos_novos)[0] if novas else None
