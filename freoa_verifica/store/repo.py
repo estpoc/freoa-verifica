@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -596,6 +597,99 @@ def rebuild_decision_index(conn: sqlite3.Connection) -> None:
         FROM decision d JOIN texts t ON t.decision_id=d.id
         WHERE COALESCE(NULLIF(t.ementa,''),t.inteiro_teor,'') != ''
     """)
+
+
+_ESPACO_ASCII = " \t\r\n\f\v"
+_COLUNAS_FTS_DECISION = ("ementa", "inteiro_teor", "court", "class", "official_id")  # 0004_parse_identity.sql
+
+
+def _colunas_compativeis_fts_decision(sql: object) -> bool:
+    """O `CREATE VIRTUAL TABLE` gravado (`main.sqlite_master.sql`) é o do esquema do produto?
+
+    Conservador: só `fts5(` com as cinco colunas esperadas, na ordem (`official_id` `UNINDEXED`), e `tokenize=` como
+    única opção. Qualquer `content=`, `columnsize=`, `detail=`, `prefix=` etc., ou texto de outra forma, é recusado:
+    só esse esquema (conteúdo interno, `columnsize` padrão) mantém uma linha de `docsize` por documento."""
+    if not isinstance(sql, str):
+        return False
+    # Só espaço ASCII separa tokens (como no SQLite); qualquer outro caractere, inclusive Unicode "branco" como
+    # U+00A0, faz parte do nome e reprova a guarda. `re.ASCII` vale também para `\s` e para `IGNORECASE`.
+    flags = re.IGNORECASE | re.ASCII
+    m = re.fullmatch(r"\s*CREATE\s+VIRTUAL\s+TABLE\s+fts_decision\s+USING\s+fts5\s*\((.*)\)\s*;?\s*", sql,
+                     flags | re.DOTALL)
+    if not m:
+        return False
+    # separa por vírgulas fora de aspas simples
+    args = [a.strip(_ESPACO_ASCII) for a in re.findall(r"((?:[^,']|'[^']*')+)", m.group(1))]
+    colunas: list[tuple[str, bool]] = []
+    for arg in args:
+        if "=" in arg:
+            if re.fullmatch(r"tokenize\s*=\s*'[^']*'", arg, flags):
+                continue
+            return False
+        partes = re.split(r"[ \t\r\n\f\v]+", arg)
+        if len(partes) == 1:
+            colunas.append((partes[0], True))
+        elif len(partes) == 2 and re.fullmatch(r"UNINDEXED", partes[1], flags):
+            colunas.append((partes[0], False))
+        else:
+            return False
+    esperado = [(nome, nome != "official_id") for nome in _COLUNAS_FTS_DECISION]
+    return colunas == esperado
+
+
+# Uma só instrução (um só estado do banco, sem transação nossa): o esquema de `main`, se há tabela ou visão de `temp`
+# que sombreie a tabela ou a `docsize`, e a contagem da `docsize` de `main` e a leitura pontual da tabela virtual (só sem sombra).
+_SQL_CONTAGEM_FTS_DECISION = """
+SELECT (SELECT sql FROM main.sqlite_master WHERE type='table' AND name='fts_decision'),
+       EXISTS (SELECT 1 FROM sqlite_temp_master
+               WHERE type IN ('table', 'view') AND name COLLATE NOCASE IN ('fts_decision', 'fts_decision_docsize')),
+       CASE WHEN NOT EXISTS (SELECT 1 FROM sqlite_temp_master
+                             WHERE type IN ('table', 'view')
+                               AND name COLLATE NOCASE IN ('fts_decision', 'fts_decision_docsize'))
+            THEN (SELECT COUNT(*) FROM main.fts_decision_docsize) END,
+       CASE WHEN NOT EXISTS (SELECT 1 FROM sqlite_temp_master
+                             WHERE type IN ('table', 'view')
+                               AND name COLLATE NOCASE IN ('fts_decision', 'fts_decision_docsize'))
+            THEN EXISTS (SELECT 1 FROM main.fts_decision WHERE rowid=0) END
+"""
+
+
+def count_decision_index(conn: sqlite3.Connection) -> int:
+    """Quantidade de linhas de `fts_decision`, igual a `SELECT COUNT(*) FROM fts_decision`, sem varrer o texto.
+
+    `COUNT(*)` sem MATCH lê a tabela de conteúdo do FTS5 inteira (gigabytes num acervo com íntegras). Numa tabela
+    FTS5 de conteúdo interno e `columnsize` padrão, o próprio FTS5 mantém uma linha por documento em
+    `fts_decision_docsize` (linhas pequenas): contá-la dá o mesmo número, sem interpretar formato interno nenhum.
+
+    Cai no `COUNT(*)` se:
+    - a tabela virtual não for a do esquema (conteúdo interno, `columnsize` padrão, as cinco colunas esperadas, só
+      `tokenize=` como opção): conteúdo externo, `contentless`, `columnsize=0` etc.;
+    - houver tabela ou visão `fts_decision` ou `fts_decision_docsize` em `temp` (sombreia a de `main`);
+    - `sqlite3.Error` na instrução única que não seja interrupção (por exemplo, `docsize` inexistente); a
+      interrupção (`SQLITE_INTERRUPT`) propaga.
+
+    Esquema, verificação de `temp` e contagem saem de UMA instrução SELECT, isto é, de um único estado do banco,
+    mesmo com outra conexão escrevendo; não se abre transação nenhuma, então nada fica aberto se a VM for
+    interrompida. Dentro de transação do chamador a `docsize` já traz as linhas pendentes (o FTS5 a grava na
+    hora), então a leitura acompanha o `COUNT(*)` também ali.
+
+    A mesma instrução faz uma leitura real e barata da tabela virtual (`rowid=0`, um acesso por chave), que mantém o
+    efeito colateral do `COUNT(*)` antigo: ler a tabela virtual encerra a instrução interna que o FTS5 deixa ativa
+    depois de escrita pendente, e enquanto ela está ativa o SQLite recusa registrar de novo uma função SQL de nome
+    existente (`Error creating function`).
+
+    Premissas de confiança: a equivalência pressupõe um índice FTS5 íntegro (escrita direta nas tabelas-sombra do FTS
+    fica fora); e uma conexão com funções ou colações nativas sobrescritas (por exemplo `lower`, `NOCASE`) ou com um autorizador que esconda metadados está fora
+    de escopo."""
+    try:
+        sql, sombra, n, _ = conn.execute(_SQL_CONTAGEM_FTS_DECISION).fetchall()[0]
+    except sqlite3.Error as e:
+        if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            raise  # interrupção do chamador: propaga, sem cair no COUNT(*) caro
+        sql = sombra = n = None
+    if n is not None and not sombra and _colunas_compativeis_fts_decision(sql):
+        return n
+    return conn.execute("SELECT COUNT(*) FROM fts_decision").fetchone()[0]
 
 
 def search_local_decisions(

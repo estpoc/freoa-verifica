@@ -102,6 +102,33 @@ from freoa_verifica.registro import politica_atual as _politica_atual
 _log = logging.getLogger("freoa_verifica.service")
 _ESPERA_CONCORRENCIA = 10.0
 _ESPERA_CLOSE = 30.0
+def _montar_sql_acervo(materializado: bool, fixar_indice: bool) -> str:
+    """Recorte do tribunal numa só instrução (ver `Verifica._acervo_do_tribunal`).
+
+    `materializado`: `AS MATERIALIZED` nas CTEs de grafias (SQLite >= 3.35); sem ele a CTE é uma subconsulta comum, com o
+    mesmo resultado, e a normalização pode rodar uma vez por agregação em vez de uma só. `fixar_indice`: `INDEXED BY
+    idx_decision_court` nas duas agregações, para o planejador não trocar o índice por varredura de `decision` com
+    estatísticas (`ANALYZE`) enviesadas."""
+    mat = "MATERIALIZED" if materializado else ""
+    idx = "INDEXED BY idx_decision_court" if fixar_indice else ""
+    return f"""
+WITH distintas(court) AS {mat} (SELECT DISTINCT court FROM decision),
+     grafias(court) AS {mat} (SELECT court FROM distintas WHERE fv_court(court)=?)
+SELECT n, desde, ate,
+       (SELECT MAX(c.fetched_at) FROM decision d {idx} JOIN decision_document dd ON dd.decision_id=d.id
+        JOIN capture c ON c.id=dd.capture_id WHERE d.court IN (SELECT court FROM grafias)) AS capturado
+FROM (SELECT COUNT(*) AS n,
+             MIN(NULLIF(COALESCE(NULLIF(judgment_date,''), publication_date),'')) AS desde,
+             MAX(NULLIF(COALESCE(NULLIF(judgment_date,''), publication_date),'')) AS ate
+      FROM decision {idx} WHERE court IN (SELECT court FROM grafias))
+"""  # noqa: S608  só interpola constantes desta função, nunca valor de entrada
+
+
+# `AS MATERIALIZED` exige SQLite >= 3.35. O índice `idx_decision_court` vem da migração 0001 (sempre presente); se
+# faltar mesmo assim, `_acervo_do_tribunal` repete a consulta sem fixá-lo.
+_MATERIALIZED = sqlite3.sqlite_version_info >= (3, 35, 0)
+_SQL_ACERVO_TRIBUNAL = _montar_sql_acervo(_MATERIALIZED, True)
+_SQL_ACERVO_TRIBUNAL_SEM_INDICE = _montar_sql_acervo(_MATERIALIZED, False)
 
 from freoa_verifica.sanitizacao import DOC_CLOSE, DOC_OPEN, envolver  # noqa: E402,F401
 
@@ -620,6 +647,12 @@ def _species_from_meta(court: str, class_name: str | None, organ: str | None, ki
     if organ and any(x in organ.lower() for x in ("pleno", "seção", "secao", "corte especial")):
         return "orgao_cupula"
     return "acordao"
+
+
+def _fv_authority(court, cls, organ, kind) -> str:
+    """Função SQL `fv_authority` (registrada a cada busca, como antes): rótulo de autoridade da decisão."""
+    return classify_authority(species=_species_from_meta(court, cls, organ, kind), court=court,
+                              class_name=cls, organ=organ).label
 
 
 _ESPECIES_PRECEDENTE = frozenset({"sumula", "sumula_vinculante", "repetitivo", "irdr_iac", "repercussao_geral"})
@@ -3964,7 +3997,7 @@ class Verifica:
         """Raridade do termo no acervo de decisões (IDF): "legitimidade" pesa mais que "sociedade" na
         pertinência da complementação OR (comparativo 1.2.0). Determinístico para um mesmo acervo."""
         import math
-        n = self.conn.execute("SELECT COUNT(*) FROM fts_decision").fetchone()[0] or 1
+        n = repo.count_decision_index(self.conn) or 1
         cache: dict[tuple[str, bool], float] = {}
 
         def peso(termo: str, prefixo: bool) -> float:
@@ -3974,22 +4007,31 @@ class Verifica:
                 try:
                     df = self.conn.execute("SELECT COUNT(*) FROM fts_decision WHERE fts_decision MATCH ?",
                                            (expr,)).fetchone()[0]
-                except sqlite3.Error:
+                except sqlite3.Error as e:
+                    if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                        raise  # interrupção do chamador: propaga e não guarda peso errado em cache
                     df = 0
                 cache[k] = math.log(1 + n / (1 + df))
             return cache[k]
         return peso
 
     def _acervo_do_tribunal(self, tribunal: str) -> dict[str, Any]:
-        """Recorte e captura mais recente do tribunal no acervo instalado (decisão 0055)."""
-        self.conn.create_function("fv_court", 1, normalize_court, deterministic=True)
-        n, desde, ate = self.conn.execute(
-            "SELECT COUNT(*), MIN(NULLIF(COALESCE(NULLIF(judgment_date,''), publication_date),'')), "
-            "MAX(NULLIF(COALESCE(NULLIF(judgment_date,''), publication_date),'')) "
-            "FROM decision WHERE fv_court(court)=?", (tribunal,)).fetchone()
-        capturado = self.conn.execute(
-            "SELECT MAX(c.fetched_at) FROM decision d JOIN decision_document dd ON dd.decision_id=d.id "
-            "JOIN capture c ON c.id=dd.capture_id WHERE fv_court(d.court)=?", (tribunal,)).fetchone()[0]
+        """Recorte e captura mais recente do tribunal no acervo instalado (decisão 0055).
+
+        Uma única instrução SELECT (`_SQL_ACERVO_TRIBUNAL`): `normalize_court` é aplicado só às grafias distintas de
+        `decision.court` (lista materializada pelo `DISTINCT`, que o índice `idx_decision_court` atende), e as duas
+        agregações filtram por `court IN (grafias que normalizam para o tribunal)`, pelo índice. Chamar
+        `normalize_court` por linha no WHERE impedia o uso de índice e varria o acervo inteiro. Uma só instrução é
+        um só estado do banco (a transação do chamador, se houver, ou o instante da leitura) e não abre transação
+        nem SAVEPOINT: interromper a VM em qualquer ponto não deixa nada aberto. Sem parâmetros vinculados por
+        grafia, não há limite de variáveis a respeitar."""
+        self.conn.create_function("fv_court", 1, normalize_court, deterministic=True)  # como antes; erro propaga
+        try:
+            n, desde, ate, capturado = self.conn.execute(_SQL_ACERVO_TRIBUNAL, (tribunal,)).fetchall()[0]
+        except sqlite3.OperationalError as e:
+            if str(e) not in ("no such index: idx_decision_court", "no query solution"):
+                raise
+            n, desde, ate, capturado = self.conn.execute(_SQL_ACERVO_TRIBUNAL_SEM_INDICE, (tribunal,)).fetchall()[0]
         return {"n": n, "recorte": {"desde": desde, "ate": ate} if n and (desde or ate) else None,
                 "capturado_em": capturado}
 
@@ -4046,13 +4088,7 @@ class Verifica:
         limite = max(1, min(int(limite), 50))
         tribunais_norm = (list(_JURIS_CONNECTORS) if tribunais is None else
                           list(dict.fromkeys(normalize_court(t) for t in tribunais)))
-        self.conn.create_function(
-            "fv_authority", 4,
-            lambda court, cls, organ, kind: classify_authority(
-                species=_species_from_meta(court, cls, organ, kind), court=court,
-                class_name=cls, organ=organ).label,
-            deterministic=True,
-        )
+        self.conn.create_function("fv_authority", 4, _fv_authority, deterministic=True)
         modo_busca = "normal"
         tesauro_info: dict[str, Any] = {}
         def local_page():
