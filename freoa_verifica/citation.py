@@ -738,16 +738,29 @@ def _number_from_match(m: re.Match[str], kind: str) -> str:
 # Decisões / súmulas / temas / processo
 # ---------------------------------------------------------------------------
 
-_DECISION_CLASSES = (
-    r"(?:AgInt\s+no\s+)?(?:AREsp|REsp|EREsp|ARE|RE|ADI|ADC|ADPF|HC|MS|Rcl|AI)"
-)
+# Classe completa, com a cadeia de recursos internos ("EDcl nos EDcl no AgInt no AREsp"): cada nível é um julgado
+# próprio, e a leitura não pode ficar com o fim da cadeia (o julgado principal). `AR` só em maiúsculas.
+_CLASSES_BASE = r"(?:AREsp|REsp|EREsp|ARE|RE|ADI|ADC|ADPF|HC|MS|Rcl|AI|(?-i:AR))"
+# Níveis intermediários de classe-base (RE, REsp...) só com a grafia da classe: "re"/"are" minúsculos são palavras.
+_CLASSES_NIVEL = r"(?:EDcl|AgInt|AgRg|EDv|(?-i:AREsp|REsp|EREsp|ARE|RE))"
+_DECISION_CLASSES = rf"(?:{_CLASSES_NIVEL}\s+n[oa]s?\s+)*{_CLASSES_BASE}"
+
+
+def classe_chave(value: str | None) -> str:
+    """Chave de comparação de classe: sem acento, caixa nem espaços, e com no/nos/na/nas uniformizados
+    ("EDcl no EDcl no REsp" casa "EDcl nos EDcl no REsp"). A preposição é grafia, não nível da cadeia."""
+    sem_acento = "".join(c for c in unicodedata.normalize("NFKD", value or "") if not unicodedata.combining(c))
+    return "".join("no" if t in {"no", "nos", "na", "nas"} else t for t in sem_acento.lower().split())
 
 _DECISION_RE = re.compile(
-    rf"\b({_DECISION_CLASSES})\s*(?:n\.?[º°o]?\.?\s*)?([\d.]+)"
+    rf"\b({_DECISION_CLASSES})\s*(?:n\.?[º°o]?\.?\s*)?([\d.]+)(?![\d.]*[^\W\d_])"
     rf"(?:\s*/\s*(STF|STJ|[A-Z]{{2}}))?"
     rf"(?:\s+(?:do|da)\s+(STF|STJ))?",
     re.I,
 )
+
+# Tribunal declarado logo depois da citação de AR (", do STJ", " (STF)"), sem texto no meio.
+_AR_TRIBUNAL_LOGO_DEPOIS_RE = re.compile(r"\s*,?\s*(?:\(|(?:do|da)\s+)(STF|STJ)\b")
 
 _SUMULA_RE = re.compile(
     r"\bS[uú]mula\s+(Vinculante\s+)?(?:n\.?[º°o]?\.?\s*)?(\d+)"
@@ -890,16 +903,11 @@ _FALSE_FRIENDS = re.compile(
 
 
 def _court_of_class(cls: str) -> str:
-    c = cls.upper().replace(" ", "")
-    if c.startswith("AGINT"):
-        c = re.sub(r"^AGINTNO", "", c)
-    stj = {"RESP", "ARESP", "ERESP", "AGINTNOARESP", "AGINTNORESP"}
+    # O tribunal se lê pela classe-base, o fim da cadeia ("EDcl no AgInt no AREsp" -> AREsp).
+    base = (cls.split() or [""])[-1].upper()
+    stj = {"RESP", "ARESP", "ERESP"}
     stf = {"RE", "ARE", "ADI", "ADC", "ADPF", "HC", "MS", "RCL", "AI"}
-    base = c
-    for prefix in ("AGINTNO",):
-        if base.startswith(prefix):
-            base = base[len(prefix) :]
-    if base in stj or c in stj:
+    if base in stj:
         return "stj"
     if base in stf:
         return "stf"
@@ -1445,6 +1453,16 @@ def _extract_base(texto: str) -> list[Citation]:
         num = normalize_number(m.group(2))
         # grupo 3 = /STJ|/STF|/UF; grupo 4 = "do STJ"
         token = m.group(3) or m.group(4)
+        # `AR` existe no STF e no STJ e é sigla comum (aviso de recebimento): só se lê como ação rescisória com o
+        # tribunal declarado na própria citação ("AR 123/STJ", "AR 123 do STF"); sem ele, nada é extraído.
+        ar_tribunal = None
+        if cls.split()[-1] == "AR":
+            depois = _AR_TRIBUNAL_LOGO_DEPOIS_RE.match(text, m.end())
+            ar_tribunal = next((t.lower() for t in ((m.group(3) or "").upper(), (m.group(4) or "").upper(),
+                                                    depois.group(1).upper() if depois else "")
+                                if t in ("STF", "STJ")), None)
+            if ar_tribunal is None:
+                continue
         uf = None
         court = _court_of_class(cls)
         if token:
@@ -1460,7 +1478,7 @@ def _extract_base(texto: str) -> list[Citation]:
             ctx = court
         if ctx != court and ctx not in ("stf", "stj"):
             uf = None  # "/TJ" de "/TJDFT" não é UF
-        court = ctx
+        court = ar_tribunal or ctx
         raw_cites.append(
             Citation(
                 kind="decisao",

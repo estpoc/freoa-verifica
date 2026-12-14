@@ -87,6 +87,22 @@ def conferir_resposta_indexacao(resp: Response, body: bytes, source_id: str, *,
             raise ValueError("RECIBO_NAVEGADOR_CONFLITANTE")
 
 
+def conferir_tipos_do_recibo(resp: Response) -> None:
+    """Campos do recibo são texto (e o corpo, bytes) antes de qualquer gravação. O SQLite aceita qualquer tipo em
+    qualquer coluna, e um `fetched_at` em bytes ordena depois de todo texto: passaria a ser a captura canônica do
+    ato, por mais antiga que fosse. Valor fora do tipo é recusado, nunca convertido. O conteúdo do instante (vazio,
+    ilegível) não é julgado aqui: a leitura e o snapshot já o recusam (IL.3-c)."""
+    for campo in ("url", "final_url", "fetched_at", "sha256"):
+        if not isinstance(getattr(resp, campo, None), str):
+            raise ValueError(f"RECIBO_TIPO_INVALIDO:{campo}")
+    if not isinstance(resp.body, (bytes, bytearray)):
+        raise ValueError("RECIBO_TIPO_INVALIDO:body")
+    if resp.mime is not None and not isinstance(resp.mime, str):
+        raise ValueError("RECIBO_TIPO_INVALIDO:mime")
+    if isinstance(resp.status, bool) or not isinstance(resp.status, int):
+        raise ValueError("RECIBO_TIPO_INVALIDO:status")
+
+
 def save_capture(
     conn: sqlite3.Connection,
     resp: Response,
@@ -104,6 +120,7 @@ def save_capture(
     `procedencia` (0075, §3.2) é gravada por captura: `captura_direta` (conector neste home) ou
     `sessao_assistida`. `snapshot` só entra pela instalação de snapshot.
     """
+    conferir_tipos_do_recibo(resp)
     conferir_resposta_indexacao(resp, resp.body, source_id)
     if resp.navegador_automatizado is not None:
         from freoa_verifica.assistida.automatizada import conferir_recibo

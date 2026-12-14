@@ -146,7 +146,16 @@ class TcuConnector(Connector):
                 break
         raise Unavailable("tcu_busca_incompleta_limite_de_varredura")
 
-    def resolve(self, key: Any) -> Candidate | None:
+    def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
+        if isinstance(key, dict) and key.get("numero") and key.get("ano") and key.get("colegiado"):
+            # Número, ano e colegiado individualizam o acórdão: a primeira correspondência basta. Varredura que
+            # atinge o limite sem achá-la é indisponibilidade, nunca "não encontrado".
+            num, ano, col = str(key["numero"]), str(key["ano"]), _colegiado_chave(key["colegiado"])
+            for it in self._varrer():
+                if (str(it.get("numeroAcordao")) == num and str(it.get("dataSessao") or "")[-4:] == ano
+                        and _colegiado_chave(it.get("colegiado")) == col):
+                    return _cand(self.id, it)
+            return None
         if isinstance(key, dict):
             key = key.get("key") or key.get("numeroAcordao")
         if not key:
@@ -159,15 +168,38 @@ class TcuConnector(Connector):
                     if it.get("key") == key_s:
                         return _cand(self.id, it)
             return None
-        # numero/ano
+        # numero/ano: o número recomeça por colegiado, então número e ano não individualizam o acórdão. Reúne as
+        # correspondências na `listagem` da chamada; só devolve candidato se a varredura esgotou a lista e há uma.
+        # Varredura que atinge o limite fica incompleta (sem candidato), e o serviço não presume unicidade.
         m = re.match(r"(\d+)/(\d{4})", key_s)
         if m:
             num, ano = m.group(1), m.group(2)
-            for inicio in range(0, 200, 50):
-                for it in self._page(inicio=inicio, quantidade=50):
+            acertos: list[Candidate] = []
+            completa = True
+            try:
+                for it in self._varrer():
                     if str(it.get("numeroAcordao")) == num and str(it.get("dataSessao") or "")[-4:] == ano:
-                        return _cand(self.id, it)
+                        acertos.append(_cand(self.id, it))
+            except Unavailable as exc:
+                if exc.reason != "tcu_resolucao_incompleta_limite_de_varredura":
+                    raise
+                completa = False
+            if listagem is not None:
+                listagem.update(acertos=acertos, completa=completa)
+            return acertos[0] if completa and len(acertos) == 1 else None
         return None
+
+    def _varrer(self):
+        """Itens da lista de acórdãos, página a página, até esgotar; o limite de varredura é `Unavailable`."""
+        inicio = 0
+        while True:
+            if inicio >= MAX_SCAN:
+                raise Unavailable("tcu_resolucao_incompleta_limite_de_varredura")
+            lote = self._page(inicio=inicio, quantidade=MAX_QUANTIDADE)
+            yield from lote
+            if len(lote) < MAX_QUANTIDADE:
+                return
+            inicio += len(lote)
 
     def fetch(self, candidate: Candidate) -> Response:
         cache = getattr(self,'_captured_pages',{})
@@ -295,6 +327,13 @@ def _official_id(it: dict[str, Any]) -> str | None:
     if num is None or ano is None or str(num) in {"", "None"} or str(ano) in {"", "None"}:
         return None
     return f"{num}/{ano}"
+
+
+def _colegiado_chave(value: Any) -> str:
+    import unicodedata
+    v = "".join(c for c in unicodedata.normalize("NFKD", str(value or "")) if not unicodedata.combining(c))
+    v = re.sub(r"[^a-z0-9]", "", v.lower()).replace("primeira", "1").replace("segunda", "2")
+    return re.sub(r"^([12])a(?=camara)", r"\1", v)
 
 
 def _cand(source_id: str, it: dict[str, Any]) -> Candidate:
