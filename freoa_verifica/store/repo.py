@@ -180,6 +180,11 @@ def save_capture(
         raise IdentityConflict(
             f"captura {digest} já registrada sob fonte {row['source_id']}"
         )
+    if row["id"] != capture_id and row["final_url"] != resp.final_url:
+        # A chave de deduplicação (sha256, url, fetched_at) não inclui `final_url`: a mesma tripla com outro destino
+        # final é outra obtenção, que não pode ser gravada sob a chave nem absorvida pelo recibo anterior.
+        conn.rollback()
+        raise IdentityConflict(f"captura {digest} já registrada com URL final divergente")
     if row["id"] != capture_id and (procedencia == "navegador_automatizado"
                                      or row["modalidade_acesso"] == "navegador_automatizado"):
         recebido = {"final_url": resp.final_url, "status": resp.status,

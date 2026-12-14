@@ -133,14 +133,9 @@ def _home_da_conexao(conn: sqlite3.Connection) -> Path | None:
     return Path(arquivo).parent if arquivo else None
 
 
-def hmac_entrada(conn: sqlite3.Connection, campo: str, valor: str, *, leitura: bool = False) -> str:
-    """HMAC-SHA256 de conteúdo de entrada do usuário, com segredo do home e separação por campo.
-
-    Só para entradas (citação, trecho, requisição). Hash de evidência pública (bytes de documento
-    oficial, capturas) segue sha256 puro: é verificável por qualquer pessoa.
-
-    `leitura=True` (C9) só lê a chave existente: não cria arquivo nem grava a impressão no banco.
-    """
+def chave_da_conexao(conn: sqlite3.Connection, *, leitura: bool = False) -> bytes:
+    """Segredo usado pelos HMACs da conexão (a do home, ou a efêmera de banco sem home). Quem precisa de vários HMACs numa
+    mesma operação lê a chave UMA vez aqui e usa `hmac_com_chave`: uma troca do arquivo no meio da operação não a afeta."""
     home = _home_da_conexao(conn)
     if not home:
         chave = getattr(conn, "_chave_fv", None)  # banco sem home: a chave vive na conexão gerenciada
@@ -150,10 +145,24 @@ def hmac_entrada(conn: sqlite3.Connection, campo: str, valor: str, *, leitura: b
                 setattr(conn, "_chave_fv", chave)
             except AttributeError:  # conexão não gerenciada (sqlite3 puro): chave por identidade, como antes
                 chave = _chaves_efemeras.setdefault(str(id(conn)), chave)
-    else:
-        chave = ler_chave_do_home(home) if leitura else chave_do_home(home, conn)
+        return chave
+    return ler_chave_do_home(home) if leitura else chave_do_home(home, conn)
+
+
+def hmac_com_chave(chave: bytes, campo: str, valor: str) -> str:
     mac = hmac.new(chave, campo.encode("utf-8") + b"\0" + valor.encode("utf-8"), hashlib.sha256)
     return PREFIXO_HMAC + mac.hexdigest()
+
+
+def hmac_entrada(conn: sqlite3.Connection, campo: str, valor: str, *, leitura: bool = False) -> str:
+    """HMAC-SHA256 de conteúdo de entrada do usuário, com segredo do home e separação por campo.
+
+    Só para entradas (citação, trecho, requisição). Hash de evidência pública (bytes de documento
+    oficial, capturas) segue sha256 puro: é verificável por qualquer pessoa.
+
+    `leitura=True` (C9) só lê a chave existente: não cria arquivo nem grava a impressão no banco.
+    """
+    return hmac_com_chave(chave_da_conexao(conn, leitura=leitura), campo, valor)
 
 
 def checkpoint_truncate(conn: sqlite3.Connection) -> None:

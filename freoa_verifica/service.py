@@ -975,7 +975,7 @@ class Verifica:
                               (source_id, descoberta_camara.authority, source_id,
                                json.dumps(sorted(descoberta_camara.hosts))))
             for page in descoberta_camara.paginas.values():
-                repo.save_capture(self.conn, page, source_id, home=self.home)
+                repo.save_capture(self.conn, page, source_id, home=self.home)  # contrato: IdentityConflict (test_il3c_r2)
         demovida = False
         if fts_alvo == "fts_redaction" and source_id in repo.FONTES_COMPILADAS:
             existente = self.conn.execute(
@@ -1548,11 +1548,11 @@ class Verifica:
                 )
                 if cid == "camara_legin":
                     for page in conn_obj.paginas.values():
-                        repo.save_capture(self.conn, page, cid, home=self.home)
+                        self._guardar_captura(page, cid)
                     consultadas.append({"fonte": cid, "resultado": "capturada", "motivo": None, "categoria": None})
                 if cid == "normas_leg":
                     for page in conn_obj.paginas.values():
-                        repo.save_capture(self.conn, page, cid, home=self.home)
+                        self._guardar_captura(page, cid)
                 if cid == "cvm_normas":  # C2: página do ato sempre capturada como evidência de situação
                     situacao.registrar_cvm(self.conn, self.home, conn_obj, cand, rw_novo)
                 rw_novo.fontes_consultadas = consultadas
@@ -1910,11 +1910,11 @@ class Verifica:
                 work_id = rw.work_id
                 if connector.id == "camara_legin":
                     for page in connector.paginas.values():
-                        repo.save_capture(self.conn, page, connector.id, home=self.home)
+                        self._guardar_captura(page, connector.id)
                     atribuicao = self._atribuicao_camara(parsed.text, rw.sha256, rw.url, rw.fetched_at)
                 if connector.id == "normas_leg":
                     for page in connector.paginas.values():
-                        repo.save_capture(self.conn, page, connector.id, home=self.home)
+                        self._guardar_captura(page, connector.id)
                     atribuicao = cand.metadata["atribuicao"]
                 if connector.id == "cvm_normas":  # C2
                     situacao.registrar_cvm(self.conn, self.home, connector, cand, rw)
@@ -2588,7 +2588,7 @@ class Verifica:
                                       url=resp.final_url, fetched_at=resp.fetched_at, work_date=own_date,
                                       content_type=content_type_do_response(resp), label=doc.title, descoberta_camara=con)
                 for page in con.paginas.values():
-                    repo.save_capture(self.conn, page, "camara_legin", home=self.home)
+                    self._guardar_captura(page, "camara_legin")
             except AmbiguousCandidates:
                 pending.append({"motivo": "identidade_da_pagina_de_relacoes_ambigua", "url": inv.get("pagina", {}).get("url")})
             except Unavailable as exc:
@@ -3114,7 +3114,10 @@ class Verifica:
             if dim.get("status") != "verified":
                 continue
             evid = dim.get("evidence") or []
-            if not any(e.get("capture_id") for e in evid if isinstance(e, dict)):
+            # confirmação de decisão exige a tripla completa (url, sha256 e capture_id): sem ela o registro não teria compromisso
+            exige_tripla = dim_name == "identity" and dim.get("reason_code") in _CONFIRMACOES_DE_DECISAO
+            if not any(e.get("capture_id") and (not exige_tripla or (e.get("sha256") and e.get("url")))
+                       for e in evid if isinstance(e, dict)):
                 dim["status"] = "unknown"
                 dim["reason_code"] = "SEM_EVIDENCIA_CAPTURADA"
                 out[dim_name] = dim
@@ -3505,7 +3508,7 @@ class Verifica:
                     self.conn.execute("INSERT OR IGNORE INTO source(id,authority,profile,hosts_json) VALUES (?,?,?,?)",(connector.id,connector.authority,connector.id,json.dumps(sorted(connector.hosts))))
                     self.conn.commit()
                     cap = self._save_juris_capture(connector,negative)
-                    return 'inexistente', {'capture_id':cap,'sha256':negative.sha256,'url':negative.final_url,'fetched_at':negative.fetched_at,'motivo':'NEGATIVA_OFICIAL'}
+                    return 'inexistente', {'capture_id':cap,'sha256':negative.sha256,'url':self._url_do_recibo(cap,negative),'fetched_at':negative.fetched_at,'motivo':'NEGATIVA_OFICIAL'}
                 return status, evidence
             if key.court == 'stf':
                 resp = connector.fetch(cand)
@@ -3513,8 +3516,8 @@ class Verifica:
                 items = parsed.metadata.get('items', [])
                 self.conn.execute("INSERT OR IGNORE INTO source(id,authority,profile,hosts_json) VALUES (?,?,?,?)", (connector.id,connector.authority,connector.id,json.dumps(sorted(connector.hosts))))
                 self.conn.commit()
-                cap = repo.save_capture(self.conn, resp, connector.id, home=self.home)
-                ev = {'capture_id':cap, 'sha256':resp.sha256, 'url':resp.final_url, 'fetched_at':resp.fetched_at, 'classe':key.class_, 'numero':key.number, 'decisoes':items}
+                cap = self._guardar_captura(resp, connector.id)
+                ev = {'capture_id':cap, 'sha256':resp.sha256, 'url':self._url_do_recibo(cap,resp), 'fetched_at':resp.fetched_at, 'classe':key.class_, 'numero':key.number, 'decisoes':items}
                 identified = [i for i in items if i.get('data_iso') and i.get('julgador') and i.get('docs') and (not judgment_date or i.get('data_iso') == judgment_date)]
                 return ('encontrada' if identified else 'processo_confirmado'), ev
             # Independent source declarations must match the requested identity.
@@ -3531,6 +3534,8 @@ class Verifica:
                 return status, evidence
             if key.organ and self._organ_key(parsed.organ) != self._organ_key(key.organ):
                 return status, evidence
+            if key.court == "cvm":  # r9: todas as capturas correspondentes antes da 1ª decisão; conflito = indisponível
+                self._admitir_capturas_lote(connector, [response for _candidate, response in matches])
             indexed = self._index_candidate_juris(connector, cand, captured_response=resp)
             if not indexed or not indexed.get("capture_id"):
                 return "indisponivel", evidence
@@ -3591,8 +3596,8 @@ class Verifica:
                     return 'indisponivel', {'motivo':'identidade_divergente', **declaradas}
                 self.conn.execute("INSERT OR IGNORE INTO source(id,authority,profile,hosts_json) VALUES (?,?,?,?)", (connector.id,connector.authority,connector.id,json.dumps(sorted(connector.hosts))))
                 self.conn.commit()
-                cap = repo.save_capture(self.conn,resp,connector.id,home=self.home)
-                return 'processo_confirmado', {'capture_id':cap,'sha256':resp.sha256,'url':resp.final_url,'fetched_at':resp.fetched_at,'escopo':'processo; não julgamento', **declaradas}
+                cap = self._guardar_captura(resp, connector.id)
+                return 'processo_confirmado', {'capture_id':cap,'sha256':resp.sha256,'url':self._url_do_recibo(cap,resp),'fetched_at':resp.fetched_at,'escopo':'processo; não julgamento', **declaradas}
             except Unavailable as exc:
                 consultadas.append({'fonte':'datajud','resultado':'indisponivel','motivo':exc.reason,'categoria':exc.categoria})
                 return 'indisponivel', {'motivo':exc.reason,'escopo':'processo; não julgamento', 'fontes_consultadas':consultadas, **exc.classificacao()}
@@ -3958,6 +3963,7 @@ class Verifica:
         sempre_ao_vivo = {id_map.get(t, t) for t in (tribunais_norm if tribunais is not None else [])
                           if id_map.get(t, t) in registry()
                           and getattr(registry()[id_map.get(t, t)], "coverage", {}).get("consultar_ao_vivo_sempre")}
+        indexou_vivo = False  # r10: item indexado ao vivo mesmo que a fonte termine indisponível
         if (len(items) < limite or sempre_ao_vivo) and tribunais_norm and not offline:
             for t in tribunais_norm:
                 cid = id_map.get(t, t)
@@ -3994,6 +4000,7 @@ class Verifica:
                         item = self._index_candidate_juris(conn_obj, cand)
                         if item:
                             indexados += 1
+                            indexou_vivo = True
                             self._authenticate_output(item)
                         if item and normalize_court(item.get("tribunal") or "") in tribunais_norm and _authority_min_ok(
                             item.get("rotulo_autoridade") or "E", autoridade_min
@@ -4033,7 +4040,7 @@ class Verifica:
                     vivos[cid] = {"indisponivel": {"motivo": fontes_status[cid]["motivo"]}}
 
         # Candidatos capturados ao vivo passam pelos mesmos filtros e ranking SQL.
-        if not offline and any(v.get("status") == "ok" for v in fontes_status.values()):
+        if not offline and (indexou_vivo or any(v.get("status") == "ok" for v in fontes_status.values())):
             items.clear()
             append_local(local_page())
         page = items[:limite]
@@ -4071,7 +4078,12 @@ class Verifica:
         }
 
     def _recibo_vetado(self, capture_id) -> bool:
-        return self.conn.execute("SELECT 1 FROM capture_marca WHERE capture_id=?", (capture_id,)).fetchone() is not None
+        if capture_id is not None and not isinstance(capture_id, str):
+            return True  # identificador não textual não é id gravável: nunca confirma nem republica
+        try:
+            return self.conn.execute("SELECT 1 FROM capture_marca WHERE capture_id=?", (capture_id,)).fetchone() is not None
+        except UnicodeError:  # `capture_id` com substituto isolado não é id gravável: nunca confirma
+            return True
 
     def _decisao_vetada(self, decision_id) -> bool:
         """0106: decisão com QUALQUER vínculo para recibo marcado é tratada como AUSENTE em toda saída pública, até a recoleta
@@ -4079,6 +4091,77 @@ class Verifica:
         return decision_id is not None and self.conn.execute(
             "SELECT 1 FROM decision_document dd JOIN capture_marca m ON m.capture_id=dd.capture_id "
             "WHERE dd.decision_id=? LIMIT 1", (decision_id,)).fetchone() is not None
+
+    def _registro_com_vinculo_vetado(self, campos, politica, hmac_entrada) -> bool | None:
+        """0106: o recibo do registro, ou QUALQUER decisão ligada a ele (hoje ou antes de uma recoleta parcial), tem vínculo
+        vetado? `None` = a conferência não pôde ser concluída (HMAC indisponível ou captura candidata ilegível): quem lê trata como vetado, nunca como
+        confirmado. O registro não guarda a decisão consultada (em `sem_conteudo` nem a citação), então parte do recibo e dos
+        vínculos acumulados em `decision_document_historico` (migração 023); a vigência do veto é a de `_decisao_vetada`.
+        `completo`: parte dos recibos em claro. `sem_conteudo`: só há os compromissos, então recalcula o HMAC dos recibos
+        marcados e dos de decisão ainda vetada e vê se algum está nos compromissos.
+        Limite declarado: registro gravado ANTES desta versão com chaves diferentes no compromisso e no MAC (troca de chave
+        durante a gravação, corrigida a partir de agora em `persistir_resultado`: uma leitura da chave por gravação) NÃO é
+        detectado por esta conferência, que recalcula os compromissos só com a chave da leitura; não há varredura das capturas.
+        Limite: recibo compartilhado por decisões diferentes não se individualiza; o registro de uma decisão permitida que usa o
+        mesmo recibo de uma decisão vetada também é invalidado (`unknown` nunca afirma o que a 0106 veda)."""
+        if self.conn.execute("SELECT 1 FROM capture_marca LIMIT 1").fetchone() is None:
+            return False
+        vinculos = "decision_document_historico" if self.conn.execute(  # home anterior à 022 em somente leitura: só os atuais
+            "SELECT 1 FROM sqlite_master WHERE name='decision_document_historico'").fetchone() else "decision_document"
+        res = campos["result"]
+        if politica == "completo":
+            # `evidencias_claro` só guarda tripla completa; o `capture_id` de evidência sem url ou sha256 (gravada antes
+            # desta versão) vem de `result_json`.
+            ids_brutos = [e.get("capture_id") for e in campos["evidencias_claro"]
+                          if e.get("capture_id") is not None and e.get("capture_id") != ""]
+            ids_res, res_ilegivel = _capture_ids_do_resultado(res)
+            if res_ilegivel or not all(isinstance(c, str) for c in ids_brutos):
+                return None  # identificador não textual: conferência indisponível (nunca AttributeError nem SQLite)
+            ids_evidencia = set(ids_brutos) | ids_res
+            for cid in ids_evidencia:
+                try:
+                    cid.encode("utf-8")
+                except UnicodeError:  # substituto isolado: o driver não o liga a parâmetro; conferência indisponível
+                    return None
+            try:
+                return any(
+                    self._recibo_vetado(cid) or any(
+                        self._decisao_vetada(r[0]) for r in self.conn.execute(
+                            f"SELECT decision_id FROM {vinculos} WHERE capture_id=?", (cid,)))  # noqa: S608
+                    for cid in ids_evidencia)
+            except (sqlite3.Error, ValueError, TypeError, UnicodeError):  # decision_id ilegível (UTF-8 inválido): indisponível
+                return None
+        compromissos = set(campos["compromissos"])
+        if not compromissos:
+            # confirmação de decisão sem compromisso (evidência sem url, sha256 ou capture_id, gravada antes desta
+            # versão): não há como saber qual recibo a sustentou, e há marca no acervo
+            return None if _confirma_decisao(res) else False
+        try:
+            ids = [r[0] for r in self.conn.execute(  # só os ids: a linha de uma captura ilegível não derruba a leitura das demais
+                "SELECT id FROM capture WHERE id IN (SELECT capture_id FROM capture_marca UNION "  # noqa: S608
+                f"SELECT h.capture_id FROM {vinculos} h WHERE h.decision_id IN "
+                "(SELECT x.decision_id FROM decision_document x JOIN capture_marca m ON m.capture_id=x.capture_id))")]
+        except (sqlite3.Error, ValueError, TypeError, UnicodeError):  # id com UTF-8 inválido: o driver levanta ao ler a linha
+            return None
+        indisponivel = False
+        for capture_id in ids:
+            try:
+                c = self.conn.execute(
+                    "SELECT id, sha256, url, final_url FROM capture WHERE id=? AND typeof(sha256)='text' AND typeof(url)='text' "
+                    "AND typeof(final_url) IN ('text','null')", (capture_id,)).fetchone()  # BLOB não é texto: não se confere
+                if c is None:
+                    raise ValueError("captura com campo que não é texto")
+                urls = [c["url"]] if c["final_url"] in (None, c["url"]) else [c["url"], c["final_url"]]  # a verificação pode
+                for u in urls:  # registrar a URL final (redirecionamento)
+                    h = hmac_entrada(self.conn, "evidencia", json.dumps(
+                        {"capture_id": c["id"], "sha256": c["sha256"], "url": u}, ensure_ascii=False, sort_keys=True))
+                    if h is None:
+                        return None
+                    if h in compromissos:
+                        return True
+            except (sqlite3.Error, ValueError, TypeError, UnicodeError):  # UTF-8 inválido: o driver levanta ao ler a linha
+                indisponivel = True  # captura que não se confere: nunca vira "não vetado" por falta de prova
+        return None if indisponivel else False
 
     def _decisao_item(self, row: dict[str, Any], q: str | None = None) -> dict[str, Any]:
         text = row.get("ementa") or row.get("inteiro_teor") or ""
@@ -4120,12 +4203,37 @@ class Verifica:
             **_situacao_precedente(row.get("authority_attrs_json"), auth.attributes.species),
         }
 
+    def _guardar_captura(self, resposta, source_id: str) -> str:
+        """`save_capture` com conflito de identidade convertido em indisponibilidade da evidência (r9): o indexador
+        e os controladores nunca o tratam como falha de parse nem sustentam confirmação sobre gravação parcial."""
+        try:
+            return repo.save_capture(self.conn, resposta, source_id, home=self.home)
+        except repo.IdentityConflict as exc:
+            raise Unavailable("captura_conflito_identidade") from exc
+
+    def _url_do_recibo(self, capture_id: str, resposta) -> str | None:
+        """URL da evidência = `final_url` do recibo persistido da captura de fato usada, não a da resposta corrente."""
+        row = self.conn.execute("SELECT final_url, url FROM capture WHERE id=?", (capture_id,)).fetchone()
+        if row is None:
+            return resposta.final_url
+        return row["final_url"] or row["url"]
+
+    def _admitir_capturas_lote(self, connector, respostas) -> None:
+        """Pré-admissão do lote da CVM na confirmação direta. Grava todas as capturas antes de indexar a 1ª decisão: conflito de identidade
+        em qualquer uma sobe como `Unavailable` e a confirmação direta não publica decisão parcial. A busca textual não
+        passa por aqui: respeita o corte e indexa o que é válido."""
+        self.conn.execute("INSERT OR IGNORE INTO source(id,authority,profile,hosts_json) VALUES (?,?,?,?)",
+                          (connector.id, connector.authority, connector.id, json.dumps(sorted(connector.hosts))))
+        self.conn.commit()
+        for resposta in respostas:
+            self._save_juris_capture(connector, resposta)
+
     def _save_juris_capture(self, connector, response):
-        key = (connector.id,response.url,response.fetched_at,response.sha256)
+        key = (connector.id,response.url,response.final_url,response.fetched_at,response.sha256)
         previous = getattr(self,'_last_juris_capture',None)
         if previous and previous[0] is response.body and previous[1] == key:
             return previous[2]
-        capture_id = repo.save_capture(self.conn,response,connector.id,home=self.home)
+        capture_id = self._guardar_captura(response, connector.id)
         # Apenas bytes imutáveis já autenticados; dados novos passam pelo hash.
         if isinstance(response.body,bytes):
             self._last_juris_capture = (response.body,key,capture_id)
@@ -4715,12 +4823,16 @@ class Verifica:
         fundamento_temporal: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Registro local da operação de verificação (decisão 0075, 3.4)."""
-        from freoa_verifica.registro import hmac_entrada as _hmac, legado_autenticado
+        from freoa_verifica.registro import chave_da_conexao, hmac_com_chave, legado_autenticado
+
+        chave_da_operacao: list[bytes] = []  # lida UMA vez: autentica o registro e calcula todo compromisso da operação
 
         def hmac_entrada(conn, campo, valor, *, leitura=True):
             # C9: leitura da chave sem escrita; chave ilegível ou ausente não confere (nunca levanta).
             try:
-                return _hmac(conn, campo, valor, leitura=leitura)
+                if not chave_da_operacao:
+                    chave_da_operacao.append(chave_da_conexao(conn, leitura=leitura))
+                return hmac_com_chave(chave_da_operacao[0], campo, valor)
             except (RuntimeError, ValueError, TypeError, OSError):  # OSError: acesso negado, pasta no lugar, falha de leitura
                 return None
 
@@ -4790,6 +4902,15 @@ class Verifica:
             for d in ("identity", "text", "temporal", "support")
         }
 
+        # 0106: registro anterior à marca (o imutável fica como está; muda só a leitura). O registro não guarda qual
+        # dimensão cada recibo sustenta nem a decisão consultada: regra conservadora, toda dimensão `verified` sai `unknown`.
+        vetado_no_registro = self._registro_com_vinculo_vetado(campos, politica, hmac_entrada)
+        if vetado_no_registro is not False:
+            motivo = "OBTENCAO_EM_CAMINHO_VETADO" if vetado_no_registro else "CONFERENCIA_DO_VETO_INDISPONIVEL"
+            for d in ("identity", "text", "temporal", "support"):
+                if estado[d]["status"] == "verified":
+                    estado[d] = {"status": "unknown", "reason_code": motivo}
+
         if politica == "completo":
             evidencias_out = campos["evidencias_claro"]
             if isinstance(evidencias_out, list):  # 0106: registro anterior à marca não republica recibo marcado
@@ -4850,6 +4971,8 @@ class Verifica:
             },
             "confere_evidencias": confere_evidencias,
             "confere_fundamento": confere_fundamento,
+            **({"invalidado_por": "0106"} if vetado_no_registro is not False else {}),
+            **({"conferencia_veto": "indisponivel"} if vetado_no_registro is None else {}),
         }
 
     def listar_fontes(self) -> dict[str, Any]:
@@ -5387,6 +5510,32 @@ _COLUNAS_DO_MAC = ("id", "ferramenta", "created_at", "request_hash", "request_js
                    "evidencias_compromissos", "fundamento_compromisso", "evidencias_claro", "fundamento_claro")
 _COLUNAS_DO_REGISTRO = _COLUNAS_DO_MAC + ("registro_mac",)
 _OBRIGATORIAS_DO_REGISTRO = ("id", "created_at", "request_hash", "request_json")
+
+
+_CONFIRMACOES_DE_DECISAO = frozenset({"DECISAO_CONFIRMADA_NA_CAPTURA", "PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO"})
+
+
+def _confirma_decisao(res: dict[str, Any]) -> bool:
+    ident = res.get("identity")
+    if not (isinstance(ident, dict) and ident.get("status") == "verified"):
+        return False
+    codigo = ident.get("reason_code")
+    # `reason_code` ilegível (lista, objeto) num registro legado autenticado: não dá para descartar a confirmação,
+    # então conta como confirmação (a conferência fica indisponível, nunca exceção nem `verified`).
+    return not isinstance(codigo, str) or codigo in _CONFIRMACOES_DE_DECISAO
+
+
+def _capture_ids_do_resultado(res: dict[str, Any]) -> tuple[set[str], bool]:
+    """`capture_id` das evidências do resultado gravado, no mesmo conjunto de lugares de `persistir_resultado`.
+    O segundo valor é `True` se algum identificador não é texto (ilegível: a conferência fica indisponível)."""
+    grupos: list[Any] = [(res.get(d) or {}).get("evidence") or [] for d in ("identity", "text", "temporal", "support")]
+    anterior = res.get("ultima_versao_oficial_anterior")
+    grupos.append([res.get("evidencia"), anterior.get("evidencia") if isinstance(anterior, dict) else None])
+    cadeia = res.get("cadeia_alteracoes")
+    grupos.append([i.get("evidencia") for i in cadeia if isinstance(i, dict)] if isinstance(cadeia, list) else [])
+    brutos = [e.get("capture_id") for g in grupos if isinstance(g, list) for e in g
+              if isinstance(e, dict) and e.get("capture_id") is not None and e.get("capture_id") != ""]
+    return {c for c in brutos if isinstance(c, str)}, any(not isinstance(c, str) for c in brutos)
 
 
 def _campos_do_registro(row) -> dict[str, Any] | None:

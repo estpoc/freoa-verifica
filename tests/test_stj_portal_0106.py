@@ -20,7 +20,7 @@ from freoa_verifica.connectors.stj import StjConnector
 from freoa_verifica.connectors.stj_portal import (
     HOST, LISTAGEM_INESPERADA, OBTENCAO_EM_CAMINHO_VETADO, ROBOTS_VETA_API, RecursoPortal, recursos_da_pagina)
 from freoa_verifica.semente import SementeSync, SyncState
-from freoa_verifica.service import Verifica
+from freoa_verifica.service import Verifica, _campos_do_registro
 from freoa_verifica.store import blobs, repo
 from freoa_verifica.store.db import apply_migrations, connect
 from freoa_verifica.transport import Response
@@ -931,9 +931,9 @@ def _captura(conn, cid, url, final=None):
 
 
 def _remigrar(conn):
-    conn.execute("DELETE FROM schema_version WHERE version=22")
+    """Reexecuta a 022 (idempotente) sem mexer em `schema_version`: o banco migrado nunca é rebaixado por este auxiliar."""
     conn.commit()
-    apply_migrations(conn)
+    _migracao().migrar(conn)
     conn.commit()
 
 
@@ -1399,7 +1399,7 @@ def _misto(svc, vetada):
          "situacao_precedente": {"valor": "vigente", "texto_oficial": TEXTO_OFICIAL}}), d))
     repo.rebuild_decision_index(svc.conn)
     historico = svc.verificar_citacao(CITACAO)["run_id"]  # registro de antes da marca: a evidência pode ser o recibo legado
-    if vetada == "inteiro_teor":
+    if vetada == "inteiro_teor" and svc.obter_registro(historico)["politica"] == "completo":  # `sem_conteudo` não guarda o recibo em claro
         assert legado in json.dumps(svc.obter_registro(historico)["evidencias"])
     _remigrar(svc.conn)  # marca o recibo em /api/ e reindexa só a decisão afetada
     return legado, permitido, historico
@@ -1546,6 +1546,127 @@ def test_propriedade_decisao_mista_e_ausente_e_nenhum_campo_vetado_sai_por_nenhu
             for proibido in (marca_vetada, TEXTO_OFICIAL, legado, "/api/3/action", '"valor": "vigente"'):
                 assert proibido not in dump, (i, proibido, dump[:600])
         assert respostas[-2]["itens"] == [] and respostas[0]["itens"] == [] and respostas[1]["itens"] == []
+
+
+def _registro_por(svc, monkeypatch, via, run):
+    """`obter_registro` pelo adaptador; só os adaptadores MCP e REST dependem de `mcp` e `fastapi`."""
+    if via == "python":
+        return svc.obter_registro(run)
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    amb = _ambiente(svc, monkeypatch)
+    if via == "rest_post":
+        return amb["rest"].post(f"/v1/registros/{run}/conferencia", json={}).json()
+    return _chamar(amb, via, "obter_registro", run_id=run)
+
+
+def _sem_verified(r, registro, motivo="OBTENCAO_EM_CAMINHO_VETADO"):
+    assert r["politica"] == registro and r["invalidado_por"] == "0106"
+    assert r["integridade"]["confere"] is True  # o gravado segue conferindo; muda só a leitura
+    for d in ("identity", "text", "temporal", "support"):
+        assert r["estado"][d]["status"] != "verified", (d, r["estado"])
+    assert r["estado"]["identity"] == {"status": "unknown", "reason_code": motivo}
+    assert "DECISAO_CONFIRMADA_NA_CAPTURA" not in json.dumps(r)
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest", "rest_post"])
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_registro_anterior_a_marca_nao_publica_confirmacao_de_decisao_com_vinculo_vetado(tmp_path, monkeypatch, via, registro, vetada):
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legado, _permitido, historico = _misto(svc, vetada)  # com "ementa" o recibo do registro é o permitido: a decisão é a vetada
+        antes = svc.conn.execute("SELECT * FROM run WHERE id=?", (historico,)).fetchone()
+        _sem_verified(_registro_por(svc, monkeypatch, via, historico), registro)
+        assert tuple(svc.conn.execute("SELECT * FROM run WHERE id=?", (historico,)).fetchone()) == tuple(antes)  # registro imutável
+
+
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_registro_de_decisao_que_divide_o_recibo_com_decisao_vetada_tambem_sai_sem_verified(tmp_path, monkeypatch, registro):
+    """Limite declarado: o recibo permitido do Tema 479 é o mesmo da decisão vetada (Tema 14); não se individualiza."""
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "inteiro_teor")
+        run = svc.verificar_citacao("Tema Repetitivo 479 do STJ")["run_id"]
+        _sem_verified(svc.obter_registro(run), registro)
+
+
+def test_conferencia_do_veto_sem_hmac_nao_conclui_e_nao_publica_verified(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "inteiro_teor")
+        run = svc.conn.execute("SELECT id FROM run ORDER BY created_at DESC LIMIT 1").fetchone()[0]
+        campos = _campos_do_registro(svc.conn.execute("SELECT * FROM run WHERE id=?", (run,)).fetchone())
+        assert svc._registro_com_vinculo_vetado(campos, "sem_conteudo", lambda *a, **k: None) is None  # falha fechada
+
+
+@pytest.mark.parametrize("registro", ["sem_conteudo", "completo"])
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_troca_da_chave_no_meio_da_operacao_nao_afeta_o_registro(tmp_path, monkeypatch, registro, vetada):
+    """A chave é lida UMA vez por operação: outra chave válida depois da autenticação não vira `verified`."""
+    from freoa_verifica import registro as reg
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legado, _permitido, historico = _misto(svc, vetada)
+        real, leituras = reg.ler_chave_do_home, []
+
+        def troca_depois_da_primeira(home):
+            leituras.append(1)
+            return real(home) if len(leituras) == 1 else b"\x07" * 32  # outra chave válida de 32 bytes
+
+        monkeypatch.setattr(reg, "ler_chave_do_home", troca_depois_da_primeira)
+        r = svc.obter_registro(historico)
+        _sem_verified(r, registro)
+        assert len(leituras) == 1
+
+
+def _recoletar(svc, d, doc_id, kind, texto):
+    """Recoleta de um documento da decisão `d`: o vínculo antigo sai de `decision_document` e entra o de um recibo novo."""
+    url = f"https://exemplo.invalid/recoleta/{doc_id}"
+    corpo = texto.encode()
+    cap = repo.save_capture(svc.conn, Response(url, url, 200, {"content-type": "text/plain"}, corpo,
+                                               hashlib.sha256(corpo).hexdigest(), "2026-12-12T00:00:00+00:00", [],
+                                               "text/plain"), "stj", home=svc.home)
+    modelo = svc.conn.execute("SELECT * FROM decision_document WHERE id=?", (doc_id,)).fetchone()
+    svc.conn.execute("DELETE FROM decision_document WHERE id=?", (doc_id,))
+    svc.conn.execute(
+        "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)", (doc_id + "R", d, cap, modelo["extract_id"], kind, texto,
+                                      hashlib.sha256(texto.encode()).hexdigest(), modelo["nivel_prova"], "2026-12-13 00:00:00"))
+    svc.conn.commit()
+
+
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_registro_continua_sem_verified_apos_recoleta_parcial_e_so_volta_apos_a_integral(tmp_path, monkeypatch, registro):
+    """Recoleta só da parte permitida: o vínculo do recibo antigo some de `decision_document`, mas a decisão segue vetada
+    pelo outro vínculo; o histórico guarda o vínculo. Só a recoleta que substitui o ÚLTIMO vínculo vetado libera."""
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legado, permitido, historico = _misto(svc, "ementa")  # ementa no recibo vetado; inteiro teor no permitido (o do registro)
+        d = svc.conn.execute("SELECT decision_id FROM decision_document WHERE id='DOC-M0'").fetchone()[0]
+
+        _recoletar(svc, d, "DOC-M1", "inteiro_teor", "inteiro teor recoletado fora do caminho vetado")  # parcial: o recibo do registro sai
+        assert svc._decisao_vetada(d)
+        assert permitido not in [r[0] for r in svc.conn.execute("SELECT capture_id FROM decision_document WHERE decision_id=?", (d,))]
+        _sem_verified(svc.obter_registro(historico), registro)
+        _recoletar(svc, d, "DOC-M0", "ementa", "ementa recoletada fora do caminho vetado")  # integral: o último vínculo vetado sai
+        assert not svc._decisao_vetada(d)
+        assert "invalidado_por" not in svc.obter_registro(historico)
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_registro_sem_recibo_vetado_segue_igual_ao_gravado(tmp_path, monkeypatch, via, registro):
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        run = svc.verificar_citacao("Tema Repetitivo 479 do STJ")["run_id"]  # decisão sem vínculo vetado
+        r = _registro_por(svc, monkeypatch, via, run)
+        gravado = json.loads(svc.conn.execute("SELECT result_json FROM run WHERE id=?", (run,)).fetchone()[0])
+        assert "invalidado_por" not in r and r["integridade"]["confere"] is True
+        for d in ("identity", "text", "temporal", "support"):
+            assert r["estado"][d] == {"status": (gravado.get(d) or {}).get("status"),
+                                      "reason_code": (gravado.get(d) or {}).get("reason_code")}
+            assert r["estado"][d]["reason_code"] != "OBTENCAO_EM_CAMINHO_VETADO"
 
 
 def test_checkpoint_vale_com_recibo_permitido_mesmo_que_os_bytes_tenham_recibo_vetado(monkeypatch, tmp_path):
@@ -1960,3 +2081,363 @@ def test_registro_historico_com_a_tripla_marcada_nao_confere(tmp_path, monkeypat
         tripla = {"capture_id": legado, "sha256": cap["sha256"], "url": cap["url"]}
         r = svc.obter_registro(historico, evidencias=[tripla])
         assert r["confere_evidencias"] == [{"capture_id": legado, "confere": False, "motivo": "OBTENCAO_EM_CAMINHO_VETADO"}]
+
+
+def _versoes(conn):
+    return {r[0] for r in conn.execute("SELECT version FROM schema_version")}
+
+
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_banco_que_recebeu_a_022_publicada_ganha_o_historico_pela_023_sem_apagar_versao(tmp_path, monkeypatch, registro):
+    """Banco na 021 -> 022 como publicada -> `apply_migrations` com o código novo: a 023 instala o historico, e a recoleta
+    parcial não devolve `verified` (nem na consulta atual, nem no registro anterior). `schema_version` nunca é editada."""
+    from freoa_verifica.store import db as db_mod
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    todas = db_mod._migration_files
+    with monkeypatch.context() as m:
+        m.setattr(db_mod, "_migration_files", lambda: [x for x in todas() if x[0] <= 22])  # só até a 022 publicada
+        svc = _acervo_stj(tmp_path, monkeypatch)
+    with svc:
+        assert max(_versoes(svc.conn)) == 22
+        assert not svc.conn.execute("SELECT 1 FROM sqlite_master WHERE name='decision_document_historico'").fetchone()
+        _legado, _permitido, historico = _misto(svc, "ementa")
+        apply_migrations(svc.conn)  # o código novo traz a 023
+        svc.conn.commit()
+        assert 23 in _versoes(svc.conn) and 22 in _versoes(svc.conn)
+        assert svc.conn.execute("SELECT 1 FROM sqlite_master WHERE name='decision_document_historico'").fetchone()
+        d = svc.conn.execute("SELECT decision_id FROM decision_document WHERE id='DOC-M0'").fetchone()[0]
+        _recoletar(svc, d, "DOC-M1", "inteiro_teor", "inteiro teor recoletado fora do caminho vetado")  # parcial
+        assert svc._decisao_vetada(d)
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+        _sem_verified(svc.obter_registro(historico), registro)
+
+
+def _par_historico(conn, d, c):
+    return conn.execute("SELECT COUNT(*) FROM decision_document_historico WHERE decision_id=? AND capture_id=?",
+                        (d, c)).fetchone()[0]
+
+
+def test_upsert_repetido_em_decision_document_nao_aborta_nem_perde_o_historico(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        c = svc.conn
+        linha = c.execute("SELECT * FROM decision_document LIMIT 1").fetchone()
+        cols = list(linha.keys())
+        sql = (f"INSERT INTO decision_document({','.join(cols)}) VALUES ({','.join('?' * len(cols))}) "
+               "ON CONFLICT(id) DO UPDATE SET text=excluded.text, capture_id=excluded.capture_id")
+        assert _par_historico(c, linha["decision_id"], linha["capture_id"]) == 1  # par atual já é histórico
+        c.execute(sql, tuple(linha))  # repete o par atual
+        c.execute(sql, tuple(linha))
+        outro = _recibo_api(svc)
+        novo = dict(linha, capture_id=outro)
+        c.execute(sql, tuple(novo.values()))  # par novo
+        c.execute(sql, tuple(linha))  # volta ao par que já é histórico
+        c.commit()
+        assert _par_historico(c, linha["decision_id"], linha["capture_id"]) == 1
+        assert _par_historico(c, linha["decision_id"], outro) == 1
+        assert c.execute("SELECT capture_id FROM decision_document WHERE id=?", (linha["id"],)).fetchone()[0] == linha["capture_id"]
+
+
+def test_indices_da_023(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        idx = {r[0]: r[1] for r in svc.conn.execute(
+            "SELECT name, tbl_name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_decision_document%'")}
+        assert idx["idx_decision_document_capture"] == "decision_document"
+        assert idx["idx_decision_document_historico_capture"] == "decision_document_historico"
+        plano = " ".join(str(tuple(r)) for r in svc.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT decision_id FROM decision_document_historico WHERE capture_id=?", ("x",)))
+        assert "idx_decision_document_historico_capture" in plano
+
+
+@pytest.mark.parametrize("registro", ["sem_conteudo", "completo"])
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_chave_que_muda_entre_o_compromisso_e_o_mac_da_gravacao_nao_publica_verified(tmp_path, monkeypatch, registro, vetada):
+    """A gravação lê a chave UMA vez: se o leitor devolvesse A e depois B, compromisso e MAC ainda usariam a mesma chave."""
+    from freoa_verifica import registro as reg
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        from freoa_verifica import service as service_mod
+        real, gravando, leituras = reg.chave_do_home, [], []
+
+        def a_depois_b(home, conn=None):  # só durante a gravação do registro: a 1ª leitura devolve a chave do home (A), as demais B
+            if not gravando:
+                return real(home, conn)
+            leituras.append(1)
+            return real(home, conn) if len(leituras) == 1 else b"\x07" * 32
+
+        gravar = service_mod.persistir_resultado
+
+        def gravar_com_troca(*a, **k):
+            gravando.append(1)
+            leituras.clear()
+            try:
+                return gravar(*a, **k)
+            finally:
+                gravando.clear()
+                assert len(leituras) <= 1  # a gravação lê a chave no máximo uma vez
+
+        monkeypatch.setattr(reg, "chave_do_home", a_depois_b)
+        monkeypatch.setattr(service_mod, "persistir_resultado", gravar_com_troca)
+        _legado, _permitido, historico = _misto(svc, vetada)
+        _sem_verified(svc.obter_registro(historico), registro)
+
+
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_limite_declarado_registro_antigo_com_chaves_diferentes_nao_e_detectado(tmp_path, monkeypatch, vetada):
+    """LIMITE DECLARADO (CHANGELOG e docstring de `_registro_com_vinculo_vetado`): registro gravado ANTES desta versão com o
+    compromisso sob a chave A e o MAC sob B (troca de chave durante a gravação) NÃO tem o veto detectado; só a gravação nova
+    (uma leitura da chave) fecha o caso. Este teste fixa o limite: se passar a ser detectado, atualizar a documentação."""
+    from freoa_verifica import registro as reg
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        real_hmac = reg.hmac_com_chave
+        monkeypatch.setattr(reg, "hmac_com_chave",
+                            lambda chave, campo, valor: real_hmac(b"\x09" * 32 if campo == "evidencia" else chave, campo, valor))
+        _legado, _permitido, historico = _misto(svc, vetada)
+        monkeypatch.setattr(reg, "hmac_com_chave", real_hmac)
+        r = svc.obter_registro(historico)
+        assert r["integridade"]["confere"] is True
+        assert "invalidado_por" not in r  # o limite: o registro antigo inconsistente passa sem ser invalidado
+
+
+def _gravar_registro(svc, politica, evidencias, identity=("verified", "DECISAO_CONFIRMADA_NA_CAPTURA")):
+    """Grava, como a versão anterior gravava, um registro de decisão confirmada com as evidências dadas (sem passar pela
+    finalização, que agora recusa a confirmação sem tripla completa) e devolve o `run_id`."""
+    from freoa_verifica.registro import politica_atual
+    from freoa_verifica.verify import persistir_resultado
+    resultado = {
+        "identity": {"status": identity[0], "reason_code": identity[1], "evidence": evidencias},
+        "text": {"status": "not_assessed", "reason_code": "SEM_TRECHO", "evidence": []},
+        "temporal": {"status": "not_assessed", "reason_code": "NAO_APLICAVEL_A_DECISAO", "evidence": []},
+        "support": {"status": "not_assessed", "reason_code": "SUPPORT_NOT_ASSESSED", "evidence": []},
+    }
+    token = politica_atual.set(politica)
+    try:
+        return persistir_resultado(svc.conn, "Tema Repetitivo 14 do STJ", None, None, "literal", resultado)
+    finally:
+        politica_atual.reset(token)
+
+
+def _evidencia(svc, cid, url):
+    sha = svc.conn.execute("SELECT sha256 FROM capture WHERE id=?", (cid,)).fetchone()[0]
+    return {"capture_id": cid, "sha256": sha, "url": url}
+
+
+def _captura_com_redirecionamento(svc, nome):
+    corpo = nome.encode()
+    url, final = f"https://exemplo.invalid/{nome}", f"https://exemplo.invalid/{nome}/final"
+    return repo.save_capture(svc.conn, Response(url, final, 200, {"content-type": "text/plain"}, corpo,
+                                                hashlib.sha256(corpo).hexdigest(), "2026-12-12T00:00:00+00:00", [],
+                                                "text/plain"), "stj", home=svc.home), final
+
+
+def _captura_marcada_com(svc, nome, **campos):
+    """Captura nova marcada (recibo vetado), copiada de uma existente com os campos trocados (a linha antiga é imutável)."""
+    modelo = dict(svc.conn.execute("SELECT * FROM capture LIMIT 1").fetchone())
+    modelo.update(id=nome, fetched_at=f"2026-12-12T00:00:00+00:00#{nome}", **campos)
+    svc.conn.execute(f"INSERT INTO capture({','.join(modelo)}) VALUES ({','.join('?' * len(modelo))})", tuple(modelo.values()))
+    svc.conn.execute("INSERT INTO capture_marca(capture_id, marca) VALUES (?, 'api')", (nome,))
+    return nome
+
+
+def _estado_publico(svc, run):
+    r = svc.obter_registro(run)
+    assert r["integridade"]["confere"] is True  # o gravado segue conferindo; muda só a leitura
+    return r
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+def test_redirecionamento_permitido_com_marca_independente_segue_verified(tmp_path, monkeypatch, politica):
+    """A evidência pode ter a URL FINAL: captura com redirecionamento que não é vetada nem de decisão vetada não invalida."""
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")  # há marca (outra captura) no acervo
+        indep, final = _captura_com_redirecionamento(svc, "independente")
+        r = _estado_publico(svc, _gravar_registro(svc, politica, [_evidencia(svc, indep, final)]))
+        assert r["estado"]["identity"] == {"status": "verified", "reason_code": "DECISAO_CONFIRMADA_NA_CAPTURA"}
+        assert "invalidado_por" not in r and "conferencia_veto" not in r
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+@pytest.mark.parametrize("usa", ["final_url", "url"])
+def test_redirecionamento_de_captura_vetada_continua_invalidado(tmp_path, monkeypatch, politica, usa):
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        url, final = "https://exemplo.invalid/api/x", "https://exemplo.invalid/api/x/final"
+        vetada = _captura_marcada_com(svc, "CAP-REDIR", url=url, final_url=final)
+        r = _estado_publico(svc, _gravar_registro(svc, politica, [_evidencia(svc, vetada, final if usa == "final_url" else url)]))
+        assert r["invalidado_por"] == "0106" and "conferencia_veto" not in r
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "OBTENCAO_EM_CAMINHO_VETADO"}
+
+
+def _capturas_ruins(svc, campo, valor):
+    if valor != "CAST-FF":
+        _captura_marcada_com(svc, "CAP-RUIM", **{campo: valor})
+    else:  # TEXT com UTF-8 inválido (o driver estouraria ao ler a linha)
+        modelo = dict(svc.conn.execute("SELECT * FROM capture LIMIT 1").fetchone())
+        modelo.update(id="CAP-RUIM", fetched_at="2026-12-12T00:00:00+00:00#ruim")
+        cols = list(modelo)
+        marcas = ["CAST(x'ff' AS TEXT)" if c == "url" else "?" for c in cols]
+        svc.conn.execute(f"INSERT INTO capture({','.join(cols)}) VALUES ({','.join(marcas)})",
+                         tuple(v for c, v in modelo.items() if c != "url"))
+        svc.conn.execute("INSERT INTO capture_marca(capture_id, marca) VALUES ('CAP-RUIM', 'api')")
+
+
+@pytest.mark.parametrize("campo,valor", [("url", b"\xff\xfe"), ("sha256", b"\x00\x01"), ("url", "CAST-FF"), ("final_url", b"\x80")])
+def test_captura_com_campo_em_blob_ou_utf8_invalido_nao_estoura_e_nao_vira_verified(tmp_path, monkeypatch, campo, valor):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        permitida = svc.conn.execute("SELECT id FROM capture WHERE id NOT IN (SELECT capture_id FROM capture_marca) LIMIT 1").fetchone()[0]
+        run = _gravar_registro(svc, "sem_conteudo", [_evidencia(svc, permitida, "https://exemplo.invalid/x")])
+        _capturas_ruins(svc, campo, valor)
+        r = _estado_publico(svc, run)
+        assert r["conferencia_veto"] == "indisponivel" and r["invalidado_por"] == "0106"  # controlado, nunca verified
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "CONFERENCIA_DO_VETO_INDISPONIVEL"}
+
+
+def test_id_de_captura_com_utf8_invalido_torna_a_conferencia_indisponivel_sem_estourar(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        permitida = svc.conn.execute("SELECT id FROM capture WHERE id NOT IN (SELECT capture_id FROM capture_marca) LIMIT 1").fetchone()[0]
+        run = _gravar_registro(svc, "sem_conteudo", [_evidencia(svc, permitida, "https://exemplo.invalid/x")])
+        modelo = dict(svc.conn.execute("SELECT * FROM capture LIMIT 1").fetchone())
+        modelo.update(fetched_at="2026-12-12T00:00:00+00:00#idruim")
+        cols = list(modelo)
+        marcas = ["CAST(x'ff' AS TEXT)" if c == "id" else "?" for c in cols]
+        svc.conn.execute(f"INSERT INTO capture({','.join(cols)}) VALUES ({','.join(marcas)})",
+                         tuple(v for c, v in modelo.items() if c != "id"))
+        svc.conn.execute("INSERT INTO capture_marca(capture_id, marca) VALUES (CAST(x'ff' AS TEXT), 'api')")
+        r = _estado_publico(svc, run)  # não levanta sqlite3.OperationalError
+        assert r["conferencia_veto"] == "indisponivel"
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "CONFERENCIA_DO_VETO_INDISPONIVEL"}
+
+
+@pytest.mark.parametrize("mista", [False, True])
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+def test_registro_anterior_com_evidencia_de_url_vazia_nao_escapa_do_veto(tmp_path, monkeypatch, politica, mista):
+    """Captura com `url=''` e `final_url` em /api/: a gravação antiga descartava a tripla (sem compromisso) e a leitura via
+    'sem veto'. Em `completo` o `capture_id` vem de `result_json`; em `sem_conteudo` a confirmação sem compromisso, com
+    marca no acervo, deixa a conferência indisponível. Nunca `verified`."""
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        if mista:
+            _misto(svc, "inteiro_teor")
+        if mista:
+            # recibo NÃO marcado, vinculado à PRÓPRIA decisão testada (a que `_misto` deixa com outro vínculo vetado):
+            # só `_decisao_vetada` pode vetá-lo em `completo`
+            d = svc.conn.execute("SELECT id FROM decision WHERE official_id='tema:14'").fetchone()[0]
+            vazia = _captura_marcada_com(svc, "CAP-VAZIA", url="", final_url="https://exemplo.invalid/ok")
+            svc.conn.execute("DELETE FROM capture_marca WHERE capture_id='CAP-VAZIA'")
+            modelo = svc.conn.execute("SELECT extract_id, nivel_prova FROM decision_document WHERE decision_id=? LIMIT 1", (d,)).fetchone()
+            svc.conn.execute(
+                "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+                "VALUES ('DOC-VAZIA', ?, 'CAP-VAZIA', ?, 'ementa', 'x', ?, ?, '2026-12-05 00:00:00')",
+                (d, modelo["extract_id"], "b" * 64, modelo["nivel_prova"]))
+        else:
+            vazia = _captura_marcada_com(svc, "CAP-VAZIA", url="", final_url=API)
+        run = _gravar_registro(svc, politica, [{"capture_id": vazia, "sha256": "a" * 64, "url": ""}])
+        gravado = svc.conn.execute("SELECT evidencias_compromissos FROM run WHERE id=?", (run,)).fetchone()[0]
+        assert json.loads(gravado) == []  # a gravação antiga não deixa compromisso
+        r = _estado_publico(svc, run)
+        assert r["invalidado_por"] == "0106"
+        assert r["estado"]["identity"]["status"] == "unknown"
+        if politica == "sem_conteudo":
+            assert r["conferencia_veto"] == "indisponivel"
+            assert r["estado"]["identity"]["reason_code"] == "CONFERENCIA_DO_VETO_INDISPONIVEL"
+        else:
+            assert "conferencia_veto" not in r and r["estado"]["identity"]["reason_code"] == "OBTENCAO_EM_CAMINHO_VETADO"
+
+
+@pytest.mark.parametrize("campo", ["url", "sha256"])
+def test_gravacao_nao_confirma_decisao_sem_tripla_completa(tmp_path, monkeypatch, campo):
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    from freoa_verifica.registro import politica_atual
+    token = politica_atual.set("completo")  # a chamada direta a `_finalizar` não passa pela fachada que fixa a política
+    try:
+        _gravacao_sem_tripla(tmp_path, monkeypatch, campo)
+    finally:
+        politica_atual.reset(token)
+
+
+def _gravacao_sem_tripla(tmp_path, monkeypatch, campo):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        permitida = svc.conn.execute("SELECT id FROM capture LIMIT 1").fetchone()[0]
+        ev = _evidencia(svc, permitida, "https://exemplo.invalid/x")
+        ev[campo] = ""
+        out = {"identity": {"status": "verified", "reason_code": "DECISAO_CONFIRMADA_NA_CAPTURA", "evidence": [ev]},
+               "text": {"status": "not_assessed", "reason_code": "SEM_TRECHO", "evidence": []},
+               "temporal": {"status": "not_assessed", "reason_code": "NAO_APLICAVEL_A_DECISAO", "evidence": []},
+               "support": {"status": "not_assessed", "reason_code": "SUPPORT_NOT_ASSESSED", "evidence": []}}
+        final = svc._finalizar(out, None, "Tema Repetitivo 14 do STJ", None, None, "literal")
+        assert final["identity"] == {"status": "unknown", "reason_code": "SEM_EVIDENCIA_CAPTURADA",
+                                     "evidence": [ev]}
+        gravado = svc.obter_registro(final["run_id"])
+        assert gravado["politica"] == "completo"  # de fato `completo`, não o padrão `sem_conteudo`
+        assert gravado["estado"]["identity"]["status"] == "unknown"
+
+
+def _resposta(url, final, corpo=b"corpo", quando="2026-12-12T00:00:00+00:00"):
+    return Response(url, final, 200, {"content-type": "text/plain"}, corpo, hashlib.sha256(corpo).hexdigest(), quando, [],
+                    "text/plain")
+
+
+def test_save_capture_recusa_reutilizar_captura_com_final_url_divergente(tmp_path, monkeypatch):
+    """Mesmos bytes, mesma URL e mesmo instante, `final_url` diferentes: a chave de deduplicação não os distingue, então
+    a segunda obtenção é recusada (não absorvida pelo recibo da primeira); a mesma `final_url` continua reaproveitando."""
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        url = "https://exemplo.invalid/mesma"
+        a = repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/a"), "stj", home=svc.home)
+        assert repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/a"), "stj", home=svc.home) == a
+        with pytest.raises(repo.IdentityConflict):
+            repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/b"), "stj", home=svc.home)
+        linhas = svc.conn.execute("SELECT id, final_url FROM capture WHERE url=?", (url,)).fetchall()
+        assert [(r["id"], r["final_url"]) for r in linhas] == [(a, "https://exemplo.invalid/a")]
+
+
+def test_url_da_evidencia_vem_do_recibo_persistido(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        url = "https://exemplo.invalid/recibo"
+        a = repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/a"), "stj", home=svc.home)
+        corrente = _resposta(url, "https://exemplo.invalid/outra")
+        assert svc._url_do_recibo(a, corrente) == "https://exemplo.invalid/a"
+        assert svc._url_do_recibo("CAP-INEXISTENTE", corrente) == "https://exemplo.invalid/outra"
+
+
+def test_completo_com_decision_id_de_utf8_invalido_no_historico_fica_indisponivel(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")  # há marca no acervo
+        permitida, final = _captura_com_redirecionamento(svc, "sem-decisao")  # sem vínculo: só a linha ilegível
+        run = _gravar_registro(svc, "completo", [_evidencia(svc, permitida, final)])
+        svc.conn.execute("INSERT INTO decision_document_historico(decision_id, capture_id) VALUES (CAST(x'ff' AS TEXT), ?)",
+                         (permitida,))
+        r = _estado_publico(svc, run)  # não levanta sqlite3.OperationalError
+        assert r["conferencia_veto"] == "indisponivel"
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "CONFERENCIA_DO_VETO_INDISPONIVEL"}
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+def test_reason_code_em_lista_no_registro_legado_nao_estoura(tmp_path, monkeypatch, politica):
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        permitida = svc.conn.execute("SELECT id FROM capture WHERE id NOT IN (SELECT capture_id FROM capture_marca) LIMIT 1").fetchone()[0]
+        run = _gravar_registro(svc, politica, [{"capture_id": permitida, "sha256": "", "url": ""}],
+                               identity=("verified", ["DECISAO_CONFIRMADA_NA_CAPTURA"]))
+        r = _estado_publico(svc, run)  # não levanta TypeError (lista não é hasheável)
+        assert r["estado"]["identity"]["status"] == "unknown"
+
+
+def test_capture_id_com_substituto_isolado_no_registro_legado_fica_indisponivel(tmp_path, monkeypatch):
+    """O registro legado autenticado pode trazer `capture_id` com substituto isolado (o JSON o escapa); a conferência
+    recebe os campos já lidos e não pode estourar com UnicodeEncodeError ao ligar o id como parâmetro."""
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        res = {"identity": {"status": "verified", "reason_code": "DECISAO_CONFIRMADA_NA_CAPTURA",
+                            "evidence": [{"capture_id": "CAP-\ud800", "sha256": "", "url": ""}]}}
+        campos = {"result": res, "evidencias_claro": [], "compromissos": [], "request": {}, "fundamento_claro": None}
+        assert svc._registro_com_vinculo_vetado(campos, "completo", lambda conn, campo, valor: "mac") is None
+        assert svc._recibo_vetado("CAP-\ud800") is True  # nunca confirma
