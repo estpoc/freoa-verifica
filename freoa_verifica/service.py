@@ -3447,6 +3447,17 @@ class Verifica:
         if not rows:
             return "nao_confirmado_no_acervo", {**self._decision_coverage(key.court),
                                                 **({"motivo": "OBTENCAO_EM_CAMINHO_VETADO"} if vetadas else {})}, []
+        if judgment_date and len(rows) == 1 and vetadas and self._exige_prova_unicidade(key, None):
+            # 0106 × 0112: a data dispensa a prova de unicidade, mas só se distingue os julgados CONHECIDOS. Julgado local
+            # vetado (ausente) de mesma data, ou sem data (não distinguível), com a mesma classe, número, órgão e UF
+            # compatível ainda conta: sem prova de que a citação individualiza este, e sem expor nada do vetado.
+            colide = [v for v in vetadas
+                      if (not key.uf or not v["uf"] or v["uf"].upper() == key.uf.upper())
+                      and (not v["judgment_date"] or v["judgment_date"] == judgment_date)]
+            if colide:
+                return "unknown", {"reason_code": "UNICIDADE_NAO_DEMONSTRADA", "motivo": "julgado_vetado_nao_distinguivel_pela_data",
+                                   "julgados_locais": self._julgados_locais(rows),
+                                   "escopo": "acervo local; unicidade do julgado não demonstrada"}, rows
         multiple = len(rows) > 1
         # Confirmação múltipla anexa a evidência de TODOS os julgados (decisão 0112): a de um só (`rows[0]`)
         # ancoraria o processo num julgado arbitrário.
@@ -4607,8 +4618,6 @@ class Verifica:
                 )
                 # upsert não atualiza linha existente: a situação do precedente muda na fonte.
                 # A espécie também: recaptura validada de identidade preexistente corrige o kind (auditoria 1.2.0).
-                self.conn.execute("UPDATE decision SET authority_attrs_json=?, authority_label=?, kind=? WHERE id=?",
-                                  (json.dumps(attrs, ensure_ascii=False), auth.label, kind_gravado, did))
                 integral = parsed.profile in _PERFIS_INTEIRO_TEOR or parsed.metadata.get("documento") == "inteiro_teor"
                 kind_doc = "inteiro_teor" if inteiro and integral else "ementa"
                 text_doc = inteiro if kind_doc == "inteiro_teor" else (ementa or inteiro)
@@ -4634,6 +4643,9 @@ class Verifica:
                 nao_liberada = False
                 self.conn.execute("SAVEPOINT libera_vetada")
                 try:
+                    # atributos derivados (espécie e autoridade): dentro da unidade, desfeitos com a troca rejeitada
+                    self.conn.execute("UPDATE decision SET authority_attrs_json=?, authority_label=?, kind=? WHERE id=?",
+                                      (json.dumps(attrs, ensure_ascii=False), auth.label, kind_gravado, did))
                     self.conn.execute("DELETE FROM decision_document WHERE decision_id=? AND kind IN (?, 'ementa')",
                                       (did, kind_doc))
                     self.conn.execute(
