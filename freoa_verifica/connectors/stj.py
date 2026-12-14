@@ -435,12 +435,13 @@ class StjConnector(Connector):
         hits, ocultos, _, _ = self._espelhos(key)
         return {'acertos': list(hits), 'ocultos': ocultos, 'completa': not ocultos}
 
-    def colide_oculto(self, key: dict, data: str, ignorar: str | None = None) -> bool:
+    def colide_oculto(self, key: dict, data: str, ignorar: Any = None) -> bool:
         """Offline: algum espelho oculto por veto (0106) da classe e do número, de UF compatível e de mesma data ou sem data
         (não distinguível), que não seja o documento `ignorar`? Só o indicador: nada do espelho oculto sai daqui."""
         _, _, _, ocultos = self._espelhos(key)
         uf = str(key.get('uf') or '').upper()
-        return any(i != str(ignorar) and (not uf or not u or u == uf) and (not d or d == data) for i, u, d in ocultos)
+        ignorados = {str(i) for i in ([ignorar] if isinstance(ignorar, str) else (ignorar or ()))}
+        return any(i not in ignorados and (not uf or not u or u == uf) and (not d or d == data) for i, u, d in ocultos)
 
     def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
         if isinstance(key, dict) and key.get('classe') and key.get('numero'):

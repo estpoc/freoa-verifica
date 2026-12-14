@@ -3437,6 +3437,7 @@ class Verifica:
 
     def _decision_evidence_rows(self, key, judgment_date=None):
         rows, vetadas = self._decisoes_do_identificador(key)
+        permitidos = [r["official_id"] for r in rows]  # antes dos filtros de UF e data: já individualizados por captura permitida
         uf_nao_conferida = False
         if key.uf:
             # UF divergente exclui; UF ausente no registro (espelhos do STJ não a trazem) não exclui, mas é declarada.
@@ -3454,7 +3455,7 @@ class Verifica:
             # este, e sem expor nada do vetado.
             colide = any((not key.uf or not v["uf"] or v["uf"].upper() == key.uf.upper())
                          and (not v["judgment_date"] or v["judgment_date"] == judgment_date) for v in vetadas)
-            colide = colide or self._colide_no_indice(key, judgment_date, rows[0])
+            colide = colide or self._colide_no_indice(key, judgment_date, permitidos)
             if colide:
                 return "unknown", {"reason_code": "UNICIDADE_NAO_DEMONSTRADA", "motivo": "julgado_vetado_nao_distinguivel_pela_data",
                                    "julgados_locais": self._julgados_locais(rows),
@@ -3573,8 +3574,8 @@ class Verifica:
             return False  # índice presente que não se consegue conferir
         return lst.get("completa") is True and lst.get("acertos") == [row["official_id"]]
 
-    def _colide_no_indice(self, key, judgment_date, row) -> bool:
-        """STJ: o índice local tem espelho oculto por veto, de outro documento, indistinguível pela data? Índice ausente:
+    def _colide_no_indice(self, key, judgment_date, ignorar) -> bool:
+        """STJ: o índice local tem espelho oculto por veto, de outro documento que não tenha decisão permitida local (`ignorar`), indistinguível pela data? Índice ausente:
         nada conhecido; ilegível: não se pode afirmar a individualização (colide)."""
         if (key.court or "").lower() != "stj":
             return False
@@ -3583,7 +3584,7 @@ class Verifica:
             if not hasattr(connector, "colide_oculto"):
                 return False
             return bool(connector.colide_oculto({"classe": key.class_, "numero": key.number, "uf": key.uf},
-                                                judgment_date, row["official_id"]))
+                                                judgment_date, ignorar))
         except Unavailable as exc:
             return exc.reason != "stj_indice_local_ausente"
         except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
