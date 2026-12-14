@@ -1,4 +1,4 @@
-"""Épocas do pacote de íntegras do STJ: leitura por assinatura fechada, camada pura (decisão 0112).
+"""Épocas do pacote de íntegras do STJ: leitura por assinatura fechada, camada pura (decisão XXXX).
 
 Entrada: os bytes dos metadados do dia e os bytes do ZIP de textos. Saída: um `Pacote` no formato canônico da
 época atual, ou a recusa do par inteiro. Sem rede, banco, relógio nem vínculo com espelho.

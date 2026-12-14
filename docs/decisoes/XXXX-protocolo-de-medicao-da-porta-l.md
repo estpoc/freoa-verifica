@@ -1,4 +1,4 @@
-# 0112 — Protocolo de medição da Porta L
+# XXXX — Protocolo de medição da Porta L
 
 Decisor: Fable, em 11/12/2026. Implementação: Task 9.4m, versão 1.4.0.
 

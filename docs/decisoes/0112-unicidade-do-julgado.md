@@ -34,7 +34,9 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
    número lido, abaixo do limite; o total da listagem é o de todos os resultados devolvidos para o número (inclusive
    os que não o reproduzem no texto, como a página pelo número SEI). No STJ, a listagem conta todos os espelhos da
    classe e do número; UF divergente entre espelhos é conflito de dado e impede a prova.
-3. **Sem prova.** Online, a fonte é consultada pela chave do identificador. Se ela lista mais de um julgado, todos
+3. **Sem prova.** Vale quando há um único registro local do identificador (sem registro local, a resposta continua
+   `NAO_CONFIRMADO_NO_ACERVO` offline, e online a fonte é consultada como antes, com a mesma exigência de prova).
+   Online, a fonte é consultada pela chave do identificador. Se ela lista mais de um julgado, todos
    entram no acervo e a resposta é `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`. Se não individualiza, ou se a
    verificação está offline, a resposta é `unknown` com `UNICIDADE_NAO_DEMONSTRADA`, sem evidência de julgado
    específico, e com os julgados locais como material em `identity.julgados_locais` (identificador, URL, classe,
@@ -43,7 +45,7 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
 5. **Classe completa.** A citação preserva a cadeia de recursos internos (EDcl, AgInt, AgRg, EDv, níveis
    intermediários de RE, REsp e AREsp, estes só na grafia da classe) e reconhece `AR` só em maiúsculas e com o
    tribunal declarado na própria citação ("AR 1/STJ", "AR 1 do STF", "AR 1 (STF)"), porque a classe existe nos
-   dois tribunais e a sigla é comum fora deles. O número não pode ter letra colada. A comparação de classes
+   dois tribunais e a sigla é comum fora deles. O número não pode ter letra colada, nem por retrocesso da leitura ("REsp 1.234a" não é "REsp 1"). A comparação de classes
    uniformiza no/nos/na/nas, que são grafia e não nível. O tribunal se lê pela classe-base. Cadeia de recursos
    do STF não vai ao portal do STF, que responde pela classe-base.
 6. **TCU.** Com número, ano e colegiado, o `resolve` devolve a primeira correspondência do colegiado; a varredura

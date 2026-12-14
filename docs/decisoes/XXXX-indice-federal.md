@@ -1,4 +1,4 @@
-# 0112 — Índice federal de candidatos (Task 3.2)
+# XXXX — Índice federal de candidatos (Task 3.2)
 
 Data: 2026-12-05. Implementação parcial de D10; ativação remota pendente do Fable.
 

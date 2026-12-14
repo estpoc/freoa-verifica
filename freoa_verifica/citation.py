@@ -721,7 +721,7 @@ def classe_chave(value: str | None) -> str:
     return "".join("no" if t in {"no", "nos", "na", "nas"} else t for t in sem_acento.lower().split())
 
 _DECISION_RE = re.compile(
-    rf"\b({_DECISION_CLASSES})\s*(?:n\.?[º°o]?\.?\s*)?([\d.]+)(?![\dA-Za-z])"
+    rf"\b({_DECISION_CLASSES})\s*(?:n\.?[º°o]?\.?\s*)?([\d.]+)(?![\d.]*[^\W\d_])"
     rf"(?:\s*/\s*(STF|STJ|[A-Z]{{2}}))?"
     rf"(?:\s+(?:do|da)\s+(STF|STJ))?",
     re.I,

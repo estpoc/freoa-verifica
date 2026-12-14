@@ -1,4 +1,4 @@
-# 0112 — Sinais baratos e rodízio de recoleta (Task 4.1)
+# XXXX — Sinais baratos e rodízio de recoleta (Task 4.1)
 
 Implementação da Task 4.1 do plano 1.4.0 final. Numeração reservada ao supervisor.
 

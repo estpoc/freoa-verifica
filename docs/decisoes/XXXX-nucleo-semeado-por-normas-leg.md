@@ -1,4 +1,4 @@
-# 0112 — Núcleo semeado por normas.leg.br
+# XXXX — Núcleo semeado por normas.leg.br
 
 Data: 2026-12-05. Escopo: Task 3.2a da 1.4.0 final.
 

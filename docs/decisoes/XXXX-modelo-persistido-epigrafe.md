@@ -1,4 +1,4 @@
-# 0112 — Modelo persistido anterior à epígrafe própria
+# XXXX — Modelo persistido anterior à epígrafe própria
 
 Data: 2026-12-12. Task 3.5az, rodada 2. Numeração pelo supervisor.
 

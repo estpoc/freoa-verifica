@@ -1,4 +1,4 @@
-"""Task 3.7 (N4 do issue #67, decisão 0112): anotação editorial do Planalto clássico fora do texto servido.
+"""Task 3.7 (N4 do issue #67, decisão XXXX): anotação editorial do Planalto clássico fora do texto servido.
 
 "(Regulamento)", "(Vide ...)", "(Incluído Lei ...)" sem "pelo", "(Redação da pela ...)" e nota cortada no ano saem
 do texto do dispositivo. "(Vigência encerrada)" e todo texto normativo ficam; a nota cortada continua marcada

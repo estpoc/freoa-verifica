@@ -1,4 +1,4 @@
-# 0112 — Aceitação e preservação do registro MCP no Claude Code
+# XXXX — Aceitação e preservação do registro MCP no Claude Code
 
 Data: 2026-12-05. Task 7.2, rodada 3. Numeração pelo supervisor.
 

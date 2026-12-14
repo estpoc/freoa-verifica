@@ -737,7 +737,8 @@ def test_stj_citacao_com_uf_e_espelho_real_sem_uf_confirma_o_julgado_unico(tmp_p
     ("juntado o AR 3 aos autos", None), ("o AR n. 4 voltou", None), ("AR 2876 (STF)", ("stf", "AR", "2876")),
     ("AR 2876/STJ", ("stj", "AR", "2876")), ("AR 9, do STF", ("stf", "AR", "9")),
     ("EDcl na AR 1/SP, do STJ", ("stj", "EDcl na AR", "1")), ("re na RE 1", ("stf", "RE", "1")),
-    ("REsp 123abc", None),
+    ("REsp 123abc", None), ("REsp 1.234a/STJ", None), ("EDcl no REsp 1.234a/STJ", None), ("REsp 1\u00e9/STJ", None),
+    ("REsp 1.234.567/SP.", ("stj", "REsp", "1234567")),
 ])
 def test_leitura_de_ar_exige_tribunal_declarado_e_numero_sem_letra_colada(texto, esperado):
     from freoa_verifica.citation import parse_one

@@ -1,4 +1,4 @@
-# 0112 — Vigência tipada: mapeamentos da Task 5.1v
+# XXXX — Vigência tipada: mapeamentos da Task 5.1v
 
 Data: 2026-12-10. Complementa a decisão 0100 §4, sem alterá-la, conforme a reescrita da task pelo Fable.
 
