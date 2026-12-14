@@ -163,7 +163,7 @@ _SQL_PAGINA_SUFIXO = " LIMIT ?\n                "
 
 def _classe_do_item(item: dict) -> str:
     """Classe do documento, pelo MESMO critério do parser e da listagem: `siglaClasse` e, na falta, `descricaoClasse`."""
-    return str(item.get("siglaClasse") or item.get("descricaoClasse") or "")
+    return str(item.get("siglaClasse") or "").strip() or str(item.get("descricaoClasse") or "").strip()
 
 
 @register

@@ -4626,6 +4626,12 @@ class Verifica:
                 # Nova captura da mesma decisão substitui o documento do mesmo tipo (texto e captura juntos). A troca do
                 # último vínculo vetado e a reescrita da identidade são UMA unidade: falha em qualquer passo desfaz as duas
                 # ANTES do tratamento genérico abaixo (que grava e confirma), e a decisão segue vetada com o vínculo antigo.
+                # A decisão só é liberada por captura permitida que ESTABELECE classe e número; senão a troca é desfeita e a
+                # decisão segue vetada, com a identidade intacta e contando na multiplicidade (como enquanto resta vínculo).
+                numero_novo = str(parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
+                                  or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number") or "").strip()
+                classe_nova = str(class_name or "").strip()
+                nao_liberada = False
                 self.conn.execute("SAVEPOINT libera_vetada")
                 try:
                     self.conn.execute("DELETE FROM decision_document WHERE decision_id=? AND kind IN (?, 'ementa')",
@@ -4645,33 +4651,33 @@ class Verifica:
                              hashlib.sha256(ementa.encode("utf-8")).hexdigest()),
                         )
                     if libera_a_decisao and not self._decisao_vetada(did):
-                        # Classe e número definem o identificador a que o julgado pertence (o mesmo documento): se a captura
-                        # permitida não os estabelece, ficam os gravados (nunca o `official_id` no lugar do número). Os campos
-                        # que individualizam (UF, data, órgão, relator, publicação) são só os da captura, NULL se ausentes.
-                        numero_novo = (parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
-                                       or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number"))
-                        classe_nova = str(class_name or "").strip() or None
-                        self.conn.execute(
-                            "UPDATE decision SET number=COALESCE(?, number), class=COALESCE(?, class), uf=?, organ=?, "
-                            "rapporteur=?, judgment_date=?, publication_date=? WHERE id=?",
-                            (str(numero_novo).strip() or None if numero_novo else None, classe_nova,
-                             meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
-                             parsed.judgment_date, parsed.publication_date, did))
+                        if numero_novo and classe_nova:
+                            # identidade inteira da captura: o que ela não traz fica NULL (nada do recibo vetado sobrevive)
+                            self.conn.execute(
+                                "UPDATE decision SET number=?, class=?, uf=?, organ=?, rapporteur=?, judgment_date=?, "
+                                "publication_date=? WHERE id=?",
+                                (numero_novo, classe_nova,
+                                 meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
+                                 parsed.judgment_date, parsed.publication_date, did))
+                        else:
+                            nao_liberada = True
+                            self.conn.execute("ROLLBACK TO libera_vetada")
                 except BaseException:
                     self.conn.execute("ROLLBACK TO libera_vetada")
                     self.conn.execute("RELEASE libera_vetada")
                     raise
                 self.conn.execute("RELEASE libera_vetada")
                 self.conn.commit()
-                repo.set_decision_nivel_prova(self.conn, did, nivel)
-                repo.index_decision(
-                    self.conn,
-                    ementa=ementa or "",
-                    inteiro_teor=inteiro or "",
-                    court=court,
-                    class_=str(class_name or ""),
-                    official_id=parsed.official_id,
-                )
+                if not nao_liberada:  # senão a captura permitida fica só em `capture`, sem vínculo com a decisão vetada
+                    repo.set_decision_nivel_prova(self.conn, did, nivel)
+                    repo.index_decision(
+                        self.conn,
+                        ementa=ementa or "",
+                        inteiro_teor=inteiro or "",
+                        court=court,
+                        class_=str(class_name or ""),
+                        official_id=parsed.official_id,
+                    )
         except Exception as exc:  # noqa: BLE001
             if isinstance(exc, Unavailable):
                 raise
