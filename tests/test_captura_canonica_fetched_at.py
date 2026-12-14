@@ -64,9 +64,11 @@ def _legado_em_blob(home) -> None:
     with Verifica(home=home) as svc:
         gatilho = svc.conn.execute("SELECT sql FROM sqlite_master WHERE name='capture_no_update'").fetchone()[0]
         svc.conn.execute("DROP TRIGGER capture_no_update")
-        svc.conn.execute("UPDATE capture SET fetched_at=CAST(fetched_at AS BLOB) WHERE fetched_at=?", (ANTIGA,))
-        svc.conn.execute(gatilho)
-        svc.conn.commit()
+        try:
+            svc.conn.execute("UPDATE capture SET fetched_at=CAST(fetched_at AS BLOB) WHERE fetched_at=?", (ANTIGA,))
+        finally:  # o gatilho volta mesmo se o UPDATE falhar
+            svc.conn.execute(gatilho)
+            svc.conn.commit()
         tipos = {r["t"] for r in svc.conn.execute("SELECT typeof(fetched_at) t FROM capture")}
         assert tipos == {"blob", "text"}
 
@@ -122,7 +124,12 @@ def test_save_capture_recusa_fetched_at_em_bytes_e_a_data_antiga_nao_confirma(tm
 
 # --- (b) linha legada em BLOB, gravada antes do item 8 ----------------------------------------------------------------
 
-LEGADO = pytest.mark.xfail(strict=True, reason="captura legada com fetched_at em BLOB decide a canônica (correção pendente)")
+MOTIVO = "decisão 0112, item 8: captura legada com fetched_at em BLOB decide a canônica (correção pendente)"
+LEGADO = pytest.mark.xfail(strict=True, reason=MOTIVO)
+
+
+class _VerificacaoLegada(AssertionError):
+    """Falha da verificação sobre a linha legada; só ela é coberta pelo xfail do caso somente leitura."""
 
 
 def _sem_bytes(out: dict) -> None:
@@ -151,14 +158,22 @@ def test_legado_blob_acervo_ate_nao_leva_bytes(tmp_path):
         assert "b'" not in str(svc._acervo_ate_planalto())
 
 
-@LEGADO
+# O xfail cobre só o resultado da verificação (`raises=_VerificacaoLegada`); a contagem de `run` é checada sempre e,
+# se houver escrita em modo somente leitura, falha de verdade.
+@pytest.mark.xfail(strict=True, raises=_VerificacaoLegada, reason=MOTIVO)
 def test_legado_blob_somente_leitura_nao_grava(tmp_path, monkeypatch):
     _duas_capturas(tmp_path)
     _legado_em_blob(tmp_path)
     antes = sqlite3.connect(tmp_path / "verifica.sqlite3").execute("SELECT COUNT(*) FROM run").fetchone()[0]
-    _data_antiga_nao_confirma(_verificar(tmp_path, monkeypatch, "somente_leitura", DATA_ANTIGA))
+    erro = None
+    try:
+        _data_antiga_nao_confirma(_verificar(tmp_path, monkeypatch, "somente_leitura", DATA_ANTIGA))
+    except Exception as exc:  # a verificação falha enquanto a correção não chega; a contagem abaixo ainda roda
+        erro = exc
     depois = sqlite3.connect(tmp_path / "verifica.sqlite3").execute("SELECT COUNT(*) FROM run").fetchone()[0]
     assert depois == antes
+    if erro is not None:
+        raise _VerificacaoLegada(str(erro)) from erro
 
 
 # --- cenário do relato: ato do Senado só com identificação (sem texto de artigo), citação da lei com a data ----------
@@ -212,4 +227,3 @@ def test_senado_legado_blob_a_data_antiga_nao_confirma_nem_vaza(tmp_path, monkey
     _duas_do_senado(tmp_path)
     _legado_em_blob(tmp_path)
     _data_antiga_nao_confirma(_lei(tmp_path, monkeypatch, politica, LEI_ANTIGA))
-
