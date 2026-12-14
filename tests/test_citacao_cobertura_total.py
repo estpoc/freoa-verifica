@@ -10,6 +10,20 @@ import pytest
 from freoa_verifica.citation import extract, parse_one
 
 
+@pytest.mark.parametrize('letter', list('ivxlcdm'))
+@pytest.mark.parametrize(('parent', 'path'), [
+    ('art. 1', 'art1'),
+    ('art. 1, \u00a7 1\u00ba', 'art1.par1'),
+    ('art. 1, I', 'art1.inc1'),
+])
+def test_alinea_minuscula_sem_rotulo_nao_vira_inciso(letter, parent, path):
+    text = f'{parent}, {letter}, da Lei 9.999/2000'
+    for cite in [parse_one(text), *extract(text)]:
+        assert cite.path == f'{path}.ali-{letter}'
+        assert cite.confidence == 'exata'
+        assert cite.flags == []
+
+
 def test_lista_longa_nao_reprocessa_grupo_para_cada_artigo(monkeypatch):
     from freoa_verifica import citation
 

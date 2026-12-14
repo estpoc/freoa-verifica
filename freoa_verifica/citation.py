@@ -1822,7 +1822,7 @@ def _lexico_cobertura(text: str) -> list[_TokenCobertura]:
             len(value) > 1 or pending in {'ali', 'anexo'}
             or (folded not in {'a', 'e', 'o'} and (
                 not _COBERTURA_ROMANO.fullmatch(value)
-                or (len(value) == 1 and value.islower() and not pending and not continuation)
+                or (len(value) == 1 and value.islower() and not pending)
             ))
             or (folded in {'a', 'e', 'o'} and continuation and terminal_letter)
             or (folded in {'a', 'e', 'o'} and ahead_letter)
