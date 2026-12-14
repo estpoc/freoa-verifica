@@ -27,8 +27,11 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
    um único registro local não basta.
 2. **Prova positiva.** Sem chave individualizante, `DECISAO_CONFIRMADA_NA_CAPTURA` exige prova de unicidade: a
    listagem completa da fonte pelo identificador citado, com um único julgado, gravada com data, fonte e total
-   (`prova_unicidade`, na tabela `meta`, anexada a cada evidência). A prova vale para o julgado que listou e só
-   enquanto ele for o único registro local. Listagem truncada (CVM com o limite atingido) não prova.
+   (`prova_unicidade`, na tabela `meta`, só por acréscimo, anexada a cada evidência). A prova vale para o julgado que
+   listou e só enquanto ele for o único registro local. A listagem é estado da chamada, nunca da instância nem do
+   conector (REST e MCP atendem requisições simultâneas), e só prova se a fonte dela for a do tribunal da chave.
+   Na CVM, a listagem só é completa quando a página declara o total ("N resultados encontrados") e ele é igual ao
+   número lido, abaixo do limite; conta como julgado do identificador todo resultado que o declare ou o mencione.
 3. **Sem prova.** Online, a fonte é consultada pela chave do identificador. Se ela lista mais de um julgado, todos
    entram no acervo e a resposta é `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`. Se não individualiza, ou se a
    verificação está offline, a resposta é `unknown` com `UNICIDADE_NAO_DEMONSTRADA`, sem evidência de julgado
@@ -36,11 +39,14 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
    órgão e data; sem recibo). Fonte indisponível responde `unavailable`, com o mesmo material.
 4. **Confirmação múltipla** anexa a evidência de todos os julgados correspondentes.
 5. **Classe completa.** A citação preserva a cadeia de recursos internos (EDcl, AgInt, AgRg, EDv, níveis
-   intermediários de RE, REsp e AREsp) e reconhece `AR`, só em maiúsculas. A comparação de classes uniformiza
-   no/nos/na/nas, que são grafia e não nível. O tribunal se lê pela classe-base.
-6. **TCU.** O `resolve` por número e ano reúne todas as correspondências da varredura; só devolve candidato quando
-   há uma; a varredura que atinge o limite sem esgotar a lista é `Unavailable`, nunca "não encontrado". O colegiado
-   citado escolhe entre as correspondências.
+   intermediários de RE, REsp e AREsp, estes só na grafia da classe) e reconhece `AR` só em maiúsculas e com o
+   tribunal declarado na própria citação ("AR 1/STJ", "AR 1 do STF", "AR 1 (STF)"), porque a classe existe nos
+   dois tribunais e a sigla é comum fora deles. O número não pode ter letra colada. A comparação de classes
+   uniformiza no/nos/na/nas, que são grafia e não nível. O tribunal se lê pela classe-base. Cadeia de recursos
+   do STF não vai ao portal do STF, que responde pela classe-base.
+6. **TCU.** Com número, ano e colegiado, o `resolve` devolve a primeira correspondência do colegiado; a varredura
+   que atinge o limite sem achá-la é `Unavailable`, nunca "não encontrado". Sem colegiado, reúne as
+   correspondências; a varredura no limite fica incompleta e não prova unicidade (`unknown`).
 7. **Deduplicação rejeitada.** Dois registros com a mesma classe, número, data e órgão não são presumidos o mesmo
    julgado (no mesmo dia e na mesma turma pode haver decisão monocrática e acórdão). Continuam
    `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`, com as duas evidências, salvo indicação da fonte de que se trata do
@@ -48,6 +54,11 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
 
 ## Limites e questões abertas
 
+- HC, MS, Rcl e AI também existem nos dois tribunais e continuam atribuídos ao tribunal da classe-base quando a
+  citação não o declara ("STJ, HC 1" lê STF). Defeito anterior a esta decisão; questão aberta.
+- O recibo (`obter_registro`) compromete a tripla da evidência, não a prova de unicidade. A prova fica guardada
+  por acréscimo na `meta`, com data; incluí-la no compromisso do recibo depende do desenho do registro em revisão
+  no PR #149. Questão aberta.
 - STF fica fora desta regra: a citação "RE N" sem data continua confirmada pelo caminho atual, e o sufixo "AgR" ou
   "ED" (uso do STF) não é lido. Questão aberta.
 - No TCU, a data de julgamento é tratada como individualizante; dois colegiados com o mesmo número e a mesma data

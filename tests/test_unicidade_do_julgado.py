@@ -19,7 +19,7 @@ import sqlite3
 
 import pytest
 
-from freoa_verifica.connectors.base import Candidate, ParsedDecision, Unavailable
+from freoa_verifica.connectors.base import Candidate, CandidateList, ParsedDecision, Unavailable
 from freoa_verifica.service import Verifica
 from freoa_verifica.transport import Response
 
@@ -54,7 +54,8 @@ class _Fonte:
 
     def search(self, q, limite=10, **filtros):
         self.consultas.append(("search", q))
-        return [Candidate(self.id, f"d{n}", f"julgado {n}", self._resp(n).url, metadata={}) for n in self.ns][:limite]
+        itens = [Candidate(self.id, f"d{n}", f"julgado {n}", self._resp(n).url, metadata={}) for n in self.ns][:limite]
+        return CandidateList(itens, total=len(self.ns), total_exato=True)  # total declarado, como o portal da CVM
 
     def resolve(self, chave):
         self.consultas.append(("resolve", chave))
@@ -622,9 +623,9 @@ def test_cvm_listagem_truncada_da_fonte_nao_prova_unicidade(tmp_path, monkeypatc
     svc, con = _montar(tmp_path, monkeypatch, politica, "cvm", ns=(1,))
     original = con.search
 
-    class _Truncada(list):
-        truncado = True
-    monkeypatch.setattr(con, "search", lambda q, limite=10, **f: _Truncada(original(q, limite=limite, **f)))
+    # a página declara mais resultados do que os lidos
+    monkeypatch.setattr(con, "search", lambda q, limite=10, **f: CandidateList(list(original(q, limite=limite, **f)),
+                                                                              total=25, total_exato=True))
     with svc:
         r = svc.verificar_citacao(SPECS["cvm"]["citacao"])
         ident = r["identity"]
@@ -632,3 +633,127 @@ def test_cvm_listagem_truncada_da_fonte_nao_prova_unicidade(tmp_path, monkeypatc
         assert not ident.get("evidence")
         _material(ident, "d1", _cvm_url(1))
         _confere_registro(svc, r, ident, SPECS["cvm"])
+
+
+# ============================================================ regressões da auditoria adversarial (rodada 1)
+def test_cvm_resultado_que_menciona_o_processo_conta_na_listagem(tmp_path, monkeypatch):
+    # O parser fica com o primeiro número de processo do texto; o embargo que começa pelo apenso também é do PAS.
+    from freoa_verifica.connectors.cvm_colegiado import _parse_reuniao_html
+    paginas = {
+        "https://conteudo.cvm.gov.br/decisoes/2020/20200101_R1/20200101_D1.html":
+            "<html><body><h2>PAS RJ2020/1234 - julgamento</h2><article><p>O Colegiado condenou o acusado no PAS "
+            "RJ2020/1234, nos termos do voto do relator.</p></article></body></html>",
+        "https://conteudo.cvm.gov.br/decisoes/2021/20210302_R1/20210302_D2.html":
+            "<html><body><h2>Decisão do Colegiado</h2><article><p>Recurso no Processo 19957.000001/2019-01, apensado ao "
+            "PAS RJ2020/1234.</p><p>O Colegiado deu provimento aos embargos no PAS RJ2020/1234.</p></article></body></html>",
+    }
+
+    class Cvm:
+        id = "cvm_colegiado"
+        authority = "CVM"
+        hosts = frozenset({"conteudo.cvm.gov.br"})
+
+        def search(self, q, limite=10, **f):
+            return CandidateList([Candidate(self.id, u, "x", u, metadata={}) for u in paginas][:limite],
+                                 total=len(paginas), total_exato=True)
+
+        def resolve(self, k):
+            return None
+
+        def fetch(self, c):
+            b = paginas[c.key].encode()
+            return Response(c.key, c.key, 200, {}, b, hashlib.sha256(b).hexdigest(), QUANDO, [], "text/html")
+
+        def parse(self, resp):
+            return _parse_reuniao_html(resp.body, url=resp.final_url)
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    svc = Verifica(tmp_path)
+    con = Cvm()
+    monkeypatch.setattr(svc, "_get", lambda n: con)
+    with svc:
+        ident = svc.verificar_citacao("PAS CVM RJ2020/1234")["identity"]
+        assert ident["reason_code"] != CONFIRMADA, ident
+        assert not any(isinstance(e, dict) and e.get("prova_unicidade") for e in ident.get("evidence") or [])
+        assert svc.conn.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'prova%'").fetchone()[0] == 0
+
+
+def test_listagem_e_da_chamada_e_nao_vaza_entre_requisicoes_concorrentes(tmp_path, monkeypatch):
+    # A (CVM, listagem incompleta) e B (STJ, julgado único) intercaladas em threads: a listagem de B não pode
+    # servir de prova para A.
+    import threading
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    svc = Verifica(tmp_path)
+    _indice_stj(svc, [_item_stj("doc-9", "REsp", "7654321", 3)])
+    stj = svc._get("stj")
+    resultado_b = {}
+
+    class CvmIncompleta(_Cvm):
+        parses = 0
+
+        def search(self, q, limite=10, **f):
+            return CandidateList([Candidate(self.id, "d1", "julgado 1", self._resp(1).url, metadata={})],
+                                 total=25, total_exato=True)
+
+        def parse(self, resp):
+            self.parses += 1
+            if self.parses == 1:
+                t = threading.Thread(target=lambda: resultado_b.update(
+                    svc.verificar_citacao("REsp 7654321, do STJ")["identity"]))
+                t.start()
+                t.join()
+            return super().parse(resp)
+    cvm = CvmIncompleta()
+    monkeypatch.setattr(svc, "_get", lambda nome: cvm if nome == "cvm_colegiado" else stj)
+    with svc:
+        a = svc.verificar_citacao("PAS CVM RJ2020/1234")["identity"]
+        assert (resultado_b.get("status"), resultado_b.get("reason_code")) == ("verified", CONFIRMADA), resultado_b
+        assert (a["status"], a["reason_code"]) == ("unknown", "UNICIDADE_NAO_DEMONSTRADA"), a
+        assert svc.conn.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'prova_unicidade:cvm%'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("citacao", ["REsp 1234567/SP, do STJ", "REsp 1234567, do STJ"])
+def test_stj_espelho_sem_uf_nao_e_excluido_da_listagem(tmp_path, monkeypatch, citacao):
+    sem_uf = {**_item_stj("doc-2", "REsp", "1234567", 2)}
+    sem_uf.pop("siglaUF")
+    svc, con = _montar(tmp_path, monkeypatch, "completo", "stj", itens_stj=[_item_stj("doc-1", "REsp", "1234567", 1), sem_uf])
+    with svc:
+        ident = svc.verificar_citacao(citacao)["identity"]
+        assert (ident["status"], ident["reason_code"]) == ("verified", MAIS_DE_UM), ident
+        assert set(_urls(ident)) == {"local://stj/doc-1", "local://stj/doc-2"}
+
+
+def test_stj_citacao_com_uf_e_espelho_real_sem_uf_confirma_o_julgado_unico(tmp_path, monkeypatch):
+    item = _item_stj("doc-1", "REsp", "1234567", 1)
+    item.pop("siglaUF")
+    svc, con = _montar(tmp_path, monkeypatch, "completo", "stj", itens_stj=[item])
+    with svc:
+        ident = svc.verificar_citacao("REsp 1234567/SP, do STJ")["identity"]
+        assert (ident["status"], ident["reason_code"]) == ("verified", CONFIRMADA), ident
+
+
+@pytest.mark.parametrize("texto,esperado", [
+    ("STF, AR 2876", None), ("Supremo Tribunal Federal, AR 2876", None), ("objeto AR123456789BR entregue", None),
+    ("juntado o AR 3 aos autos", None), ("o AR n. 4 voltou", None), ("AR 2876 (STF)", ("stf", "AR", "2876")),
+    ("AR 2876/STJ", ("stj", "AR", "2876")), ("AR 9, do STF", ("stf", "AR", "9")),
+    ("EDcl na AR 1/SP, do STJ", ("stj", "EDcl na AR", "1")), ("re na RE 1", ("stf", "RE", "1")),
+    ("REsp 123abc", None),
+])
+def test_leitura_de_ar_exige_tribunal_declarado_e_numero_sem_letra_colada(texto, esperado):
+    from freoa_verifica.citation import parse_one
+    c = parse_one(texto)
+    obtido = (c.decision.court, c.decision.class_, c.decision.number) if c is not None and c.decision else None
+    assert obtido == esperado
+
+
+def test_stf_cadeia_de_recursos_nao_vai_ao_portal(tmp_path, monkeypatch):
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    svc = Verifica(tmp_path)
+
+    class Proibido:
+        def __getattr__(self, nome):
+            raise AssertionError(f"o portal do STF não pode ser consultado por cadeia de recursos ({nome})")
+    monkeypatch.setattr(svc, "_get", lambda nome: Proibido())
+    with svc:
+        ident = svc.verificar_citacao("AgRg no RE 123456 do STF")["identity"]
+        assert ident["status"] != "verified", ident

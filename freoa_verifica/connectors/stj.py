@@ -377,7 +377,7 @@ class StjConnector(Connector):
             )
         return CandidateList(out, total=n, total_exato=True)  # COUNT do índice local
 
-    def resolve(self, key: Any) -> Candidate | None:
+    def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
         if isinstance(key, dict) and key.get('classe') and key.get('numero'):
             if not self.db_path.is_file():
                 raise Unavailable('stj_indice_local_ausente')
@@ -391,11 +391,14 @@ class StjConnector(Connector):
                     num = re.sub(r'\D','',str(item.get('numeroProcesso') or ''))
                     requested = re.sub(r'\D','',str(key['numero']))
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
-                    if cls == classe_chave(str(key['classe'])) and num == requested and (not key.get('uf') or uf == str(key['uf']).upper()):
+                    # UF ausente no espelho não exclui (os espelhos não a trazem); só UF divergente exclui.
+                    if cls == classe_chave(str(key['classe'])) and num == requested and (
+                            not key.get('uf') or not uf or uf == str(key['uf']).upper()):
                         hits.append(str(item.get('id') or item.get('numeroDocumento')))
-                # Todas as correspondências da classe completa e do número ficam em `ultimos_acertos`: o serviço
+                # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
                 # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
-                self.ultimos_acertos = list(hits)
+                if listagem is not None:
+                    listagem.update(acertos=list(hits), completa=True)
                 if len(hits) != 1:
                     return None
                 key = hits[0]
