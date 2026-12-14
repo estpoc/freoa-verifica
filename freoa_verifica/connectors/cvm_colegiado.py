@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urldefrag, urlencode
 
 
 from freoa_verifica.connectors.base import (
+    CandidateList,
     Candidate,
     Connector,
     HealthProbe,
@@ -424,4 +425,6 @@ def _parse_search(body, *, base, source_id, limite):
             break
     if not out and not (marker and int(marker[1].replace('.','')) == 0):
         raise Unavailable('resposta_inesperada')
-    return out
+    # Total declarado pela página ("N resultados encontrados"); sem o marcador, a fonte não informa (None).
+    return CandidateList(out, total=int(marker[1].replace('.', '')) if marker else None,
+                         total_exato=True if marker else None)

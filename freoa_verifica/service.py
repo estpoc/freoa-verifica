@@ -556,11 +556,21 @@ _KIND_ESPECIE = {"decisao_monocratica": "monocratica", "monocratica": "monocrati
 _PERFIS_INTEIRO_TEOR = frozenset({"stf_pdf", "tjsp_pdf", "cvm_colegiado", "tjdft_inteiro_teor"})
 
 
+def _aceita_listagem(fn) -> bool:
+    """O `resolve` do conector devolve a listagem da chamada (parâmetro `listagem`)? Estado por chamada, não do
+    conector compartilhado entre requisições."""
+    import inspect
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "listagem" or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
 def _classe_norm(value: str | None) -> str:
-    """Sem acento, caixa nem espaços: "SumulaVinculante" casa "Súmula Vinculante"."""
-    import unicodedata
-    return "".join("".join(c for c in unicodedata.normalize("NFKD", value or "")
-                           if not unicodedata.combining(c)).lower().split())
+    """Sem acento, caixa nem espaços: "SumulaVinculante" casa "Súmula Vinculante"; no/nos/na/nas uniformizados."""
+    from freoa_verifica.citation import classe_chave
+    return classe_chave(value)
 
 
 _DISPOSITIVO_SO = re.compile(
@@ -3033,10 +3043,20 @@ class Verifica:
             "processo_confirmado": ("verified", "PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO"),
             "nao_confirmado_no_acervo": ("unknown", "NAO_CONFIRMADO_NO_ACERVO"),
             "indisponivel": ("unavailable", "EVIDENCIA_INDISPONIVEL"),
-        }.get(status, ("unknown", str(status).upper()))
+        }.get(status, ("unknown", (evidencia.get("reason_code") if status == "unknown" and isinstance(evidencia, dict)
+                                   and evidencia.get("reason_code") else str(status).upper())))
+        evidencias = []
+        if ident[0] == "verified" and evidencia:
+            evidencias = list(evidencia.get("evidencias_do_processo") or [evidencia]) if isinstance(evidencia, dict) else [evidencia]
+            if isinstance(evidencia, dict) and evidencia.get("prova_unicidade"):
+                evidencias = [{**e, "prova_unicidade": evidencia["prova_unicidade"]} for e in evidencias]
+            evidencias = [{k: v for k, v in e.items() if k != "evidencias_do_processo"} if isinstance(e, dict) else e
+                          for e in evidencias]
+        material = evidencia.get("julgados_locais") if isinstance(evidencia, dict) else None
         return {
             "identity": {"status": ident[0], "reason_code": ident[1],
-                         "evidence": [evidencia] if ident[0] == "verified" and evidencia else [],
+                         "evidence": evidencias,
+                         **({"julgados_locais": material} if isinstance(material, list) else {}),
                          **({"cobertura": evidencia.get("cobertura")} if isinstance(evidencia, dict) and "cobertura" in evidencia else {})},
             "text": {"status": "not_assessed",
                      "reason_code": "CONFRONTO_DE_DECISAO_NAO_REALIZADO" if trecho else "SEM_TRECHO", "evidence": []},
@@ -3412,22 +3432,31 @@ class Verifica:
         multiple = len(rows) > 1
         if not rows:
             return "nao_confirmado_no_acervo", self._decision_coverage(key.court), []
-        doc = self.conn.execute(
-            "SELECT dd.*, c.url, c.fetched_at, c.sha256 AS capture_sha FROM decision_document dd "
-            "JOIN capture c ON c.id=dd.capture_id WHERE dd.decision_id=? "
-            "ORDER BY dd.created_at DESC LIMIT 1", (rows[0]["id"],),
-        ).fetchone()
-        if not doc or not doc["sha256"] or not doc["text"]:
-            return "indisponivel", None, rows
-        try:
-            blobs.get_blob(doc["capture_sha"], home=self.home)
-            if hashlib.sha256(doc["text"].encode("utf-8")).hexdigest() != doc["sha256"]:
+        # Confirmação múltipla anexa a evidência de TODOS os julgados (decisão 0112): a de um só (`rows[0]`)
+        # ancoraria o processo num julgado arbitrário.
+        evs = []
+        for row in (rows if multiple else rows[:1]):
+            doc = self.conn.execute(
+                "SELECT dd.*, c.url, c.fetched_at, c.sha256 AS capture_sha FROM decision_document dd "
+                "JOIN capture c ON c.id=dd.capture_id WHERE dd.decision_id=? "
+                "ORDER BY dd.created_at DESC LIMIT 1", (row["id"],),
+            ).fetchone()
+            if not doc or not doc["sha256"] or not doc["text"]:
                 return "indisponivel", None, rows
-        except (OSError, ValueError, blobs.BlobError):
-            return "indisponivel", None, rows
-        return ("processo_confirmado" if multiple else "encontrada"), self._ev_captura({
-            "capture_id": doc["capture_id"], "sha256": doc["capture_sha"], "url": doc["url"], "fetched_at": doc["fetched_at"],
-            **({"uf_citada_nao_conferida": key.uf.upper()} if uf_nao_conferida else {})}, court=rows[0]["court"]), rows
+            try:
+                blobs.get_blob(doc["capture_sha"], home=self.home)
+                if hashlib.sha256(doc["text"].encode("utf-8")).hexdigest() != doc["sha256"]:
+                    return "indisponivel", None, rows
+            except (OSError, ValueError, blobs.BlobError):
+                return "indisponivel", None, rows
+            evs.append(self._ev_captura({
+                "capture_id": doc["capture_id"], "sha256": doc["capture_sha"], "url": doc["url"],
+                "fetched_at": doc["fetched_at"],
+                **({"uf_citada_nao_conferida": key.uf.upper()} if uf_nao_conferida else {})}, court=row["court"]))
+        ev = dict(evs[0])
+        if multiple:
+            ev["evidencias_do_processo"] = evs
+        return ("processo_confirmado" if multiple else "encontrada"), ev, rows
 
     def _ev_captura(self, ev: dict | None, *, court: str | None = None) -> dict | None:
         """C6: evidência de decisão/processo pelo construtor único, com a procedência persistida da captura."""
@@ -3464,9 +3493,110 @@ class Verifica:
         rows = self.conn.execute("SELECT MIN(judgment_date), MAX(judgment_date), GROUP_CONCAT(DISTINCT organ), COUNT(*) FROM decision WHERE court=?", (court.upper(),)).fetchone()
         return {'cobertura': {'desde':rows[0], 'ate':rows[1], 'orgaos':rows[2], 'registros':rows[3], 'escopo':'acervo local; ausência não demonstra inexistência'}}
 
+    # ---- unicidade do julgado (decisão 0112) -------------------------------------------------------------------
+    @staticmethod
+    def _exige_prova_unicidade(key, judgment_date=None) -> bool:
+        """A chave citada individualiza o julgado? Sem data, PAS da CVM, acórdão do TCU sem colegiado e classe e
+        número do STJ não individualizam (o mesmo identificador tem mais de um julgado). Súmula e tema, sim."""
+        if judgment_date:
+            return False
+        court = (key.court or "").lower()
+        if court not in ("cvm", "tcu", "stj"):
+            return False
+        cls = _classe_norm(key.class_)
+        if cls.startswith(("sumula", "tema")):
+            return False
+        return not (court == "tcu" and key.organ)
+
+    def _chave_prova(self, key) -> str:
+        num = re.sub(r"[^a-z0-9]", "", (key.number or "").lower())
+        return ":".join(["prova_unicidade", (key.court or "").lower(), _classe_norm(key.class_), num,
+                         (key.uf or "").upper(), str(key.year or ""), self._organ_key(key.organ) if key.organ else ""])
+
+    def _ler_prova_unicidade(self, key, row) -> dict | None:
+        chave = self._chave_prova(key) + "@"
+        r = self.conn.execute("SELECT value FROM meta WHERE substr(key, 1, ?) = ? ORDER BY key DESC LIMIT 1",
+                              (len(chave), chave)).fetchone()
+        if not r:
+            return None
+        try:
+            prova = json.loads(r[0])
+        except (TypeError, ValueError):
+            return None
+        # A prova vale só para o julgado que ela listou, e só enquanto ele é o único registro local.
+        if not isinstance(prova, dict) or prova.get("total") != 1 or prova.get("official_id") != row["official_id"]:
+            return None
+        return prova
+
+    def _gravar_prova_unicidade(self, key, row, fonte: str, escopo: str | None = None) -> dict:
+        """Só acréscimo: cada prova fica guardada com a data, e a leitura usa a mais recente."""
+        prova = {"confirmada_em": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "fonte": fonte,
+                 "total": 1, "official_id": row["official_id"],
+                 "escopo": escopo or "listagem completa da fonte pelo identificador citado, na data indicada"}
+        self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)",
+                          (f"{self._chave_prova(key)}@{prova['confirmada_em']}",
+                           json.dumps(prova, ensure_ascii=False, sort_keys=True)))
+        self.conn.commit()
+        return prova
+
+    def _julgados_locais(self, rows) -> list[dict]:
+        """Material do `unknown`: os julgados locais do identificador, sem recibo (nenhum sustenta a identidade)."""
+        out = []
+        for r in rows:
+            doc = self.conn.execute(
+                "SELECT c.url FROM decision_document dd JOIN capture c ON c.id=dd.capture_id WHERE dd.decision_id=? "
+                "ORDER BY dd.created_at DESC LIMIT 1", (r["id"],)).fetchone()
+            out.append({"official_id": r["official_id"], "url": doc["url"] if doc else None,
+                        "classe": r["class"], "orgao": r["organ"], "data_julgamento": r["judgment_date"]})
+        return out
+
+    def _sem_unicidade(self, key, judgment_date, motivo: str) -> tuple[str, dict]:
+        _, _, rows = self._decision_evidence_rows(key, judgment_date)
+        return "unknown", {"reason_code": "UNICIDADE_NAO_DEMONSTRADA", "julgados_locais": self._julgados_locais(rows),
+                           "motivo": motivo, "escopo": "acervo local; unicidade do julgado não demonstrada"}
+
     def _confirm_decision(self, key, judgment_date=None):
-        status, evidence = self._decision_evidence(key,judgment_date)
-        if status != 'nao_confirmado_no_acervo' or self._offline():
+        status, evidence, rows = self._decision_evidence_rows(key, judgment_date)
+        exige = self._exige_prova_unicidade(key, judgment_date)
+        local_unico = status == "encontrada"
+        if not exige or status not in ("encontrada", "nao_confirmado_no_acervo"):
+            return self._confirm_decision_fonte(key, judgment_date, status, evidence)
+        if local_unico:
+            prova = self._ler_prova_unicidade(key, rows[0])
+            if prova:
+                return status, {**evidence, "prova_unicidade": prova}
+            if self._offline():
+                return self._sem_unicidade(key, judgment_date, "offline")
+        # Sem prova de unicidade: a fonte é consultada pela chave do identificador, e só a listagem completa com um
+        # único julgado autoriza `DECISAO_CONFIRMADA_NA_CAPTURA`.
+        listagem: dict = {}  # preenchida pela consulta desta chamada (nunca estado compartilhado da instância)
+        status2, ev2 = self._confirm_decision_fonte(key, judgment_date, "nao_confirmado_no_acervo",
+                                                    None if local_unico else evidence, consultar_sempre=True,
+                                                    listagem=listagem)
+        if status2 == "encontrada":
+            _, _, rows2 = self._decision_evidence_rows(key, judgment_date)
+            fonte_esperada = "cvm_colegiado" if (key.court or "").lower() == "cvm" else (key.court or "").lower()
+            if (listagem.get("completa") is True and listagem.get("total") == 1 and len(rows2) == 1
+                    and listagem.get("fonte") == fonte_esperada):
+                prova = self._gravar_prova_unicidade(key, rows2[0], listagem["fonte"], listagem.get("escopo"))
+                return status2, {**ev2, "prova_unicidade": prova}
+            return self._sem_unicidade(key, judgment_date, "listagem_da_fonte_incompleta")
+        if not local_unico or status2 in ("processo_confirmado", "inexistente"):
+            return status2, ev2
+        if status2 == "indisponivel":
+            _, mat = self._sem_unicidade(key, judgment_date, "fonte_indisponivel")
+            return "indisponivel", {**(ev2 or {}), "julgados_locais": mat["julgados_locais"]}
+        return self._sem_unicidade(key, judgment_date, "fonte_nao_individualizou")
+
+    def _confirm_decision_fonte(self, key, judgment_date, status, evidence, *, consultar_sempre=False,
+                                listagem: dict | None = None):
+        if (status != 'nao_confirmado_no_acervo' and not consultar_sempre) or self._offline():
+            return status, evidence
+        if listagem is None:
+            listagem = {}
+        if key.court == 'stf' and len((key.class_ or '').split()) > 1:
+            # Cadeia de recursos (ex.: "AgRg no RE") não vai ao portal do STF, que se consulta pela classe-base:
+            # a resposta seria a do julgado principal. Fica no acervo (decisão 0112, limites).
             return status, evidence
         connector_id = 'cvm_colegiado' if key.court == 'cvm' else key.court
         connector = self._get(connector_id)
@@ -3475,23 +3605,67 @@ class Verifica:
             if key.court == 'stf' and key.class_.lower().startswith('tema'):
                 cand = connector.resolve({'tema':key.number})
             elif key.court == 'tcu':
-                cand = connector.resolve(f'{key.number}/{key.year}')
+                if key.organ and _aceita_listagem(connector.resolve):
+                    cand = connector.resolve({'numero': key.number, 'ano': key.year, 'colegiado': key.organ})
+                elif _aceita_listagem(connector.resolve):
+                    lst: dict = {}
+                    cand = connector.resolve(f'{key.number}/{key.year}', listagem=lst)
+                    acertos = lst.get('acertos') or []
+                    listagem.update(fonte=connector.id, total=len(acertos), completa=bool(lst.get('completa')),
+                                    escopo='varredura completa da lista de acórdãos do TCU pelo número e ano')
+                    if len(acertos) > 1 and lst.get('completa'):
+                        for c in acertos:
+                            self._index_candidate_juris(connector, c)
+                        return self._decision_evidence(key, judgment_date)
+                else:
+                    cand = connector.resolve(f'{key.number}/{key.year}')
             elif key.court == 'cvm':
                 found = connector.search(key.number, limite=10)
                 matches = []
+                do_identificador = 0
+                numero_norm = re.sub(r'[^a-z0-9]','',key.number.lower())
                 for candidate in found:
                     response = connector.fetch(candidate)
                     decision = connector.parse(response)
                     actual = str(decision.metadata.get('processo') or '')
-                    if re.sub(r'[^a-z0-9]','',actual.lower()) != re.sub(r'[^a-z0-9]','',key.number.lower()):
+                    mesmo = re.sub(r'[^a-z0-9]','',actual.lower()) == numero_norm
+                    # Para a contagem da listagem, é do identificador todo resultado que o declare ou o mencione:
+                    # o parser fica com o primeiro número de processo do texto (apensos, embargos).
+                    texto = re.sub(r'[^a-z0-9]', '', ' '.join(str(x or '') for x in (
+                        decision.text, decision.ementa, candidate.title)).lower())
+                    if mesmo or (numero_norm and numero_norm in texto):
+                        do_identificador += 1
+                    if not mesmo:
                         continue
                     if judgment_date and decision.judgment_date != judgment_date:
                         continue
                     matches.append((candidate,response))
                 cand = matches[0][0] if matches else None
                 selected_response = matches[0][1] if matches else None
+                total_fonte = getattr(found, 'total', None)
+                # Total da prova = todos os resultados que a fonte devolveu para o número (o que não reproduz o
+                # número no texto, como a página pelo número SEI, também conta): a prova só sai com um resultado.
+                listagem.update(fonte=connector.id, total=max(do_identificador, len(found)),
+                                completa=(total_fonte is not None and getattr(found, 'total_exato', None) is True
+                                          and total_fonte == len(found) and len(found) < 10),
+                                escopo='busca do portal da CVM pelo número, com total declarado igual ao lido')
             else:
-                cand = connector.resolve({'classe':key.class_, 'numero':key.number, 'uf':key.uf})
+                if key.court == 'stj' and _aceita_listagem(connector.resolve):
+                    lst: dict = {}
+                    cand = connector.resolve({'classe':key.class_, 'numero':key.number, 'uf':key.uf}, listagem=lst)
+                    acertos = lst.get('acertos') or []
+                    listagem.update(fonte=connector.id, total=len(acertos), completa=bool(lst.get('completa')),
+                                    escopo='índice local dos espelhos de acórdãos do STJ pela classe completa e o '
+                                           'número; decisões monocráticas não constam do índice')
+                    if len(acertos) > 1:
+                        # Mais de um julgado para a classe completa e o número: todos entram no acervo.
+                        for h in acertos:
+                            c = connector.resolve({'key': h})
+                            if c is not None:
+                                self._index_candidate_juris(connector, c)
+                        return self._decision_evidence(key, judgment_date)
+                else:
+                    cand = connector.resolve({'classe':key.class_, 'numero':key.number, 'uf':key.uf})
             if cand is None:
                 negative = getattr(connector,'last_not_found_response',None)
                 if key.court == 'stf' and negative is not None:
@@ -3516,7 +3690,7 @@ class Verifica:
             actual_num = str(parsed.metadata.get('processo') or parsed.metadata.get('numeroProcesso') or parsed.metadata.get('numeroAcordao') or '')
             if re.sub(r'[^a-z0-9]', '', actual_num.lower()) != re.sub(r'[^a-z0-9]', '', key.number.lower()):
                 return status, evidence
-            if key.court == 'stj' and (parsed.class_name or '').lower() != key.class_.lower():
+            if key.court == 'stj' and _classe_norm(parsed.class_name) != _classe_norm(key.class_):
                 return status, evidence
             if judgment_date and parsed.judgment_date != judgment_date:
                 return status, evidence

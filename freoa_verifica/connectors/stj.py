@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from freoa_verifica.citation import classe_chave
 from freoa_verifica.connectors.base import (
     Candidate,
     CandidateList,
@@ -376,7 +377,7 @@ class StjConnector(Connector):
             )
         return CandidateList(out, total=n, total_exato=True)  # COUNT do índice local
 
-    def resolve(self, key: Any) -> Candidate | None:
+    def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
         if isinstance(key, dict) and key.get('classe') and key.get('numero'):
             if not self.db_path.is_file():
                 raise Unavailable('stj_indice_local_ausente')
@@ -384,15 +385,25 @@ class StjConnector(Connector):
             try:
                 rows = conn.execute('SELECT payload FROM fts_stj').fetchall()
                 hits = []
+                uf_divergente = False
                 for row in rows:
                     item = json.loads(row[0])
-                    cls = str(item.get('siglaClasse') or '').upper()
+                    cls = classe_chave(str(item.get('siglaClasse') or ''))
                     num = re.sub(r'\D','',str(item.get('numeroProcesso') or ''))
                     requested = re.sub(r'\D','',str(key['numero']))
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
-                    if cls == str(key['classe']).upper() and num == requested and (not key.get('uf') or uf == str(key['uf']).upper()):
+                    # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
+                    # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
+                    # citada não diverge (UF ausente no espelho não exclui).
+                    if cls == classe_chave(str(key['classe'])) and num == requested:
                         hits.append(str(item.get('id') or item.get('numeroDocumento')))
-                if len(hits) != 1:
+                        if key.get('uf') and uf and uf != str(key['uf']).upper():
+                            uf_divergente = True
+                # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
+                # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
+                if listagem is not None:
+                    listagem.update(acertos=list(hits), completa=True)
+                if len(hits) != 1 or uf_divergente:
                     return None
                 key = hits[0]
             finally:
