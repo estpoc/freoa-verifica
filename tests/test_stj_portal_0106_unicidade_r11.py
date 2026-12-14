@@ -11,7 +11,7 @@ import pytest
 from freoa_verifica.connectors.base import Candidate
 from freoa_verifica.connectors import stj as stj_mod
 from tests.test_stj_portal_0106_unicidade import (
-    CITACAO, POLITICAS, _acrescentar_ao_indice, _item, _nao_afirma_unicidade, _provas, _vetar_obtencao_do_espelho,
+    CITACAO, POLITICAS, _acrescentar_ao_indice, _item, _nao_afirma_unicidade, _provas, _vetar_obtencao_do_espelho, _vetar_vinculo_local,
 )
 from tests.test_stj_portal_0106_unicidade_r10 import _a_com_prova, _remover_do_indice, _vetar_inteiro_teor
 from tests.test_unicidade_do_julgado import (
@@ -341,6 +341,17 @@ def _recoleta_parcial_de_b(svc, con, faltando):
         p.pop("siglaClasse", None)
     elif faltando == "numero":
         p.pop("numeroProcesso", None)
+    elif faltando == "sigla":  # só a descrição por extenso, que o normalizador não equipara à sigla
+        p.pop("siglaClasse", None)
+        p["descricaoClasse"] = "RECURSO ESPECIAL"
+    elif faltando == "sigla_branca":
+        p["siglaClasse"] = "   "
+        p["descricaoClasse"] = "RECURSO ESPECIAL"
+    elif faltando == "campos_so_do_api":
+        for campo in ("siglaUF", "dataDecisao", "nomeOrgaoJulgador", "ministroRelator", "dataPublicacao"):
+            p.pop(campo, None)
+    elif faltando == "corrigida_depois":
+        p.update(siglaUF="RJ", dataDecisao="20200105", ministroRelator="Relator corrigido")
     elif faltando == "data_corrigida":
         p["dataDecisao"] = "20200105"
     idx.execute("UPDATE fts_stj SET payload=? WHERE key='dup-2'", (json.dumps(p),))
@@ -350,7 +361,7 @@ def _recoleta_parcial_de_b(svc, con, faltando):
 
 
 @pytest.mark.parametrize("politica", POLITICAS)
-@pytest.mark.parametrize("faltando", ["classe", "numero"])
+@pytest.mark.parametrize("faltando", ["classe", "numero", "sigla", "sigla_branca"])
 @pytest.mark.parametrize("prova_antes", [False, True])
 def test_b5_7_recoleta_parcial_nao_apaga_o_julgado_vetado_do_identificador(tmp_path, monkeypatch, politica, faltando, prova_antes,
                                                                           proibir_rede):
@@ -377,11 +388,12 @@ def test_b5_7_recoleta_parcial_nao_apaga_o_julgado_vetado_do_identificador(tmp_p
 
 
 @pytest.mark.parametrize("politica", POLITICAS)
-def test_b5_7_controle_captura_permitida_que_estabelece_a_identidade_a_corrige(tmp_path, monkeypatch, politica):
+def test_b5_7_controle_recoleta_permitida_que_libera_a_decisao_traz_a_identidade_nova(tmp_path, monkeypatch, politica):
+    """Só o vínculo da ementa estava vetado: a recoleta permitida o substitui, libera B e escreve a identidade da captura."""
     svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1), _item("dup-2", 2)])
     with svc:
         _carregar_stj(svc, con, "dup-1", "dup-2")
-        _vetar_inteiro_teor(svc, "dup-2")
+        _vetar_vinculo_local(svc, "dup-2")
         _recoleta_parcial_de_b(svc, con, "data_corrigida")
         assert svc.conn.execute("SELECT judgment_date FROM decision WHERE official_id='dup-2'").fetchone()[0] == "2020-01-05"
 
@@ -423,7 +435,84 @@ def test_b5_8_falha_ao_consultar_o_estado_do_indice_nao_levanta_nem_vale_como_au
         if modo == "offline":
             monkeypatch.setenv("FV_OFFLINE", "1")
         ident = svc.verificar_citacao(CITACAO)["identity"]  # não levanta
-        assert ident["status"] != "verified", ident
         if modo == "offline":
             _nao_afirma_unicidade(ident)
+        else:
+            assert (ident["status"], ident["reason_code"]) == ("unavailable", "EVIDENCIA_INDISPONIVEL"), ident
         assert proibir_rede == []
+
+
+# ------------------------------------------------------------------------------------------------------------ B5.10
+CAMPOS_DO_API = ("uf", "judgment_date", "organ", "rapporteur", "publication_date")
+
+
+def _datada(svc, data="j. 02/01/2020"):
+    """`verificar_texto` é quem lê a data do julgamento ao lado da citação (e a repassa à confirmação)."""
+    return svc.verificar_texto(f"REsp 1234567/SP, do STJ, {data}.")["citacoes"][0]["verificacao"]
+
+
+def _b_com_campos_so_do_api(**extra):
+    return _item("dup-2", 2, ministroRelator="Relator do api", dataPublicacao="20200110", **extra)
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("omitido", ["campos_so_do_api", "numero"])
+@pytest.mark.parametrize("depois", [False, True])
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_10_campo_so_do_recibo_vetado_nao_sustenta_confirmacao_datada(tmp_path, monkeypatch, politica, omitido, depois, modo,
+                                                                         proibir_rede):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_b_com_campos_so_do_api()])
+    with svc:
+        _carregar_stj(svc, con, "dup-2")
+        assert _datada(svc)["identity"]["reason_code"] == CONFIRMADA  # controle: antes do veto
+        assert _datada(svc, "j. 09/01/2020")["identity"]["status"] != "verified"  # a data conta
+        _vetar_vinculo_local(svc, "dup-2")
+        _recoleta_parcial_de_b(svc, con, omitido)  # a captura permitida substitui o último vínculo vetado
+        linha = svc.conn.execute("SELECT * FROM decision WHERE official_id='dup-2'").fetchone()
+        assert not svc._decisao_vetada(linha["id"])
+        if omitido == "campos_so_do_api":
+            assert [linha[c] for c in CAMPOS_DO_API] == [None] * 5
+        if depois:  # a fonte corrige UF, data e relator numa sincronização permitida seguinte
+            _recoleta_parcial_de_b(svc, con, "corrigida_depois")
+            linha = svc.conn.execute("SELECT * FROM decision WHERE official_id='dup-2'").fetchone()
+            if omitido == "campos_so_do_api":  # nunca o valor antigo do recibo vetado (fica NULL: o upsert comum não regrava)
+                assert linha["judgment_date"] != "2020-01-02" and linha["rapporteur"] != "Relator do api"
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        r = _datada(svc)
+        assert r["identity"]["status"] != "verified", r["identity"]
+        assert svc.obter_registro(r["run_id"])["estado"]["identity"]["status"] != "verified"
+        assert proibir_rede == []
+
+
+# ------------------------------------------------------------------------------------------------------------ B5.11
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("como", ["enotdir_simulado", "enotdir_real"])
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_11_componente_do_caminho_que_nao_e_diretorio_nao_e_ausencia(tmp_path, monkeypatch, politica, como, modo, proibir_rede):
+    import errno
+    import pathlib
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1)])
+    with svc:
+        _a_com_prova(svc, con)
+        if como == "enotdir_simulado":
+            real = pathlib.Path.stat
+
+            def stat(self, *a, **k):
+                if self.name == "stj_fts.sqlite":
+                    raise NotADirectoryError(errno.ENOTDIR, "Not a directory")
+                return real(self, *a, **k)
+            monkeypatch.setattr(pathlib.Path, "stat", stat)
+        else:  # o componente intermediário passa a ser um arquivo comum
+            novo = svc.home / "stj_fts.sqlite"
+            novo.unlink()
+            arquivo = svc.home / "intermediario"
+            arquivo.write_text("arquivo comum")
+            con.db_path = arquivo / "stj_fts.sqlite"
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        ident = svc.verificar_citacao(CITACAO)["identity"]
+        if modo == "offline":
+            _nao_afirma_unicidade(ident)
+        else:
+            assert (ident["status"], ident["reason_code"]) == ("unavailable", "EVIDENCIA_INDISPONIVEL"), ident
