@@ -113,7 +113,8 @@ def test_b5_resolve_conta_o_espelho_oculto_como_multiplicidade(tmp_path, monkeyp
 @pytest.mark.parametrize("modo", ["offline", "online_com_oculto"])
 def test_b5_prova_anterior_nao_volta_quando_o_segundo_julgado_ganha_vinculo_vetado(tmp_path, monkeypatch, politica, modo,
                                                                                    proibir_rede):
-    """A sozinho grava a prova; B entra (múltipla); B ganha vínculo vetado de inteiro teor (a ementa segue permitida).
+    """A sozinho grava a prova; B entra (múltipla); B ganha vínculo vetado no seu único documento (a ementa; o caso de
+    inteiro teor vetado ao lado da ementa permitida está em `test_stj_portal_0106_unicidade_r10.py`).
     A prova antiga de A não pode voltar a sustentar `verified`."""
     svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1)])
     with svc:

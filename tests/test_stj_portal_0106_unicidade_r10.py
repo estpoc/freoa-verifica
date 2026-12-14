@@ -19,7 +19,7 @@ from tests.test_stj_portal_0106_unicidade import (
     CITACAO, POLITICAS, SEM_EVIDENCIA, _acrescentar_ao_indice, _item, _nao_afirma_unicidade, _provas,
     _vetar_obtencao_do_espelho,
 )
-from tests.test_unicidade_do_julgado import CONFIRMADA, MAIS_DE_UM, QUANDO, SPECS, _carregar_stj, _montar
+from tests.test_unicidade_do_julgado import CONFIRMADA, MAIS_DE_UM, QUANDO, SPECS, _carregar_stj, _gravar_consultas, _montar
 
 
 def _vetar_inteiro_teor(svc, doc_id):
@@ -66,8 +66,10 @@ def test_b5_1_prova_gravada_nao_vale_com_espelho_vetado_so_no_indice(tmp_path, m
         assert svc.conn.execute("SELECT COUNT(*) FROM decision WHERE official_id='dup-2'").fetchone()[0] == 0
         if modo == "offline":
             monkeypatch.setenv("FV_OFFLINE", "1")
-            con.consultas = []
+            _gravar_consultas(monkeypatch, con)
         r = svc.verificar_citacao(CITACAO)
+        if modo == "offline":
+            assert con.consultas == [], con.consultas  # offline não chama search, resolve nem fetch do conector
         _nao_afirma_unicidade(r["identity"])
         assert "dup-2" not in json.dumps(r["identity"])
         assert svc.obter_registro(r["run_id"])["estado"]["identity"]["status"] != "verified"
@@ -148,7 +150,8 @@ def test_b5_2_controle_ementa_vetada_com_o_espelho_no_indice_e_liberada_pela_rec
 
 @pytest.mark.parametrize("politica", POLITICAS)
 def test_b5_2_controle_recoleta_permitida_com_inteiro_teor_substituido_libera_o_julgado(tmp_path, monkeypatch, politica, proibir_rede):
-    """Sem vínculo vetado remanescente, a confirmação múltipla legítima volta (o veto não é permanente)."""
+    """Controle simples: sem nenhum vínculo vetado, duas ementas permitidas dão a confirmação múltipla. A substituição
+    efetiva de um inteiro teor vetado está em `test_stj_portal_0106_unicidade_r11.py`."""
     svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1), _item("dup-2", 2)])
     with svc:
         _carregar_stj(svc, con, "dup-1", "dup-2")
