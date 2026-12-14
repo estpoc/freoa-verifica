@@ -391,7 +391,7 @@ def test_c5_revogacao_anotada_historica_propaga_sem_fundamento_ao_texto(monkeypa
 # C6: evidência por construtor único, procedência persistida por captura
 # ----------------------------------------------------------------------------------------------
 
-def _indexar_decisao(svc, court, official, text="Texto sintético da decisão. " * 10):
+def _indexar_decisao(svc, court, official, text="Texto sintético da decisão. " * 10, *, prova_unicidade=False):
     body = text.encode()
     url = f"https://example.org/{court}/{official}"
     resp = Response(url, url, 200, {}, body, hashlib.sha256(body).hexdigest(), "2026-10-18T00:00:00Z", [], "text/plain")
@@ -400,6 +400,13 @@ def _indexar_decisao(svc, court, official, text="Texto sintético da decisão. "
     conn = SimpleNamespace(id=court.lower(), authority=court, hosts={"example.org"},
                            fetch=lambda _, r=resp: r, parse=lambda _, p=parsed: p)
     svc._index_candidate_juris(conn, Candidate(court.lower(), official, "Decisão"))
+    if prova_unicidade:
+        # Decisão 0112: classe e número do STJ sem data não individualizam o julgado; estes testes
+        # tratam da forma da evidência e gravam a prova positiva que a confirmação direta registraria.
+        from freoa_verifica.citation import DecisionKey
+        key = DecisionKey(court.lower(), "REsp", official)
+        row = svc._decision_evidence_rows(key)[2][0]
+        svc._gravar_prova_unicidade(key, row, court.lower())
 
 
 def _eixos_completos(ev: dict):
@@ -411,7 +418,7 @@ def _eixos_completos(ev: dict):
 
 def test_c6_evidencia_de_decisao_tem_os_seis_eixos(verifica_populada, monkeypatch):
     svc, _, _ = verifica_populada
-    _indexar_decisao(svc, "STJ", "900001")
+    _indexar_decisao(svc, "STJ", "900001", prova_unicidade=True)
     out = svc.verificar_citacao("REsp 900.001")
     assert out["identity"]["status"] == "verified"
     ev = out["identity"]["evidence"][0]
@@ -705,7 +712,7 @@ def test_c10_leitura_concorrente_bloqueia_operacao_exclusiva(verifica_populada):
 
 def test_c11_decisao_avulsa_grava_recibo_recuperavel(verifica_populada):
     svc, _, _ = verifica_populada
-    _indexar_decisao(svc, "STJ", "900001")
+    _indexar_decisao(svc, "STJ", "900001", prova_unicidade=True)
     out = svc.verificar_citacao("REsp 900.001")
     assert out["identity"]["status"] == "verified" and out["run_id"]
     r = svc.obter_registro(out["run_id"])
@@ -717,7 +724,7 @@ def test_c11_decisao_avulsa_grava_recibo_recuperavel(verifica_populada):
 def test_c11_politica_completo_guarda_a_evidencia_da_decisao(verifica_populada):
     svc, _, _ = verifica_populada
     svc.registro = "completo"
-    _indexar_decisao(svc, "STJ", "900001")
+    _indexar_decisao(svc, "STJ", "900001", prova_unicidade=True)
     out = svc.verificar_citacao("REsp 900.001")
     r = svc.obter_registro(out["run_id"])
     assert r["politica"] == "completo" and r["evidencias"]

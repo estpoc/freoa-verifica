@@ -379,7 +379,7 @@ def test_r2_c8_legado_anterior_continua_null_depois_de_reaplicar_a_migracao(tmp_
 
 def test_r2_c11_decisao_embutida_em_verificar_texto_tem_recibo_recuperavel(verifica_populada):
     svc, _, _ = verifica_populada
-    _indexar_decisao(svc, "STJ", "900001")
+    _indexar_decisao(svc, "STJ", "900001", prova_unicidade=True)
     out = svc.verificar_texto("Conforme o REsp 900.001.")
     item = out["citacoes"][0]
     assert item["status"] == "encontrada"
