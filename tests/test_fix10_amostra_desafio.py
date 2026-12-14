@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import socketserver
 import threading
 
@@ -42,14 +43,45 @@ CASOS = {
 }
 
 
+def _ler_pedido_inteiro(sock) -> None:
+    """Consome cabeçalhos e corpo (Content-Length) do pedido.
+
+    Um único recv() deixava o corpo do POST (http.client o envia num segundo
+    send) sem ler; fechar o socket com bytes não lidos faz o Windows emitir RST
+    e o cliente perde a resposta já enviada (TransportError intermitente).
+    """
+    dados = b""
+    while b"\r\n\r\n" not in dados:
+        parte = sock.recv(65536)
+        if not parte:
+            return
+        dados += parte
+    cabecalho, _, resto = dados.partition(b"\r\n\r\n")
+    tamanho = 0
+    for linha in cabecalho.split(b"\r\n")[1:]:
+        nome, _, valor = linha.partition(b":")
+        if nome.strip().lower() == b"content-length" and valor.strip().isdigit():
+            tamanho = int(valor.strip())
+    while len(resto) < tamanho:
+        parte = sock.recv(65536)
+        if not parte:
+            return
+        resto += parte
+
+
 def _servidor(bruto: bytes):
     class H(socketserver.BaseRequestHandler):
         def handle(self):
             self.request.settimeout(3)
             try:
-                self.request.recv(65536)
+                _ler_pedido_inteiro(self.request)
                 self.server.pedidos += 1
                 self.request.sendall(bruto)
+                # half-close: o cliente vê o fim da resposta; depois espera o
+                # cliente fechar, para nunca fechar com bytes pendentes (RST).
+                self.request.shutdown(socket.SHUT_WR)
+                while self.request.recv(65536):
+                    pass
             except OSError:
                 pass
 
