@@ -296,3 +296,134 @@ def test_a25_offline_a_conferencia_do_indice_nao_chama_o_conector(tmp_path, monk
         ident = svc.verificar_citacao(CITACAO)["identity"]
         assert (ident["status"], ident["reason_code"]) == ("verified", CONFIRMADA)
         assert con.consultas == [], con.consultas
+
+
+# ------------------------------------------------------------------------------------------------------------ A26
+def _triplo(monkeypatch, con, como):
+    """Diverge, isoladamente, o candidato ou o resultado do parser do documento que a listagem fixou (`dup-1`)."""
+    if como == "candidato":
+        orig = con.resolve
+
+        def resolve(key, listagem=None):
+            c = orig(key, listagem=listagem)
+            return Candidate(c.source_id, "dup-9", c.title, c.url, c.snippet, c.metadata) if c is not None and listagem is not None else c
+        monkeypatch.setattr(con, "resolve", resolve)
+        parse = con.parse
+        monkeypatch.setattr(con, "parse", lambda resp, *a, key=None, **k: parse(resp, *a, key="dup-1", **k))  # parser alheio à chave
+    else:
+        import dataclasses
+        orig = con.parse
+
+        def parse(resp, *a, **k):
+            return dataclasses.replace(orig(resp, *a, **k), official_id="dup-9")
+        monkeypatch.setattr(con, "parse", parse)
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("como", ["candidato", "parser"])
+def test_a26_candidato_ou_parser_divergentes_do_documento_listado_nao_gravam_prova(tmp_path, monkeypatch, politica, como):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1)])
+    with svc:
+        # isolado da conferência do índice local: só o confronto documento/candidato/parser pode impedir a prova
+        monkeypatch.setattr(svc, "_indice_local_compativel", lambda key, row: True)
+        _triplo(monkeypatch, con, como)
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] != "verified"
+        assert _provas(svc) == 0
+
+
+# ------------------------------------------------------------------------------------------------------------ B5.7
+def _recoleta_parcial_de_b(svc, con, faltando):
+    """B (ementa permitida, inteiro teor vetado) recebe uma recoleta permitida sem classe, sem número, ou completa."""
+    idx = sqlite3.connect(svc.home / "stj_fts.sqlite")
+    (payload,) = idx.execute("SELECT payload FROM fts_stj WHERE key='dup-2'").fetchone()
+    p = {**json.loads(payload), "ementa": "ementa nova de dup-2"}
+    if faltando == "classe":
+        p.pop("siglaClasse", None)
+    elif faltando == "numero":
+        p.pop("numeroProcesso", None)
+    elif faltando == "data_corrigida":
+        p["dataDecisao"] = "20200105"
+    idx.execute("UPDATE fts_stj SET payload=? WHERE key='dup-2'", (json.dumps(p),))
+    idx.commit()
+    idx.close()
+    assert svc._index_candidate_juris(con, con.resolve({"key": "dup-2"}))["capture_id"]
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("faltando", ["classe", "numero"])
+@pytest.mark.parametrize("prova_antes", [False, True])
+def test_b5_7_recoleta_parcial_nao_apaga_o_julgado_vetado_do_identificador(tmp_path, monkeypatch, politica, faltando, prova_antes,
+                                                                          proibir_rede):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1)])
+    with svc:
+        if prova_antes:
+            _a_com_prova(svc, con)
+        _acrescentar_ao_indice(svc, _item("dup-2", 2))
+        _carregar_stj(svc, con, "dup-1", "dup-2")
+        antes = svc.conn.execute("SELECT class, number FROM decision WHERE official_id='dup-2'").fetchone()
+        _vetar_inteiro_teor(svc, "dup-2")
+        _recoleta_parcial_de_b(svc, con, faltando)
+        assert tuple(svc.conn.execute("SELECT class, number FROM decision WHERE official_id='dup-2'").fetchone()) == tuple(antes)
+        assert svc._decisao_vetada(svc.conn.execute("SELECT id FROM decision WHERE official_id='dup-2'").fetchone()[0])
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        _nao_afirma_unicidade(svc.verificar_citacao(CITACAO)["identity"])
+        monkeypatch.delenv("FV_OFFLINE")
+        _nao_afirma_unicidade(svc.verificar_citacao(CITACAO)["identity"])
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        r = svc.verificar_citacao(CITACAO)
+        _nao_afirma_unicidade(r["identity"])
+        assert svc.obter_registro(r["run_id"])["estado"]["identity"]["status"] != "verified"
+        assert proibir_rede == []
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+def test_b5_7_controle_captura_permitida_que_estabelece_a_identidade_a_corrige(tmp_path, monkeypatch, politica):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1), _item("dup-2", 2)])
+    with svc:
+        _carregar_stj(svc, con, "dup-1", "dup-2")
+        _vetar_inteiro_teor(svc, "dup-2")
+        _recoleta_parcial_de_b(svc, con, "data_corrigida")
+        assert svc.conn.execute("SELECT judgment_date FROM decision WHERE official_id='dup-2'").fetchone()[0] == "2020-01-05"
+
+
+# ------------------------------------------------------------------------------------------------------------ B5.8
+def _quebrar_o_arquivo(svc, monkeypatch, como):
+    import errno
+    import os
+    import pathlib
+    caminho = svc.home / "stj_fts.sqlite"
+    if como == "eio":
+        real = pathlib.Path.stat
+
+        def stat(self, *a, **k):
+            if self.name == "stj_fts.sqlite":
+                raise OSError(errno.EIO, "Input/output error")
+            return real(self, *a, **k)
+        monkeypatch.setattr(pathlib.Path, "stat", stat)
+    elif como == "diretorio":
+        caminho.unlink()
+        caminho.mkdir()
+    else:  # laço de links simbólicos (ELOOP)
+        caminho.unlink()
+        os.symlink(caminho.name, caminho)
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("como", ["eio", "diretorio", "eloop"])
+@pytest.mark.parametrize("prova_antes", [False, True])
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_8_falha_ao_consultar_o_estado_do_indice_nao_levanta_nem_vale_como_ausente(tmp_path, monkeypatch, politica, como,
+                                                                                    prova_antes, modo, proibir_rede):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1)])
+    with svc:
+        _carregar_stj(svc, con, "dup-1")
+        if prova_antes:
+            assert svc.verificar_citacao(CITACAO)["identity"]["reason_code"] == CONFIRMADA
+        _quebrar_o_arquivo(svc, monkeypatch, como)
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        ident = svc.verificar_citacao(CITACAO)["identity"]  # não levanta
+        assert ident["status"] != "verified", ident
+        if modo == "offline":
+            _nao_afirma_unicidade(ident)
+        assert proibir_rede == []
