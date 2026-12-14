@@ -3437,7 +3437,7 @@ class Verifica:
 
     def _decision_evidence_rows(self, key, judgment_date=None):
         rows, vetadas = self._decisoes_do_identificador(key)
-        permitidos = [r["official_id"] for r in rows]  # antes dos filtros de UF e data: já individualizados por captura permitida
+        permitidos = [r["official_id"] for r in rows if r["judgment_date"]]  # antes dos filtros de UF e data: individualizados por data de captura permitida; sem data não individualiza
         uf_nao_conferida = False
         if key.uf:
             # UF divergente exclui; UF ausente no registro (espelhos do STJ não a trazem) não exclui, mas é declarada.
@@ -4653,11 +4653,12 @@ class Verifica:
                 # Nova captura da mesma decisão substitui o documento do mesmo tipo (texto e captura juntos). A troca do
                 # último vínculo vetado e a reescrita da identidade são UMA unidade: falha em qualquer passo desfaz as duas
                 # ANTES do tratamento genérico abaixo (que grava e confirma), e a decisão segue vetada com o vínculo antigo.
-                # A decisão só é liberada por captura permitida que ESTABELECE classe e número; senão a troca é desfeita e a
+                # A decisão só é liberada por captura permitida que ESTABELECE classe e número (e a data, se a identidade gravada já a tem); senão a troca é desfeita e a
                 # decisão segue vetada, com a identidade intacta e contando na multiplicidade (como enquanto resta vínculo).
                 numero_novo = str(parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
                                   or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number") or "").strip()
                 classe_nova = str(class_name or "").strip()
+                data_gravada = (self.conn.execute("SELECT judgment_date FROM decision WHERE id=?", (did,)).fetchone() or [None])[0]
                 nao_liberada = False
                 self.conn.execute("SAVEPOINT libera_vetada")
                 try:
@@ -4681,7 +4682,8 @@ class Verifica:
                              hashlib.sha256(ementa.encode("utf-8")).hexdigest()),
                         )
                     if libera_a_decisao and not self._decisao_vetada(did):
-                        if numero_novo and classe_nova:
+                        # a data que a identidade gravada já tem não se perde na liberação: sem data na captura, a decisão segue vetada
+                        if numero_novo and classe_nova and (parsed.judgment_date or not data_gravada):
                             # identidade inteira da captura: o que ela não traz fica NULL (nada do recibo vetado sobrevive)
                             self.conn.execute(
                                 "UPDATE decision SET number=?, class=?, uf=?, organ=?, rapporteur=?, judgment_date=?, "
