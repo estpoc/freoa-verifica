@@ -2182,10 +2182,9 @@ def test_chave_que_muda_entre_o_compromisso_e_o_mac_da_gravacao_nao_publica_veri
 
 
 @pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
-def test_limite_declarado_registro_antigo_com_chaves_diferentes_nao_e_detectado(tmp_path, monkeypatch, vetada):
-    """LIMITE DECLARADO (CHANGELOG e docstring de `_registro_com_vinculo_vetado`): registro gravado ANTES desta versão com o
-    compromisso sob a chave A e o MAC sob B (troca de chave durante a gravação) NÃO tem o veto detectado; só a gravação nova
-    (uma leitura da chave) fecha o caso. Este teste fixa o limite: se passar a ser detectado, atualizar a documentação."""
+def test_registro_antigo_com_chaves_diferentes_fica_indisponivel(tmp_path, monkeypatch, vetada):
+    """Registro gravado ANTES desta versão com o compromisso sob a chave A e o MAC sob B (troca de chave durante a gravação):
+    o compromisso não casa com nenhum recibo, e a falta de correspondência não prova ausência de veto."""
     from freoa_verifica import registro as reg
     monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
     with _acervo_stj(tmp_path, monkeypatch) as svc:
@@ -2196,7 +2195,8 @@ def test_limite_declarado_registro_antigo_com_chaves_diferentes_nao_e_detectado(
         monkeypatch.setattr(reg, "hmac_com_chave", real_hmac)
         r = svc.obter_registro(historico)
         assert r["integridade"]["confere"] is True
-        assert "invalidado_por" not in r  # o limite: o registro antigo inconsistente passa sem ser invalidado
+        _sem_verified(r, "sem_conteudo", "CONFERENCIA_DO_VETO_INDISPONIVEL")
+        assert r["conferencia_veto"] == "indisponivel"
 
 
 def _gravar_registro(svc, politica, evidencias, identity=("verified", "DECISAO_CONFIRMADA_NA_CAPTURA")):

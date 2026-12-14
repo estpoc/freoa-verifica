@@ -4097,11 +4097,30 @@ class Verifica:
         vetado? `None` = a conferência não pôde ser concluída (HMAC indisponível ou captura candidata ilegível): quem lê trata como vetado, nunca como
         confirmado. O registro não guarda a decisão consultada (em `sem_conteudo` nem a citação), então parte do recibo e dos
         vínculos acumulados em `decision_document_historico` (migração 023); a vigência do veto é a de `_decisao_vetada`.
-        `completo`: parte dos recibos em claro. `sem_conteudo`: só há os compromissos, então recalcula o HMAC dos recibos
-        marcados e dos de decisão ainda vetada e vê se algum está nos compromissos.
-        Limite declarado: registro gravado ANTES desta versão com chaves diferentes no compromisso e no MAC (troca de chave
-        durante a gravação, corrigida a partir de agora em `persistir_resultado`: uma leitura da chave por gravação) NÃO é
-        detectado por esta conferência, que recalcula os compromissos só com a chave da leitura; não há varredura das capturas.
+        `completo`: parte dos recibos em claro. `sem_conteudo`: só há os compromissos (lista achatada, sem dizer a qual
+        dimensão pertencem), então recalcula o HMAC dos recibos marcados e dos de decisão ainda vetada e vê se algum está nos
+        compromissos; não havendo, exige PROVAR que cada compromisso casa com um recibo não vetado (varredura das demais
+        capturas). Compromisso sem correspondência (URL final ou chave divergentes, como após rotação de chave) e dimensão
+        `verified` sem compromisso deixam a conferência indisponível: a ausência de correspondência não prova ausência de veto.
+        Sem dimensão `verified` só vale o sinal do veto (nada a rebaixar). Sem atribuição por dimensão, a confirmação de decisão
+        (`DECISAO_CONFIRMADA_NA_CAPTURA` e `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`) com outra dimensão também `verified` é
+        formato que o fluxo ordinário não produz (texto, vigência e suporte ficam `not_assessed`): a conferência fica
+        indisponível, mesmo com todos os compromissos casando com recibos não vetados. A varredura das demais capturas
+        usa um cursor, decodifica cada linha isoladamente (linha ilegível não candidata é pulada) e para ao provar o último
+        compromisso. Em `completo`, confirmação de decisão sem recibo recuperável e existente na própria identidade (lista
+        vazia, `capture_id` vazio ou inexistente) também fica indisponível.
+        Limite declarado: a atribuição geral de compromissos a dimensões é impossível no formato legado de `sem_conteudo`. Os
+        compromissos também vêm de lugares fora das quatro dimensões (`evidencia` na raiz, `ultima_versao_oficial_anterior`,
+        `cadeia_alteracoes`), e a lista gravada é a mesma. Um registro forjado pelo persistidor (identidade `verified` com
+        tripla incompleta de recibo vetado, mais a evidência permitida numa dessas posições, numa dimensão `not_assessed` ou
+        como segunda evidência da identidade) é idêntico byte a byte ao legítimo, mesmo de uma única evidência, e fica
+        `verified`. A implementação também mantém `verified` algumas formas sintéticas distinguíveis pelo formato (texto
+        `unknown` ou `unavailable` com evidência, dois recibos distintos). Nas confirmações ordinárias de decisão pelos dois
+        códigos acima, a identidade `verified` contém exatamente uma evidência. Em `completo`, o veto provado tem
+        precedência sobre a indisponibilidade só nos casos da regra de recibo existente (lista vazia, `capture_id` vazio
+        ou inexistente). `capture_id` não textual torna a conferência indisponível; uma falha ao ler o histórico também a
+        torna indisponível se ainda não se achou veto. Os recibos são examinados em ordem de id (e os vínculos de cada
+        um em ordem de `decision_id`).
         Limite: recibo compartilhado por decisões diferentes não se individualiza; o registro de uma decisão permitida que usa o
         mesmo recibo de uma decisão vetada também é invalidado (`unknown` nunca afirma o que a 0106 veda)."""
         if self.conn.execute("SELECT 1 FROM capture_marca LIMIT 1").fetchone() is None:
@@ -4123,19 +4142,50 @@ class Verifica:
                     cid.encode("utf-8")
                 except UnicodeError:  # substituto isolado: o driver não o liga a parâmetro; conferência indisponível
                     return None
+            sem_prova = False  # acumula a indisponibilidade: o veto PROVADO tem precedência sobre ela
+            if _confirma_decisao(res):
+                # confirmação de decisão: a identidade precisa trazer recibo recuperável e existente (lista vazia, `capture_id`
+                # vazio ou inexistente não provam de que recibo veio a confirmação)
+                evid = (res.get("identity") or {}).get("evidence")
+                if not isinstance(evid, list) or not evid:
+                    sem_prova = True
+                else:
+                    proprios = [e.get("capture_id") if isinstance(e, dict) else None for e in evid]
+                    try:
+                        if not all(isinstance(c, str) and c and self.conn.execute(
+                                "SELECT 1 FROM capture WHERE id=?", (c,)).fetchone() for c in proprios):
+                            sem_prova = True
+                    except (sqlite3.Error, ValueError, TypeError, UnicodeError):
+                        sem_prova = True
             try:
-                return any(
+                vetado = any(
                     self._recibo_vetado(cid) or any(
                         self._decisao_vetada(r[0]) for r in self.conn.execute(
-                            f"SELECT decision_id FROM {vinculos} WHERE capture_id=?", (cid,)))  # noqa: S608
-                    for cid in ids_evidencia)
+                            f"SELECT decision_id FROM {vinculos} WHERE capture_id=? ORDER BY decision_id", (cid,)))  # noqa: S608
+                    for cid in sorted(ids_evidencia))  # ordem de id: o desfecho não depende da iteração do conjunto
             except (sqlite3.Error, ValueError, TypeError, UnicodeError):  # decision_id ilegível (UTF-8 inválido): indisponível
                 return None
-        compromissos = set(campos["compromissos"])
-        if not compromissos:
-            # confirmação de decisão sem compromisso (evidência sem url, sha256 ou capture_id, gravada antes desta
-            # versão): não há como saber qual recibo a sustentou, e há marca no acervo
-            return None if _confirma_decisao(res) else False
+            return True if vetado else (None if sem_prova else False)
+        # `sem_conteudo`: o registro guarda só a lista achatada e deduplicada dos compromissos, sem dizer qual dimensão cada um
+        # sustenta. Com alguma dimensão `verified`, TODO compromisso precisa casar com um recibo conferido como não vetado, e
+        # sem compromisso nenhum não há o que conferir. Ausência de correspondência (URL final ou chave divergentes) é
+        # conferência indisponível, nunca ausência de veto. Sem dimensão `verified` nada é rebaixado: vale só o sinal do veto.
+        algum_verified = any((res.get(d) or {}).get("status") == "verified" for d in ("identity", "text", "temporal", "support"))
+        pendentes = set(campos["compromissos"])
+        if not pendentes:
+            return None if algum_verified else False  # dimensão `verified` sem compromisso próprio (tripla incompleta, gravada antes)
+
+        def compromissos_da(c) -> list[str] | None:
+            urls = [c["url"]] if c["final_url"] in (None, c["url"]) else [c["url"], c["final_url"]]  # a verificação pode
+            hs = []  # registrar a URL final (redirecionamento)
+            for u in urls:
+                h = hmac_entrada(self.conn, "evidencia", json.dumps(
+                    {"capture_id": c["id"], "sha256": c["sha256"], "url": u}, ensure_ascii=False, sort_keys=True))
+                if h is None:
+                    return None
+                hs.append(h)
+            return hs
+
         try:
             ids = [r[0] for r in self.conn.execute(  # só os ids: a linha de uma captura ilegível não derruba a leitura das demais
                 "SELECT id FROM capture WHERE id IN (SELECT capture_id FROM capture_marca UNION "  # noqa: S608
@@ -4151,17 +4201,51 @@ class Verifica:
                     "AND typeof(final_url) IN ('text','null')", (capture_id,)).fetchone()  # BLOB não é texto: não se confere
                 if c is None:
                     raise ValueError("captura com campo que não é texto")
-                urls = [c["url"]] if c["final_url"] in (None, c["url"]) else [c["url"], c["final_url"]]  # a verificação pode
-                for u in urls:  # registrar a URL final (redirecionamento)
-                    h = hmac_entrada(self.conn, "evidencia", json.dumps(
-                        {"capture_id": c["id"], "sha256": c["sha256"], "url": u}, ensure_ascii=False, sort_keys=True))
-                    if h is None:
-                        return None
-                    if h in compromissos:
-                        return True
+                hs = compromissos_da(c)
+                if hs is None:
+                    return None
+                if pendentes.intersection(hs):
+                    return True
             except (sqlite3.Error, ValueError, TypeError, UnicodeError):  # UTF-8 inválido: o driver levanta ao ler a linha
-                indisponivel = True  # captura que não se confere: nunca vira "não vetado" por falta de prova
-        return None if indisponivel else False
+                indisponivel = True  # candidato que não se confere: nunca vira "não vetado" por falta de prova
+        if indisponivel:
+            return None
+        if not algum_verified:
+            return False  # nada a rebaixar: o sinal do veto (acima) é o único efeito
+        # Formato que o fluxo ordinário não produz: a confirmação de decisão (STF, DataJud, TCU, CVM, STJ; todas por
+        # `_decisao_para_verificacao`) deixa texto, vigência e suporte `not_assessed`. Com outra dimensão `verified` junto, a
+        # atribuição dos compromissos às dimensões se perdeu e não se prova de qual recibo veio a identidade.
+        if _confirma_decisao(res) and any((res.get(d) or {}).get("status") == "verified" for d in ("text", "temporal", "support")):
+            return None
+        # Nenhum compromisso casou com recibo vetado: ainda é preciso PROVAR que cada um casa com recibo não vetado.
+        # Compromisso sem correspondência (URL final ou chave divergentes, recibo ausente) deixa a conferência indisponível.
+        # Cada linha é decodificada isoladamente: captura não candidata e ilegível é pulada, não aborta a varredura.
+        candidatos = set(ids)
+        try:
+            linha = self.conn.execute("PRAGMA encoding").fetchone()  # negado pelo autorizador ou sem linha: não se determina
+            codec = {"UTF-8": "utf-8", "UTF-16LE": "utf-16-le", "UTF-16BE": "utf-16-be"}.get(str(linha[0]).upper())
+            if codec is None:
+                return None
+            cursor = self.conn.execute(  # UM cursor; BLOB evita que o driver estoure ao ler texto inválido de uma linha
+                "SELECT CAST(id AS BLOB), CAST(sha256 AS BLOB), CAST(url AS BLOB), CAST(final_url AS BLOB) FROM capture "
+                "WHERE typeof(id)='text' AND typeof(sha256)='text' AND typeof(url)='text' AND typeof(final_url) IN ('text','null')")
+            for bruto in cursor:
+                try:
+                    c = {"id": bruto[0].decode(codec), "sha256": bruto[1].decode(codec), "url": bruto[2].decode(codec),
+                         "final_url": None if bruto[3] is None else bruto[3].decode(codec)}
+                except UnicodeDecodeError:
+                    continue  # não casa com nenhum compromisso; só importa se algum ficar sem prova
+                if c["id"] in candidatos:
+                    continue
+                hs = compromissos_da(c)
+                if hs is None:
+                    return None
+                pendentes.difference_update(hs)
+                if not pendentes:
+                    return False
+        except (sqlite3.Error, TypeError, IndexError):
+            return None
+        return None
 
     def _decisao_item(self, row: dict[str, Any], q: str | None = None) -> dict[str, Any]:
         text = row.get("ementa") or row.get("inteiro_teor") or ""
