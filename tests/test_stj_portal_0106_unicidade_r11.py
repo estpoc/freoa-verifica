@@ -833,7 +833,7 @@ def _recibo_legado_do_recurso(svc, doc_id, corpo, tmp_path):
 
 def _estado_b5_16(tmp_path, monkeypatch, politica, a, b, c):
     """A num recurso mensal permitido; B e C noutro (compartilhado); o recibo `/api/` desse recurso é mesclado por snapshot, sem
-    recibo permitido do mesmo recurso (índice montado sem recibo, como por conector anterior). Nenhum julgado no acervo. Tudo pelo sync real do conector, a exportação e a instalação: nada de SQL no índice, nas decisões ou nos vínculos."""
+    recibo permitido do mesmo recurso (índice montado sem recibo, como por conector anterior). Nenhum julgado no acervo. Tudo pelo sync real do conector, a exportação e a instalação: nenhuma alteração manual do índice, das decisões ou dos vínculos (o auxiliar só simula o dado legado, apagando `capture_marca` da origem)."""
     from freoa_verifica.connectors.stj import StjConnector
     from freoa_verifica.service import Verifica
     from tests import stj_portal_helper as ph
@@ -936,4 +936,90 @@ def test_a38_linha_do_indice_com_a_propria_url_de_recurso_em_api_e_vetada_sem_re
         assert "dup-2" not in json.dumps(r["identity"])
         if not prova_antes:
             assert _provas(svc) == 0
+        assert proibir_rede == []
+
+
+# ------------------------------------------------------------------------------------------------------------ B5.17 / A42
+def _portal_de_meses(monkeypatch, tmp_path, por_mes):
+    from tests import stj_portal_helper as ph
+
+    def conteudo(url, **kw):
+        if "/download/" not in url:
+            return ph.resposta(url, ph.pagina_sintetica(), "text/html")
+        return ph.resposta(url, json.dumps(por_mes[url.rsplit("/", 1)[-1]]).encode(), "application/json")
+
+    ph.instalar(monkeypatch, tmp_path, conteudo=conteudo)
+
+
+def _estado_b5_17(tmp_path, monkeypatch, politica, antigo, como="recibo"):
+    """O destino tem no índice um recurso mensal ANTIGO com `antigo` (sem data) e C; a origem, de outro recurso mensal
+    permitido, incorpora A (02/01) e B (05/01) ao acervo e leva o recibo legado de `/api/` do recurso antigo. O snapshot
+    instalado deixa A e B permitidos em `decision`, com a versão antiga do índice oculta. `como="url_api"`: a versão antiga é
+    uma linha do índice cuja própria URL de recurso é `/api/`, sem recibo."""
+    import hashlib
+    from freoa_verifica.service import Verifica
+    from freoa_verifica.snapshot import export_snapshot, install_snapshot
+    from freoa_verifica.store import repo
+    from freoa_verifica.transport import Response
+    from tests import stj_portal_helper as ph
+    c = {**_item("dup-3", 3), "numeroProcesso": "7654321"}
+    antigo_bytes = json.dumps([antigo, c] if como == "recibo" else [c]).encode()
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    _portal_de_meses(monkeypatch, tmp_path / "portao-d", {"20260930.json": [], "20260831.json": json.loads(antigo_bytes),
+                                                           "20260731.json": []})
+    svc = Verifica(tmp_path / "home")
+    con = svc._get("stj")
+    assert con.sync(orgaos=[ph.CONJUNTO], precedentes=False) > 0
+    if como == "url_api":
+        _acrescentar_ao_indice(svc, {**antigo, "_resource_url": "https://dadosabertos.web.stj.jus.br/api/3/action/x/antigo.json",
+                                     "_resource_sha256": "0" * 64, "_resource_fetched_at": "2026-12-11T12:00:00+00:00"})
+    a, b = _item("dup-1", 2), _item("dup-2", 5)
+    _portal_de_meses(monkeypatch, tmp_path / "portao-o", {"20260930.json": [a, b], "20260831.json": [], "20260731.json": []})
+    (tmp_path / "origem").mkdir()
+    with Verifica(tmp_path / "origem") as origem:
+        co = origem._get("stj")
+        assert co.sync(orgaos=[ph.CONJUNTO], precedentes=False) == 2
+        _carregar_stj(origem, co, "dup-1", "dup-2")
+        if como == "recibo":
+            idx = sqlite3.connect(svc.home / "stj_fts.sqlite")
+            (payload,) = idx.execute("SELECT payload FROM fts_stj WHERE key='dup-3'").fetchone()
+            idx.close()
+            p = json.loads(payload)
+            assert hashlib.sha256(antigo_bytes).hexdigest() == p["_resource_sha256"]
+            api = "https://dadosabertos.web.stj.jus.br/api/3/action/resource_show?id=antigo"
+            origem.conn.execute("INSERT OR IGNORE INTO source(id,authority,profile,hosts_json) VALUES ('stj','STJ','stj','[]')")
+            repo.save_capture(origem.conn, Response(api, api, 200, {"content-type": "application/json"}, antigo_bytes,
+                                                    p["_resource_sha256"], p["_resource_fetched_at"], [], "application/json"),
+                              "stj", home=origem.home)
+            origem.conn.execute("DELETE FROM capture_marca")  # simula o recibo legado, anterior à marca
+            origem.conn.commit()
+        pacote = tmp_path / "pacote"
+        assert export_snapshot(origem.conn, origem.home, pacote)["status"] == "ok"
+    assert install_snapshot(svc, pacote, aceitar_nao_vinculado=True)["status"] == "ok"
+    assert sorted(r[0] for r in svc.conn.execute("SELECT official_id FROM decision")) == ["dup-1", "dup-2"]
+    assert not any(svc._decisao_vetada(r[0]) for r in svc.conn.execute("SELECT id FROM decision"))
+    return svc, con
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("como", ["recibo", "url_api"])
+@pytest.mark.parametrize("entrada_antiga", ["b", "a"])  # A42: a versão antiga oculta substitui o id de B ou o do próprio A
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_17_versao_antiga_oculta_de_julgado_permitido_nao_conta_na_confirmacao_datada(tmp_path, monkeypatch, politica, como,
+                                                                                         entrada_antiga, modo, proibir_rede):
+    antigo = _item("dup-2" if entrada_antiga == "b" else "dup-1", 5, dataDecisao=None)
+    svc, con = _estado_b5_17(tmp_path, monkeypatch, politica, antigo, como)
+    with svc:
+        assert con.conferir_indice(CHAVE)["ocultos"] == 1  # a versão antiga existe, oculta, no índice
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        for data, oid in (("02/01/2020", "dup-1"), ("05/01/2020", "dup-2")):
+            d = _datada(svc, f"j. {data}")
+            assert (d["identity"]["status"], d["identity"]["reason_code"]) == ("verified", CONFIRMADA), d["identity"]
+            assert [e.get("official_id") for e in d["identity"].get("evidence") or [] if "official_id" in e] in ([], [oid])
+            assert svc.obter_registro(d["run_id"])["estado"]["identity"]["status"] == "verified"
+        sem_data = svc.verificar_citacao(CITACAO)
+        assert (sem_data["identity"]["status"], sem_data["identity"]["reason_code"]) == ("verified", MAIS_DE_UM), sem_data["identity"]
+        assert _provas(svc) == 0
         assert proibir_rede == []
