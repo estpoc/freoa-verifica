@@ -8,6 +8,7 @@ import re
 import sqlite3
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Protocol
 
 from freoa_verifica.citation import Citation, extract, parse_one
@@ -90,6 +91,7 @@ class VerificationResult:
     run_id: str | None = None
     fundamento_temporal: dict[str, Any] | None = None
     correspondencia_textual: dict[str, Any] | None = None
+    concordancia: dict[str, Any] | None = None
 
 
 @dataclass
@@ -114,6 +116,7 @@ class ResolvedWork:
     acervo_ate: str | None = None
     procedencia_tipo: str = "nao_identificado"
     atribuicao: dict | None = None  # só origem Câmara (0080, §7); preenchido pelo serviço, com o home dele
+    acervo_home: str | None = None  # contexto local do cotejo, inclusive API sem serviço
 
 
 class Resolver(Protocol):
@@ -616,6 +619,179 @@ def _sem_fundamento_historico(temporal_res, data: str | None) -> bool:
             and "data_consulta_invalida" not in temporal_res.flags)
 
 
+def _home_do_banco(conn):
+    if conn is None:
+        return None
+    arquivo = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), None)
+    return Path(arquivo).parent if arquivo else None
+
+
+_REDACAO_NAO_INFORMADA = object()
+
+
+def recibo_concordancia(rw, path, temporal, *, conn=None, home=None, data=None, versao="vigente",
+                         redacao=_REDACAO_NAO_INFORMADA):
+    """Cotejo local, após as guardas. Nunca seleciona texto para servir ao usuário."""
+    from freoa_verifica import concordancia, cotejo
+    from freoa_verifica.connectors.normas_leg import ATRIBUICAO
+    from freoa_verifica.store import blobs
+
+    if (not path or rw.work_key.authority != "federal" or origem_normas_leg(rw)
+            or not (rw.source_id == "planalto" or rw.document.profile == "planalto")):
+        return None
+    recibo = {"estado": "ausente", "motivo": None, "fonte_cotejo": "normas_leg", "urn": None,
+              "cotejo_sha256": None, "cotejo_capturado_em": None, "nivel": None,
+              "transformacoes": [], "independencia_editorial": "nao_provada",
+              "vetos": [], "caminhos_cotejados": [], "candidato_vigente_com_texto": False}
+    home = Path(home or rw.acervo_home) if home or rw.acervo_home else _home_do_banco(conn)
+    propria = None
+    try:
+        if conn is None and home is not None and (home / "verifica.sqlite3").is_file():
+            propria = sqlite3.connect((home / "verifica.sqlite3").as_uri() + "?mode=ro", uri=True)
+            propria.row_factory = sqlite3.Row
+            conn = propria
+        if conn is None:
+            return recibo
+        w = rw.work_key
+        if home is None:
+            # Banco em memória pode provar ausência sem precisar de um home.
+            # Havendo captura, jamais procurar seu blob no home real do usuário.
+            if conn.execute("SELECT 1 FROM cotejo_normas WHERE especie=? AND numero=? AND ano=? AND status='ok' LIMIT 1",
+                            (w.kind, str(w.number), w.year)).fetchone() is None:
+                return recibo
+            return {**recibo, "estado": "nao_comparavel", "motivo": "cotejo_indisponivel"}
+        row = cotejo.ultimo_ok(conn, w.kind, w.number, w.year, home=home)
+        if row is None:
+            return recibo
+        recibo.update(urn=row["urn_fonte"], cotejo_sha256=row["sha256"], cotejo_capturado_em=row["obtido_em"])
+        leitura = concordancia.ler_haspart(json.loads(row["body"]), urn_esperada=row["urn_fonte"])
+        # Confere a obra da captura guardada, além da identidade interna de todos os nós.
+        from freoa_verifica.lexml_ids import parse_urn_lexml
+        identidade = parse_urn_lexml(row["urn_fonte"])
+        if identidade is None or identidade[0] != w:
+            raise ValueError("cotejo de outra obra")
+        prov = _find_provision(rw.document, path)
+        vigente = _current_redaction(prov) if prov is not None and not prov.ambiguous else None
+        red = vigente if redacao is _REDACAO_NAO_INFORMADA else redacao
+        # A identidade da redação, não a data ou o rótulo da versão, define N10.
+        if red is not None and prov is not None and not prov.ambiguous and red is not vigente:
+            return {**recibo, "estado": "nao_comparavel", "motivo": "versao_historica_fora_do_cotejo"}
+        texto = red.text if red is not None else None
+        estrutural = None
+        if prov is not None and not prov.ambiguous and red is not None:
+            if any(a.kind == "revogado" for a in red.annotations):
+                estrutural = "revogado"
+            elif texto and texto.strip() and not red.struck and not red.superseded_without_strike:
+                estrutural = "vigente"
+        estado = {"verified": "vigente", "vigente_na_fonte": "vigente", "revogado": "revogado"}.get(temporal.get("status"))
+        from freoa_verifica.situacao import REVOGADO_NA_FONTE
+        if temporal.get("reason_code") in {"REVOGADO", REVOGADO_NA_FONTE}:
+            estado = "revogado"
+        if rw.quarantined or rw.persisted_incomplete or _reading_blockers(rw, path):
+            estrutural = estado = None
+        candidatos = [path] + ([path + ".caput"] if "." not in path else [])
+        comparacoes = []
+        for candidato in candidatos:
+            d = leitura.dispositivos.get(candidato)
+            if d is None:
+                continue
+            recibo["candidato_vigente_com_texto"] |= d.estado == "vigente" and bool(d.texto and d.texto.strip())
+            chamadas = []
+            if estrutural == "vigente":
+                c = concordancia.cotejar(candidato, "vigente", texto, leitura)
+                chamadas.append(c)
+                if c.estado == "diverge_texto":
+                    recibo["vetos"].append("texto")
+            if data is None:
+                c = concordancia.cotejar(candidato, estado or estrutural or "unknown", texto, leitura)
+                if c.estado == "diverge_texto":
+                    c = replace(c, estado="nao_comparavel", motivo="texto_cotejado_separadamente")
+                chamadas.append(c)
+                if c.estado == "diverge_estado":
+                    recibo["vetos"].append("temporal")
+            if not chamadas:
+                chamadas.append(concordancia.cotejar(candidato, "unknown", texto, leitura))
+            for c in chamadas:
+                # Com data explícita, estado oposto não é comparação temporal.
+                if data is not None and c.estado == "diverge_estado":
+                    c = replace(c, estado="nao_comparavel", motivo="estado_nao_cotejado_com_data")
+                comparacoes.append(c)
+                recibo["caminhos_cotejados"].append({"caminho": candidato, "estado": c.estado, "motivo": c.motivo})
+                if c.estado in {"diverge_texto", "diverge_estado"}:
+                    recibo.setdefault("evidencias", []).extend([
+                        {"fonte": "planalto", "texto": texto, "sha256": rw.sha256,
+                         "capturado_em": rw.fetched_at, "capture_id": rw.capture_id, "url": rw.url},
+                        {"fonte": "normas_leg", "texto": c.texto_cotejo, "sha256": row["sha256"],
+                         "capturado_em": row["obtido_em"], "url": row["final_url"],
+                         "atribuicao": {"texto": ATRIBUICAO}, "legislationLegalValue": "UnofficialLegalValue",
+                         "license": "https://creativecommons.org/licenses/by/4.0/"},
+                    ])
+        recibo["vetos"] = [v for v in ("texto", "temporal") if v in recibo["vetos"]]
+        if comparacoes:
+            ordem = ["diverge_texto", "diverge_estado", "concorda", "nao_comparavel", "ausente"]
+            relevantes = [c for c in comparacoes
+                          if c.estado != "diverge_estado" or "temporal" in recibo["vetos"]]
+            c = min(relevantes or [concordancia.Concordancia("nao_comparavel", "principal_nao_comparavel")],
+                    key=lambda c: ordem.index(c.estado))
+            recibo.update(estado=c.estado, motivo=c.motivo, nivel=c.nivel, transformacoes=list(c.transformacoes))
+        return recibo
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, blobs.BlobError):
+        # Falha de leitura não pode apagar um veto guardado nem usar captura mais antiga.
+        return {**recibo, "estado": "nao_comparavel", "motivo": "cotejo_indisponivel"}
+    finally:
+        if propria is not None:
+            propria.close()
+
+
+def combinar_recibos_concordancia(principal, adicional):
+    """Preserva todos os caminhos e vetos que sustentam uma conclusão."""
+    if principal is None:
+        return adicional
+    if adicional is None:
+        return principal
+    ordem = ["diverge_texto", "diverge_estado", "concorda", "nao_comparavel", "ausente"]
+    vencedor = min((principal, adicional), key=lambda r: ordem.index(r["estado"]))
+    combinado = {**principal, **{k: vencedor.get(k) for k in ("estado", "motivo", "nivel", "transformacoes")}}
+    for campo in ("vetos", "caminhos_cotejados", "evidencias"):
+        valores = list(principal.get(campo, []))
+        for valor in adicional.get(campo, []):
+            if valor not in valores:
+                valores.append(valor)
+        if valores or campo != "evidencias":
+            combinado[campo] = valores
+    combinado["vetos"] = [v for v in ("texto", "temporal") if v in combinado["vetos"]]
+    combinado["candidato_vigente_com_texto"] = any(
+        r.get("candidato_vigente_com_texto", False) for r in (principal, adicional))
+    if any(r.get("motivo") == "cotejo_indisponivel" for r in (principal, adicional)):
+        combinado["motivo"] = "cotejo_indisponivel"
+    return combinado
+
+
+def aplicar_veto_concordancia(out, recibo, *, obtencao=False):
+    """Só rebaixa conclusões; mantém unknown/ambiguous/unavailable e seus motivos."""
+    if recibo is None:
+        return
+    out["concordancia"] = recibo
+    recusas = {"unknown", "ambiguous", "unavailable", "not_found", "not_assessed",
+               "ambigua", "indisponivel", "inexistente", "nao_encontrada", "formato_invalido", "requer_conferencia"}
+    vetos = set(recibo.get("vetos", []))
+    if recibo["estado"] == "diverge_texto":
+        vetos.add("texto")
+    elif recibo["estado"] == "diverge_estado":
+        vetos.add("temporal")
+    falha = recibo.get("motivo") == "cotejo_indisponivel"
+    seguranca = (recibo.get("candidato_vigente_com_texto") and recibo["estado"] != "concorda"
+                 and recibo.get("motivo") != "versao_historica_fora_do_cotejo")
+    for nome, veto in (("text", "texto"), ("temporal", "temporal")):
+        motivo = ("cotejo_indisponivel" if falha else
+                  "divergencia_entre_fontes" if veto == "texto" and veto in vetos else
+                  "estado_divergente_entre_fontes" if veto == "temporal" and veto in vetos else
+                  "cotejo_nao_executado" if veto == "texto" and seguranca else None)
+        dim = (out if nome == "text" else out.get("vigencia", {})) if obtencao else out.get(nome, {})
+        if motivo and dim.get("status") is not None and dim["status"] not in recusas:
+            dim.update(status="unknown", reason_code=motivo)
+
+
 def verificar(
     citacao: str,
     trecho: str | None = None,
@@ -634,6 +810,7 @@ def verificar(
     """
     if resolver is None:
         raise ValueError("resolver é obrigatório")
+    cotejo_repo = repo
     if not persistir:
         repo = None
 
@@ -713,25 +890,44 @@ def verificar(
         resolved = resolved[0]
 
     rw: ResolvedWork = resolved
+    redacao_confrontada = None
+    redacoes_auxiliares = []
+    def finalizar(result):
+        _respeitar_confianca_do_apelido_novo(result)
+        recibo = recibo_concordancia(rw, cite.path, asdict(result.temporal), conn=cotejo_repo, data=data,
+                                      redacao=redacao_confrontada)
+        out = _result_to_json(result)
+        aplicar_veto_concordancia(out, recibo)
+        for caminho, redacao in redacoes_auxiliares:
+            auxiliar = recibo_concordancia(rw, caminho, {}, conn=cotejo_repo, data=data, redacao=redacao)
+            # N9 vale por componente: concordância de outro nó não encobre uma omissão.
+            aplicar_veto_concordancia(out, auxiliar)
+            recibo = combinar_recibos_concordancia(recibo, auxiliar)
+        for nome in ("text", "temporal"):
+            dim = getattr(result, nome)
+            dim.status, dim.reason_code = out[nome]["status"], out[nome]["reason_code"]
+        result.concordancia = recibo
+        return _persist(repo, citacao, trecho, data, modo, result)
+
     comparison_mode = ("camara_il1" if rw.document.profile in {"camara_atualizado", "camara_original"}
                        and modo == "normalizado" else modo)
     from freoa_verifica.identity import IdentityMismatch, validate_identity, requested_date
     try:
         declared = validate_identity(cite.work, rw.document, requested_date(cite.raw), requested_text=cite.raw)
         if declared is None and rw.document.profile in {"planalto","cvm_docx","cvm_pdf","cvm_html","bcb_json","senado_norma"}:
-            return _persist(repo,citacao,trecho,data,modo,VerificationResult(
+            return finalizar(VerificationResult(
                 identity=Dimension("unknown","IDENTIDADE_NAO_DECLARADA"),
                 text=Dimension("not_assessed","IDENTIDADE_NAO_DECLARADA"),
                 temporal=Dimension("not_assessed","IDENTIDADE_NAO_DECLARADA"),
                 support=support,citation=cite))
     except IdentityMismatch:
-        return _persist(repo, citacao, trecho, data, modo, VerificationResult(
+        return finalizar(VerificationResult(
             identity=Dimension('not_found','IDENTIDADE_DIVERGENTE'),
             text=Dimension('not_assessed','IDENTIDADE_DIVERGENTE'),
             temporal=Dimension('not_assessed','IDENTIDADE_DIVERGENTE'),
             support=support,citation=cite))
     if rw.persisted_incomplete:
-        return _persist(repo, citacao, trecho, data, modo, VerificationResult(
+        return finalizar(VerificationResult(
             identity=Dimension("unknown", "DADOS_PERSISTIDOS_INCOMPLETOS"),
             text=Dimension("unknown", "DADOS_PERSISTIDOS_INCOMPLETOS"),
             temporal=Dimension("unknown", "DADOS_PERSISTIDOS_INCOMPLETOS"),
@@ -749,14 +945,14 @@ def verificar(
                 evidence.trecho_oficial, evidence.span = red.text, red.span
             except (AmbiguousProvision, RevokedProvision):
                 pass
-        return _persist(repo, citacao, trecho, data, modo, VerificationResult(
+        return finalizar(VerificationResult(
             identity=Dimension("unknown", "rota_nao_qualificada", [evidence]),
             text=Dimension("unknown", "rota_nao_qualificada", [evidence]),
             temporal=Dimension("unknown", "rota_nao_qualificada", [evidence]),
             support=support, citation=cite))
     path = cite.path
     if motivo := _caput_nao_representado(rw, path):
-        return _persist(repo, citacao, trecho, data, modo, VerificationResult(
+        return finalizar(VerificationResult(
             identity=Dimension("unknown", motivo, [_ev_from_resolved(rw, path, None)]),
             text=Dimension("unknown", motivo),
             temporal=Dimension("unknown", motivo), support=support, citation=cite,
@@ -782,12 +978,12 @@ def verificar(
             support=support,
             citation=cite,
         )
-        return _persist(repo, citacao, trecho, data, modo, result)
+        return finalizar(result)
 
     reading_codes = _reading_blockers(rw, path)
     if blocking or "IMPEDIMENTO_ANCESTRAL" in reading_codes:
         reason = blocking[0].code if blocking else "IMPEDIMENTO_ANCESTRAL"
-        return _persist(repo, citacao, trecho, data, modo, VerificationResult(
+        return finalizar(VerificationResult(
             identity=Dimension("unknown", reason, [_ev_from_resolved(rw, path, None)]),
             text=Dimension("unknown", reason) if trecho is not None else Dimension("not_assessed", "SEM_TRECHO"),
             temporal=Dimension("unknown", reason), support=support, citation=cite,
@@ -808,7 +1004,7 @@ def verificar(
             support=support,
             citation=cite,
         )
-        return _persist(repo, citacao, trecho, data, modo, result)
+        return finalizar(result)
 
     if prov is not None:
         try:
@@ -828,7 +1024,7 @@ def verificar(
                 support=support,
                 citation=cite,
             )
-            return _persist(repo, citacao, trecho, data, modo, result)
+            return finalizar(result)
         except RevokedProvision:
             identity = Dimension(
                 "unknown",
@@ -859,7 +1055,7 @@ def verificar(
                 support=support,
                 citation=cite,
             )
-            return _persist(repo, citacao, trecho, data, modo, result)
+            return finalizar(result)
 
     # --- identity ---
     if path is None:
@@ -890,6 +1086,8 @@ def verificar(
             fetched_at=rw.fetched_at,
         )
         temporal_dim = _map_temporal(temporal_res, rw, path)
+        redacao_confrontada = (_redaction_by_id(prov, temporal_res.redaction_id)
+                              if temporal_res.redaction_id else _current_redaction(prov))
 
     # --- text ---
     uncertain = any(i.code == "UNCERTAIN_CONTINUATION" for i in blocking)
@@ -919,6 +1117,7 @@ def verificar(
             red = _redaction_by_id(prov, temporal_res.redaction_id)
         else:
             red = _current_redaction(prov)
+        redacao_confrontada = red
         if red is None:
             text_dim = Dimension("not_found", "SEM_REDACAO")
         elif red.superseded_without_strike and (
@@ -997,6 +1196,10 @@ def verificar(
                 else:
                     elsewhere = _search_text_in_work(rw.document, trecho, comparison_mode, path)
                     if elsewhere:
+                        outro = _find_provision(rw.document, elsewhere[0])
+                        redacao_auxiliar = next(r for r in outro.redactions
+                            if compare(trecho, r.text, comparison_mode, exact_only=True).status == "match")
+                        redacoes_auxiliares.append((elsewhere[0], redacao_auxiliar))
                         if is_historical:
                             text_dim = Dimension(
                                 "unknown",
@@ -1037,7 +1240,7 @@ def verificar(
         citation=cite,
         correspondencia_textual=corr_textual,
     )
-    return _persist(repo, citacao, trecho, data, modo, result)
+    return finalizar(result)
 
 
 def _map_temporal(temporal_res, rw: ResolvedWork, path: str | None) -> Dimension:
@@ -1078,6 +1281,8 @@ def _result_to_json(result: VerificationResult) -> dict[str, Any]:
         "fundamento_temporal": result.fundamento_temporal,
         "correspondencia_textual": result.correspondencia_textual,
     }
+    if result.concordancia is not None:
+        out["concordancia"] = result.concordancia
     if result.citation is not None:
         c = result.citation
         out["citation"] = {
@@ -1378,4 +1583,5 @@ def populate_from_parsed(
         procedencia_tipo=(conn.execute("SELECT procedencia FROM capture WHERE id=?", (capture_id,)).fetchone()[0]
                           or "nao_identificado"),
         atribuicao=_atribuicao_camara(source_id, home, document, digest, url, resp.fetched_at),
+        acervo_home=str(home or _home_do_banco(conn)) if home or _home_do_banco(conn) else None,
     )
