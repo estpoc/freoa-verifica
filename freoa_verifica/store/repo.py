@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from freoa_verifica.ids import new_ulid
-from freoa_verifica.store import blobs
+from freoa_verifica.store import blobs, fts_filtros
 from freoa_verifica.store.db import data_home
 from freoa_verifica.transport import Response
 
@@ -598,42 +599,134 @@ def rebuild_decision_index(conn: sqlite3.Connection) -> None:
     """)
 
 
+_PESOS_BM25 = "5.0, 1.0, 0.0, 0.0, 0.0"
+_LIMIAR_RELATIVO = 1e-9
+_INT64_MAX = 2**63 - 1
+
+
+def criar_indice_filtros_decisoes(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Cria o índice de cobertura sobre o conteúdo do FTS usado pela busca; ver `store.fts_filtros`."""
+    return fts_filtros.criar(conn)
+
+
 def search_local_decisions(
     conn: sqlite3.Connection, q: str, *, courts: list[str] | None,
     desde: str | None, ate: str | None, autoridade_min: str | None,
     limit: int, offset: int,
 ) -> list[dict[str, Any]]:
-    from freoa_verifica.courts import normalize_court
+    """Busca no índice local, ordenada por (bm25, autoridade, data, id da decisão, rowid).
 
-    conn.create_function("fv_court", 1, normalize_court, deterministic=True)
+    Colunas estreitas: `court`, `class` e `official_id` são lidas do índice de cobertura
+    `fts_decision_content_filtros` (JOIN por `id = fts_decision.rowid`, `INDEXED BY`), porque no conteúdo do FTS elas
+    ficam depois de `inteiro_teor` e lê-las pelas colunas do FTS obriga a percorrer o overflow do texto de cada
+    casamento. O índice é mantido pelo SQLite junto com a tabela de conteúdo, então os valores são os do FTS por
+    construção. Só vale com a guarda `fts_filtros.autorizar` (definição do FTS e da tabela de conteúdo, índice e
+    objetos temporários) e se o cookie do esquema não mudou até o fim da consulta (`fts_filtros.mudou`); senão, ou se
+    a consulta indexada falhar com o cookie alterado (índice ou tabela de conteúdo que sumiram), roda a consulta de
+    antes, sobre as colunas do FTS, exatamente como era (um MATCH, sem limiar). Erro ao ler o catálogo na guarda
+    dispensa o índice em silêncio.
+
+    Com o índice, dois passos numa só instrução SQL, com resultado idêntico ao da consulta única: o limiar (uma CTE)
+    só calcula o bm25 das linhas que passam por TODOS os filtros, sem os JOINs de documento e captura, e devolve o
+    score da linha de posição `limit+offset-1` (o OFFSET da CTE; é esse valor que precisa caber no inteiro do
+    SQLite); a consulta completa fica restrita a `bm25 <= limiar`. O conjunto do limiar é exatamente o dos filtros
+    finais: um conjunto maior (filtro omitido) daria um limiar baixo demais e cortaria linhas do topo verdadeiro.
+    Sem essa linha, com `limit+offset-1` fora do inteiro do SQLite ou sem espaço para os parâmetros extras
+    (SQLITE_LIMIT_VARIABLE_NUMBER), não há limiar. A consulta completa ainda pode ler o conteúdo das linhas empatadas
+    no limiar. Limite teórico: um score NULL ou NaN (que o bm25 do FTS5 não produz) seria eliminado pelo limiar."""
+    from freoa_verifica.courts import normalize_court
+    # Cache por chamada: poucas grafias distintas de tribunal para milhões de linhas casadas.
+    conn.create_function("fv_court", 1, lru_cache(maxsize=None)(normalize_court), deterministic=True)
+    rows = None
+    versao = fts_filtros.autorizar(conn)  # cookie do esquema lido antes da guarda; None = sem índice utilizável
+    if versao is not None:
+        try:
+            rows = _busca(conn, q, courts, desde, ate, autoridade_min, limit, offset, usar_indice=True)
+        except sqlite3.OperationalError as exc:
+            # Só DDL confirmado por outra conexão depois da guarda (o cookie mudou) explica uma falha que a consulta
+            # antiga não teria: índice ou tabela de conteúdo que sumiram (`no such index`, `no such table`). Qualquer
+            # outro erro, e o cancelamento do chamador, chegam a ele sem rodar a antiga.
+            if fts_filtros.interrompido(exc) or not fts_filtros.mudou(conn, versao):
+                raise
+        # DDL confirmado por outra conexão entre a guarda e o fim da consulta (o cookie só cresce): o resultado pode
+        # ter sido lido de um esquema que a guarda não viu; descarta e refaz na consulta antiga
+        if rows is not None and fts_filtros.mudou(conn, versao):
+            rows = None
+    if rows is None:
+        rows = _busca(conn, q, courts, desde, ate, autoridade_min, limit, offset, usar_indice=False)
+    return [dict(row) for row in rows]
+
+
+def _busca(
+    conn: sqlite3.Connection, q: str, courts: list[str] | None, desde: str | None, ate: str | None,
+    autoridade_min: str | None, limit: int, offset: int, *, usar_indice: bool,
+) -> list[sqlite3.Row]:
+    """Uma única instrução SQL (o limiar é uma CTE da própria consulta, então o SQLite fixa um só estado do banco e
+    não há transação nem SAVEPOINT nossos), com os filtros sobre o índice de cobertura (`usar_indice`) ou sobre as
+    colunas do FTS (a consulta de antes). Com `usar_indice`, `court`, `class` e `official_id` do resultado também vêm
+    do índice (mesmos valores e tipos das colunas do FTS)."""
+    court_col = "fc.c2" if usar_indice else "fts_decision.court"
+    class_col = "fc.c3" if usar_indice else "fts_decision.class"
+    oid_col = "fc.c4" if usar_indice else "fts_decision.official_id"
     clauses = ["fts_decision MATCH ?"]
     params: list[Any] = [q]
     if courts is not None:
-        clauses.append("fv_court(fts_decision.court) IN (" + ",".join("?" for _ in courts) + ")")
+        clauses.append(f"fv_court({court_col}) IN (" + ",".join("?" for _ in courts) + ")")
         params.extend(courts)
     date = "COALESCE(NULLIF(d.judgment_date,''), d.publication_date)"
-    authority = "fv_authority(fts_decision.court, fts_decision.class, d.organ, d.kind)"
+    authority = f"fv_authority({court_col}, {class_col}, d.organ, d.kind)"
+    usa_decisao = False
     for bound, op in [(desde, ">="), (ate, "<=")]:
         if bound:
             clauses.append(f"{date} {op} ?")
             params.append(bound)
+            usa_decisao = True
     minimum = (autoridade_min or "").strip().upper()[:1]
     if minimum in "ABCDE" and minimum:
         clauses.append(f"{authority} <= ?")
         params.append(minimum)
-    params.extend([limit, offset])
-    rows = conn.execute(f"""
+        usa_decisao = True
+    junta_indice = (f"JOIN fts_decision_content AS fc INDEXED BY {fts_filtros.INDICE} "
+                    "ON fc.id = fts_decision.rowid") if usar_indice else ""
+    junta_decisao = f"LEFT JOIN decision d ON d.court={court_col} AND d.official_id={oid_col}"
+    # Limiar: o JOIN no índice só quando há filtro de tribunal, data ou autoridade (o MATCH sozinho não o precisa).
+    precisa_indice = usar_indice and (courts is not None or usa_decisao)
+    from_limiar = ("fts_decision " + (junta_indice if precisa_indice else "") + " "
+                   + (junta_decisao if usa_decisao else ""))
+    score = f"bm25(fts_decision, {_PESOS_BM25})"
+    variaveis = conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    # Com limiar: params + OFFSET (CTE) + params + folga relativa + folga absoluta + LIMIT + OFFSET; sem ele, a
+    # consulta de antes (params + 2).
+    # Sem o índice: exatamente a consulta de antes (um MATCH, sem CTE), para não custar mais do que custava.
+    com_limiar = (usar_indice and limit > 0 and offset >= 0 and limit + offset - 1 <= _INT64_MAX
+                  and 2 * len(params) + 5 <= variaveis)
+    prefixo, params_cte = "", []
+    clausulas, params_final = list(clauses), list(params)
+    if com_limiar:
+        # Sem K-ésima linha a subconsulta é NULL e a condição vale para todas (a consulta de antes). A folga relativa
+        # só pode acrescentar linhas (a ordenação final as descarta), nunca tirar; protege contra qualquer diferença
+        # de arredondamento do bm25 entre as leituras. Logo depois do MATCH: as demais condições (funções Python)
+        # só rodam nas linhas do limiar.
+        prefixo = (f"WITH limiar(s) AS (SELECT {score} FROM {from_limiar} "  # noqa: S608 - só fragmentos fixos
+                   f"WHERE {' AND '.join(clauses)} ORDER BY 1 LIMIT 1 OFFSET ?) ")
+        params_cte = [*params, limit + offset - 1]
+        clausulas.insert(1, f"{score} <= COALESCE((SELECT s + abs(s) * ? + ? FROM limiar), 9e999)")  # noqa: S608
+        params_final.insert(1, _LIMIAR_RELATIVO)
+        params_final.insert(2, 1e-300)
+    if usar_indice:
+        colunas = "fc.c2 AS court, fc.c3 AS class, fc.c4 AS official_id"
+    else:
+        colunas = "fts_decision.court, fts_decision.class, fts_decision.official_id"
+    return conn.execute(f"""{prefixo}
         SELECT fts_decision.ementa, fts_decision.inteiro_teor,
-               fts_decision.court, fts_decision.class, fts_decision.official_id,
-               bm25(fts_decision, 5.0, 1.0, 0.0, 0.0, 0.0) AS score, d.id AS decision_id,
+               {colunas},
+               {score} AS score, d.id AS decision_id,
                d.organ, d.rapporteur, d.number, d.judgment_date, d.publication_date,
                d.authority_attrs_json, d.kind, dd.capture_id, dd.sha256, dd.nivel_prova, c.url AS url_oficial,
                (SELECT capture_id FROM decision_document
                 WHERE decision_id=d.id AND kind='inteiro_teor'
                 ORDER BY created_at DESC, id DESC LIMIT 1) AS full_capture_id
-        FROM fts_decision
-        LEFT JOIN decision d ON d.court=fts_decision.court
-                            AND d.official_id=fts_decision.official_id
+        FROM fts_decision {junta_indice} {junta_decisao}
         LEFT JOIN decision_document dd ON dd.id=(
             SELECT id FROM decision_document
             WHERE decision_id=d.id
@@ -641,11 +734,10 @@ def search_local_decisions(
             ORDER BY CASE WHEN kind='ementa' THEN 0 ELSE 1 END,
                      created_at DESC, id DESC LIMIT 1)
         LEFT JOIN capture c ON c.id=dd.capture_id
-        WHERE {' AND '.join(clauses)}
+        WHERE {' AND '.join(clausulas)}
         ORDER BY score, {authority}, {date} DESC, d.id, fts_decision.rowid
         LIMIT ? OFFSET ?
-    """, params).fetchall()
-    return [dict(row) for row in rows]
+    """, [*params_cte, *params_final, limit, offset]).fetchall()  # noqa: S608 - só fragmentos fixos; valores por parâmetro
 
 
 def _issue_to_dict(issue: Any) -> dict[str, Any]:

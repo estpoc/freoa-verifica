@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -226,6 +227,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json_flag(pcarga)
     pcob = ac.add_parser("cobertura", help="cobertura de capturas no índice federal")
     _add_json_flag(pcob)
+    ppm = ac.add_parser("indice-filtros-decisoes",
+                        help="cria o índice de filtros do índice de decisões (acelera a busca em acervo grande)")
+    _add_json_flag(ppm)
     pi = ac.add_parser("indexar-federal", help="indexa candidatos federais; exige listagem completa")
     pi.add_argument("--nucleo", action="store_true", help="semeia o núcleo por normas.leg.br")
     _add_json_flag(pi)
@@ -654,6 +658,15 @@ def main(argv: list[str] | None = None) -> None:
 
                 _print_result(cobertura(svc.conn), as_json=as_json, titulo="Cobertura de capturas")
                 raise SystemExit(0)
+            if args.acervo_cmd == "indice-filtros-decisoes":
+                from freoa_verifica.store.repo import criar_indice_filtros_decisoes
+
+                try:
+                    data = criar_indice_filtros_decisoes(svc.conn)
+                except sqlite3.Error as exc:  # `criar` já responde `indisponivel` aos erros do SQLite; aqui só a interrupção
+                    data = {"status": "erro", "detalhe": f"{type(exc).__name__}: {exc}"}
+                _print_result(data, as_json=as_json, titulo="Índice de filtros do índice de decisões")
+                raise SystemExit(0 if data.get("status") == "ok" else 1)
             if args.acervo_cmd == "carregar":
                 from dataclasses import asdict
 

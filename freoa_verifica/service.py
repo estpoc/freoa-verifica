@@ -18,7 +18,7 @@ import threading
 from dataclasses import asdict, replace
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import wraps
+from functools import lru_cache, wraps
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -598,6 +598,14 @@ def _classe_compativel(row, key) -> bool:
     if row["class"]:
         return _classe_norm(row["class"]) == _classe_norm(key.class_)
     return row["official_id"] == key.number  # sem classe gravada, só o identificador exato
+
+
+def _fv_authority_com_cache():
+    """Função SQL `fv_authority`: poucas combinações distintas para muitas linhas casadas, então o cache é por
+    chamada de pesquisa (a classificação é função pura dos argumentos)."""
+    return lru_cache(maxsize=None)(lambda court, cls, organ, kind: classify_authority(
+        species=_species_from_meta(court, cls, organ, kind), court=court,
+        class_name=cls, organ=organ).label)
 
 
 def _species_from_meta(court: str, class_name: str | None, organ: str | None, kind: str | None = None) -> str:
@@ -4041,18 +4049,15 @@ class Verifica:
         with da_chamada():
             return self._juris_textual_corpo(q, tribunais, desde, ate, autoridade_min, limite, cursor)
 
+    def _registrar_fv_authority(self) -> None:
+        self.conn.create_function("fv_authority", 4, _fv_authority_com_cache(), deterministic=True)
+
     def _juris_textual_corpo(self, q, tribunais, desde, ate, autoridade_min, limite, cursor) -> dict[str, Any]:
         offset = _decode_cursor(cursor)
         limite = max(1, min(int(limite), 50))
         tribunais_norm = (list(_JURIS_CONNECTORS) if tribunais is None else
                           list(dict.fromkeys(normalize_court(t) for t in tribunais)))
-        self.conn.create_function(
-            "fv_authority", 4,
-            lambda court, cls, organ, kind: classify_authority(
-                species=_species_from_meta(court, cls, organ, kind), court=court,
-                class_name=cls, organ=organ).label,
-            deterministic=True,
-        )
+        self._registrar_fv_authority()
         modo_busca = "normal"
         tesauro_info: dict[str, Any] = {}
         def local_page():
