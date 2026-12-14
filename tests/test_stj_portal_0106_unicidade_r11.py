@@ -11,7 +11,7 @@ import pytest
 from freoa_verifica.connectors.base import Candidate
 from freoa_verifica.connectors import stj as stj_mod
 from tests.test_stj_portal_0106_unicidade import (
-    CITACAO, POLITICAS, _acrescentar_ao_indice, _item, _nao_afirma_unicidade, _provas, _vetar_obtencao_do_espelho, _vetar_vinculo_local,
+    CITACAO, NAO_DEMONSTRADA, POLITICAS, _acrescentar_ao_indice, _item, _nao_afirma_unicidade, _provas, _vetar_obtencao_do_espelho, _vetar_vinculo_local,
 )
 from tests.test_stj_portal_0106_unicidade_r10 import _a_com_prova, _remover_do_indice, _vetar_inteiro_teor
 from tests.test_unicidade_do_julgado import (
@@ -357,7 +357,7 @@ def _recoleta_parcial_de_b(svc, con, faltando, doc_id="dup-2", capturar=True):
     elif faltando == "corrigida_depois":
         p.update(siglaUF="RJ", dataDecisao="20200105", ministroRelator="Relator corrigido")
     elif faltando == "data_corrigida":
-        p["dataDecisao"] = "20200105"
+        p.update(dataDecisao="20200105", numeroProcesso="1234567", siglaClasse="REsp")  # estabelece classe e número
     idx.execute("UPDATE fts_stj SET payload=? WHERE key=?", (json.dumps(p), doc_id))
     idx.commit()
     idx.close()
@@ -481,7 +481,7 @@ def test_b5_10_campo_so_do_recibo_vetado_nao_sustenta_confirmacao_datada(tmp_pat
         linha = svc.conn.execute("SELECT * FROM decision WHERE official_id='dup-2'").fetchone()
         assert not svc._decisao_vetada(linha["id"])
         assert [linha[c] for c in CAMPOS_DO_API] == [None] * 5
-        assert linha["number"] == "1234567"  # classe e número não estabelecidos pela captura ficam os gravados
+        assert linha["number"] == "1234567"  # a captura liberadora estabelece classe e número; só os campos de `/api/` viram NULL
         if depois:  # a fonte corrige UF, data e relator numa sincronização permitida seguinte
             _recoleta_parcial_de_b(svc, con, "corrigida_depois")
             linha = svc.conn.execute("SELECT * FROM decision WHERE official_id='dup-2'").fetchone()
@@ -669,3 +669,131 @@ def test_b5_12_falha_na_reescrita_da_identidade_desfaz_a_troca_do_vinculo_vetado
         monkeypatch.setenv("FV_OFFLINE", "1")
         d = novo.verificar_texto("REsp 1234567/SP, do STJ, j. 02/01/2020.")["citacoes"][0]["verificacao"]
         assert d["identity"]["status"] != "verified", d["identity"]
+
+
+# ------------------------------------------------------------------------------------------------------------ B5.15
+def _dois_da_mesma_data(svc, con, b_vetado_como, **extra_b):
+    """A e B: mesma classe, número, UF, órgão e data (02/01/2020). B ganha o veto pelo modo pedido."""
+    _acrescentar_ao_indice(svc, _item("dup-2", 2, **extra_b))
+    _carregar_stj(svc, con, "dup-1", "dup-2")
+    if b_vetado_como == "ementa":
+        _vetar_vinculo_local(svc, "dup-2")
+    elif b_vetado_como == "inteiro_teor_de_snapshot":  # a mesclagem acrescenta vínculo `/api/` a quem já tinha um permitido
+        _vetar_inteiro_teor(svc, "dup-2")
+    elif b_vetado_como == "recoleta_parcial":
+        _vetar_vinculo_local(svc, "dup-2")
+        _recoleta_parcial_de_b(svc, con, "numero")  # a captura não estabelece o número: B segue vetado
+
+
+def _nada_do_vetado(svc, resultado):
+    texto = json.dumps(resultado)
+    ids = [r[0] for r in svc.conn.execute("SELECT dd.capture_id FROM decision_document dd JOIN decision d ON d.id=dd.decision_id "
+                                          "WHERE d.official_id='dup-2'")]
+    assert "dup-2" not in texto and not any(i in texto for i in ids), resultado
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("como", ["ementa", "inteiro_teor_de_snapshot", "recoleta_parcial"])
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_15_mesma_data_com_outro_julgado_vetado_nao_vira_confirmacao_singular(tmp_path, monkeypatch, politica, como, modo,
+                                                                                proibir_rede):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 2)])
+    with svc:
+        _dois_da_mesma_data(svc, con, como)
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        d = _datada(svc)
+        _nao_afirma_unicidade(d["identity"])
+        _nada_do_vetado(svc, d["identity"])
+        assert svc.obter_registro(d["run_id"])["estado"]["identity"]["status"] != "verified"
+        assert proibir_rede == []
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+def test_b5_15_controle_os_dois_permitidos_com_a_mesma_data_dao_a_confirmacao_multipla(tmp_path, monkeypatch, politica):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 2)])
+    with svc:
+        _dois_da_mesma_data(svc, con, "nenhum")
+        d = _datada(svc)
+        assert (d["identity"]["status"], d["identity"]["reason_code"]) == ("verified", MAIS_DE_UM)
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("data_de_b", ["20200105", None])
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_15_datas_diferentes_mantem_a_confirmacao_e_data_ausente_nao_distingue(tmp_path, monkeypatch, politica, data_de_b, modo):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 2)])
+    with svc:
+        _acrescentar_ao_indice(svc, _item("dup-2", 5))
+        _carregar_stj(svc, con, "dup-1", "dup-2")
+        _vetar_vinculo_local(svc, "dup-2")
+        if data_de_b is None:
+            svc.conn.execute("UPDATE decision SET judgment_date=NULL WHERE official_id='dup-2'")
+            svc.conn.commit()
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        d = _datada(svc)
+        if data_de_b:  # datas diferentes: a data individualiza A
+            assert (d["identity"]["status"], d["identity"]["reason_code"]) == ("verified", CONFIRMADA), d["identity"]
+        else:  # B vetado sem data: não distinguível, resposta conservadora
+            _nao_afirma_unicidade(d["identity"])
+            assert svc.obter_registro(d["run_id"])["estado"]["identity"]["status"] != "verified"
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_15_captura_real_da_fixture_com_segundo_documento_vetado_de_mesma_data(tmp_path, monkeypatch, politica, modo):
+    import pathlib
+    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text())
+                if i["id"] == "1465063")
+    b = {**real, "id": "1465064", "numeroRegistro": "202304276801"}
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[real])
+    with svc:
+        _acrescentar_ao_indice(svc, b)
+        _carregar_stj(svc, con, "1465063", "1465064")
+        _vetar_vinculo_local(svc, "1465064")
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        d = svc.verificar_texto("AgInt no REsp 2115898, do STJ, j. 23/09/2024.")["citacoes"][0]["verificacao"]
+        assert d["identity"]["status"] != "verified", d["identity"]
+        assert d["identity"]["reason_code"] == NAO_DEMONSTRADA
+        assert svc.obter_registro(d["run_id"])["estado"]["identity"]["status"] != "verified"
+
+
+# ------------------------------------------------------------------------------------------------ listagem do veto (A)
+def test_a_listagem_do_stj_nunca_passa_por_caminho_vetado(tmp_path, monkeypatch, proibir_rede):
+    """A listagem que escreve `prova_unicidade` é o índice local, montado só com pedidos que passam por `_obter`, e `_obter`
+    recusa `/api/` antes de qualquer rede. Obtenção antiga de `/api/` já no índice fica oculta e conta como multiplicidade
+    (cobertos acima: `ocultos` torna a listagem incompleta)."""
+    from freoa_verifica.connectors.base import Unavailable
+    svc, con = _montar(tmp_path, monkeypatch, "completo", "stj", itens_stj=[_item("dup-1", 1)])
+    with svc:
+        for url in ("https://dadosabertos.web.stj.jus.br/api/3/action/package_show?id=x",
+                    "https://dadosabertos.web.stj.jus.br/dataset/api/../../api/x"):
+            with pytest.raises(Unavailable) as exc:
+                con._obter(url)
+            assert exc.value.reason == "robots_vetado_api"
+        with pytest.raises(Unavailable) as exc:
+            con.listar_recursos("api/3/action")
+        assert proibir_rede == []
+
+
+# ------------------------------------------------------------------------------------------------------------ A33 / A36
+@pytest.mark.parametrize("politica", POLITICAS)
+def test_a33_a36_captura_rejeitada_nao_altera_a_linha_nem_o_historico_e_a_recoleta_completa_libera(tmp_path, monkeypatch, politica):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1), _item("dup-2", 2)])
+    with svc:
+        _carregar_stj(svc, con, "dup-1", "dup-2")
+        _vetar_vinculo_local(svc, "dup-2")
+        linha_antes = tuple(svc.conn.execute("SELECT * FROM decision WHERE official_id='dup-2'").fetchone())
+        historico_antes = svc.conn.execute("SELECT COUNT(*) FROM decision_document_historico").fetchone()[0]
+        for _ in range(2):  # a recoleta rejeitada repetida (mesmo conteúdo) não muda nada
+            _recoleta_parcial_de_b(svc, con, "numero")
+            assert tuple(svc.conn.execute("SELECT * FROM decision WHERE official_id='dup-2'").fetchone()) == linha_antes
+            assert svc.conn.execute("SELECT COUNT(*) FROM decision_document_historico").fetchone()[0] == historico_antes
+        did = svc.conn.execute("SELECT id FROM decision WHERE official_id='dup-2'").fetchone()[0]
+        textos = [r[0] or "" for r in svc.conn.execute("SELECT text FROM decision_document WHERE decision_id=?", (did,))]
+        assert not any("nova de dup-2" in t for t in textos)  # o documento permitido não virou vínculo
+        assert svc._decisao_vetada(did)
+        _recoleta_parcial_de_b(svc, con, "data_corrigida")  # completa: libera
+        assert not svc._decisao_vetada(did)
