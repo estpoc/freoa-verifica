@@ -3557,7 +3557,7 @@ class Verifica:
             lst = connector.conferir_indice({"classe": key.class_, "numero": key.number, "uf": key.uf})
         except Unavailable as exc:
             return exc.reason == "stj_indice_local_ausente"  # sem índice não há multiplicidade conhecida
-        except (sqlite3.Error, ValueError, TypeError, AttributeError):
+        except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
             return False  # índice presente que não se consegue conferir
         return lst.get("completa") is True and lst.get("acertos") == [row["official_id"]]
 
@@ -4619,15 +4619,19 @@ class Verifica:
                     capture_id=capture_id, sha256=digest, kind_doc=kind_doc
                 )
                 if self._decisao_vetada(did) and not self._recibo_vetado(capture_id):
-                    # 0106: captura permitida sobre decisão vinda de recibo marcado: a identidade passa a ser a dela
-                    self.conn.execute(
-                        "UPDATE decision SET number=?, class=?, uf=?, organ=?, rapporteur=?, judgment_date=?, "
-                        "publication_date=? WHERE id=?",
-                        (str(parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
-                             or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number")
-                             or parsed.official_id), class_name,
-                         meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
-                         parsed.judgment_date, parsed.publication_date, did))
+                    # 0106: captura permitida sobre decisão vinda de recibo marcado: a identidade passa a ser a dela, mas só
+                    # nos campos que ela estabelece. Campo ausente mantém o anterior: uma recoleta parcial nunca apaga a
+                    # associação da decisão ao identificador (o vínculo vetado que resta continua a contar na unicidade).
+                    novos = {
+                        "number": parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
+                        or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number"),
+                        "class": class_name, "uf": meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"),
+                        "organ": organ, "rapporteur": rapporteur, "judgment_date": parsed.judgment_date,
+                        "publication_date": parsed.publication_date}
+                    novos = {k: str(v) for k, v in novos.items() if v}
+                    if novos:
+                        self.conn.execute("UPDATE decision SET " + ", ".join(f"{k}=?" for k in novos) + " WHERE id=?",  # noqa: S608
+                                          (*novos.values(), did))
                 # Nova captura da mesma decisão substitui o documento do mesmo tipo (texto e captura juntos).
                 self.conn.execute("DELETE FROM decision_document WHERE decision_id=? AND kind IN (?, 'ementa')",
                                   (did, kind_doc))

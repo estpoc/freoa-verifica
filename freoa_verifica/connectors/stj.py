@@ -10,6 +10,7 @@ import json
 import hashlib
 import re
 import sqlite3
+import stat as stat_mod
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -377,10 +378,23 @@ class StjConnector(Connector):
             )
         return CandidateList(out, total=n, total_exato=True)  # COUNT do índice local
 
+    def _indice_existe(self) -> bool:
+        """Índice local presente? Ausência efetiva (arquivo ou diretório pai inexistente) é `False`; falha de acesso
+        (EIO, ELOOP, permissão) ou tipo inesperado (diretório no lugar do arquivo) é indisponibilidade controlada."""
+        try:
+            st = self.db_path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as exc:
+            raise Unavailable('stj_indice_ilegivel') from exc
+        if not stat_mod.S_ISREG(st.st_mode):
+            raise Unavailable('stj_indice_ilegivel')
+        return True
+
     def _espelhos(self, key: dict) -> tuple[list[str], int, bool]:
         """Índice local, sem rede: (acertos permitidos da classe completa e do número, espelhos ocultos por veto,
         UF divergente)."""
-        if not self.db_path.is_file():
+        if not self._indice_existe():
             raise Unavailable('stj_indice_local_ausente')
         try:
             with self._ler_indice() as (conn, livre):
@@ -439,7 +453,7 @@ class StjConnector(Connector):
             documento = None
         if not key:
             return None
-        if not self.db_path.is_file():
+        if not self._indice_existe():
             return Candidate(
                 source_id=self.id,
                 key=str(key),
