@@ -379,11 +379,11 @@ class StjConnector(Connector):
         return CandidateList(out, total=n, total_exato=True)  # COUNT do índice local
 
     def _indice_existe(self) -> bool:
-        """Índice local presente? Ausência efetiva (arquivo ou diretório pai inexistente) é `False`; falha de acesso
+        """Índice local presente? Ausência efetiva (`FileNotFoundError`) é `False`; componente do caminho que não é diretório (ENOTDIR) não é ausência; falha de acesso
         (EIO, ELOOP, permissão) ou tipo inesperado (diretório no lugar do arquivo) é indisponibilidade controlada."""
         try:
             st = self.db_path.stat()
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             return False
         except OSError as exc:
             raise Unavailable('stj_indice_ilegivel') from exc

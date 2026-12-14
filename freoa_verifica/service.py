@@ -4618,20 +4618,11 @@ class Verifica:
                 nivel = repo.proof_level_for_capture(
                     capture_id=capture_id, sha256=digest, kind_doc=kind_doc
                 )
-                if self._decisao_vetada(did) and not self._recibo_vetado(capture_id):
-                    # 0106: captura permitida sobre decisão vinda de recibo marcado: a identidade passa a ser a dela, mas só
-                    # nos campos que ela estabelece. Campo ausente mantém o anterior: uma recoleta parcial nunca apaga a
-                    # associação da decisão ao identificador (o vínculo vetado que resta continua a contar na unicidade).
-                    novos = {
-                        "number": parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
-                        or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number"),
-                        "class": class_name, "uf": meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"),
-                        "organ": organ, "rapporteur": rapporteur, "judgment_date": parsed.judgment_date,
-                        "publication_date": parsed.publication_date}
-                    novos = {k: str(v) for k, v in novos.items() if v}
-                    if novos:
-                        self.conn.execute("UPDATE decision SET " + ", ".join(f"{k}=?" for k in novos) + " WHERE id=?",  # noqa: S608
-                                          (*novos.values(), did))
+                # 0106: decisão vetada que recebe captura permitida. Enquanto QUALQUER vínculo vetado resta, a identidade
+                # gravada não é reescrita (a decisão segue ausente e a identidade guardada continua contando na
+                # multiplicidade). Ao substituir o ÚLTIMO vínculo vetado, a identidade passa a ser só a da captura permitida
+                # (abaixo): campo que ela não estabelece vira NULL, e nada conhecido só pelo recibo vetado individualiza o julgado.
+                libera_a_decisao = self._decisao_vetada(did) and not self._recibo_vetado(capture_id)
                 # Nova captura da mesma decisão substitui o documento do mesmo tipo (texto e captura juntos).
                 self.conn.execute("DELETE FROM decision_document WHERE decision_id=? AND kind IN (?, 'ementa')",
                                   (did, kind_doc))
@@ -4649,6 +4640,15 @@ class Verifica:
                         (new_ulid(), did, capture_id, ementa,
                          hashlib.sha256(ementa.encode("utf-8")).hexdigest()),
                     )
+                if libera_a_decisao and not self._decisao_vetada(did):
+                    self.conn.execute(
+                        "UPDATE decision SET number=?, class=?, uf=?, organ=?, rapporteur=?, judgment_date=?, "
+                        "publication_date=? WHERE id=?",
+                        (str(parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
+                             or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number")
+                             or parsed.official_id), class_name,
+                         meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
+                         parsed.judgment_date, parsed.publication_date, did))
                 self.conn.commit()
                 repo.set_decision_nivel_prova(self.conn, did, nivel)
                 repo.index_decision(
