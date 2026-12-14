@@ -372,32 +372,43 @@ class StjConnector(Connector):
             )
         return CandidateList(out, total=n, total_exato=True)  # COUNT do índice local
 
+    def _espelhos(self, key: dict) -> tuple[list[str], int, bool]:
+        """Índice local, sem rede: (acertos permitidos da classe completa e do número, espelhos ocultos por veto,
+        UF divergente)."""
+        if not self.db_path.is_file():
+            raise Unavailable('stj_indice_local_ausente')
+        with self._ler_indice() as (conn, livre):
+            # Os espelhos de obtenção vetada (0106) saem do candidato e dos acertos, mas contam como multiplicidade
+            # conhecida: a listagem que os ocultou não é completa e não prova a unicidade (0112).
+            rows = conn.execute('SELECT payload, (' + livre + ') AS livre FROM fts_stj').fetchall()  # noqa: S608
+            hits = []
+            ocultos = 0
+            uf_divergente = False
+            for row in rows:
+                item = json.loads(row[0])
+                if not (classe_chave(str(item.get('siglaClasse') or '')) == classe_chave(str(key['classe']))
+                        and re.sub(r'\D', '', str(item.get('numeroProcesso') or '')) == re.sub(r'\D', '', str(key['numero']))):
+                    continue
+                if not row[1]:
+                    ocultos += 1
+                    continue
+                uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
+                # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
+                # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
+                # citada não diverge (UF ausente no espelho não exclui).
+                hits.append(str(item.get('id') or item.get('numeroDocumento')))
+                if key.get('uf') and uf and uf != str(key['uf']).upper():
+                    uf_divergente = True
+        return hits, ocultos, uf_divergente
+
+    def conferir_indice(self, key: dict) -> dict:
+        """Listagem do índice local pela classe e o número (offline): `acertos`, `ocultos` e `completa`."""
+        hits, ocultos, _ = self._espelhos(key)
+        return {'acertos': list(hits), 'ocultos': ocultos, 'completa': not ocultos}
+
     def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
         if isinstance(key, dict) and key.get('classe') and key.get('numero'):
-            if not self.db_path.is_file():
-                raise Unavailable('stj_indice_local_ausente')
-            with self._ler_indice() as (conn, livre):
-                # Os espelhos de obtenção vetada (0106) saem do candidato e dos acertos, mas contam como multiplicidade
-                # conhecida: a listagem que os ocultou não é completa e não prova a unicidade (0112).
-                rows = conn.execute('SELECT payload, (' + livre + ') AS livre FROM fts_stj').fetchall()  # noqa: S608
-                hits = []
-                ocultos = 0
-                uf_divergente = False
-                for row in rows:
-                    item = json.loads(row[0])
-                    if not (classe_chave(str(item.get('siglaClasse') or '')) == classe_chave(str(key['classe']))
-                            and re.sub(r'\D', '', str(item.get('numeroProcesso') or '')) == re.sub(r'\D', '', str(key['numero']))):
-                        continue
-                    if not row[1]:
-                        ocultos += 1
-                        continue
-                    uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
-                    # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
-                    # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
-                    # citada não diverge (UF ausente no espelho não exclui).
-                    hits.append(str(item.get('id') or item.get('numeroDocumento')))
-                    if key.get('uf') and uf and uf != str(key['uf']).upper():
-                        uf_divergente = True
+            hits, ocultos, uf_divergente = self._espelhos(key)
             # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
             # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
             if listagem is not None:

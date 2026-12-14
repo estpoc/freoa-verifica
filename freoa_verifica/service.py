@@ -3545,6 +3545,20 @@ class Verifica:
             return None
         return prova
 
+    def _indice_local_compativel(self, key, row) -> bool:
+        """STJ: o índice local (sem rede) lista, completo e sem espelho oculto por veto, só o julgado `row`? Outro
+        tribunal não tem índice local: nada a conferir. Índice ausente: nada conhecido; ilegível: não é compatível."""
+        if (key.court or "").lower() != "stj":
+            return True
+        try:
+            connector = self._get("stj")
+            if not hasattr(connector, "conferir_indice"):
+                return True
+            lst = connector.conferir_indice({"classe": key.class_, "numero": key.number, "uf": key.uf})
+        except Unavailable as exc:
+            return exc.reason == "stj_indice_local_ausente"  # sem índice não há multiplicidade conhecida
+        return lst.get("completa") is True and lst.get("acertos") == [row["official_id"]]
+
     def _gravar_prova_unicidade(self, key, row, fonte: str, escopo: str | None = None) -> dict:
         """Só acréscimo: cada prova fica guardada com a data, e a leitura usa a mais recente."""
         prova = {"confirmada_em": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "fonte": fonte,
@@ -3581,8 +3595,11 @@ class Verifica:
         if local_unico:
             # 0106 × 0112: julgado do identificador ausente por veto é multiplicidade conhecida: a prova anterior, de
             # quando só havia um, não vale até a recoleta permitida que o devolve (e a nova prova o contaria).
-            vetados_do_identificador = bool(self._decisoes_do_identificador(key)[1])
-            prova = None if vetados_do_identificador else self._ler_prova_unicidade(key, rows[0])
+            # Também o espelho vetado que só existe no índice local do STJ (ainda fora de `decision`) é multiplicidade
+            # conhecida, mesmo para prova gravada por versão anterior: o índice é local e se consulta offline.
+            incompativel = (bool(self._decisoes_do_identificador(key)[1])
+                            or not self._indice_local_compativel(key, rows[0]))
+            prova = None if incompativel else self._ler_prova_unicidade(key, rows[0])
             if prova:
                 return status, {**evidence, "prova_unicidade": prova}
             if self._offline():
@@ -3596,8 +3613,12 @@ class Verifica:
         if status2 == "encontrada":
             _, _, rows2 = self._decision_evidence_rows(key, judgment_date)
             fonte_esperada = "cvm_colegiado" if (key.court or "").lower() == "cvm" else (key.court or "").lower()
+            # A prova só sai se o julgado confirmado é exatamente o único que a fonte listou (mesmo identificador
+            # oficial) e se, depois da recoleta, não há julgado local do identificador ausente por veto.
             if (listagem.get("completa") is True and listagem.get("total") == 1 and len(rows2) == 1
-                    and listagem.get("fonte") == fonte_esperada):
+                    and listagem.get("fonte") == fonte_esperada
+                    and listagem.get("official_id") == rows2[0]["official_id"]
+                    and not self._decisoes_do_identificador(key)[1]):
                 prova = self._gravar_prova_unicidade(key, rows2[0], listagem["fonte"], listagem.get("escopo"))
                 return status2, {**ev2, "prova_unicidade": prova}
             return self._sem_unicidade(key, judgment_date, "listagem_da_fonte_incompleta")
@@ -3725,6 +3746,7 @@ class Verifica:
             indexed = self._index_candidate_juris(connector, cand, captured_response=resp)
             if not indexed or not indexed.get("capture_id"):
                 return "indisponivel", evidence
+            listagem["official_id"] = parsed.official_id  # o julgado que a fonte listou e que esta chamada gravou
             if key.court == "cvm":
                 for candidate,response in matches[1:]:
                     self._index_candidate_juris(connector,candidate,captured_response=response)
@@ -4302,7 +4324,7 @@ class Verifica:
         como segunda evidência da identidade) é idêntico byte a byte ao legítimo, mesmo de uma única evidência, e fica
         `verified`. A implementação também mantém `verified` algumas formas sintéticas distinguíveis pelo formato (texto
         `unknown` ou `unavailable` com evidência). Nas confirmações ordinárias de decisão, `DECISAO_CONFIRMADA_NA_CAPTURA`
-        traz uma evidência na identidade e `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO` traz uma por julgado (decisão 0112), com a
+        traz uma evidência na identidade e `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO` traz uma por julgado quando produzido pela listagem de julgados (decisão 0112; DataJud e STF também produzem o código de processo, com uma só evidência), com a
         tripla completa em cada uma (a finalização exige lista não vazia e tripla completa em TODAS as evidências antes de
         gravar, senão `SEM_EVIDENCIA_CAPTURADA`); por isso a conferência não presume uma só evidência. Em `completo`, o veto provado tem
         precedência sobre a indisponibilidade só nos casos da regra de recibo existente (lista vazia, `capture_id` vazio
