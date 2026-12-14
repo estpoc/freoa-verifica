@@ -391,7 +391,7 @@ class StjConnector(Connector):
             raise Unavailable('stj_indice_ilegivel')
         return True
 
-    def _espelhos(self, key: dict) -> tuple[list[str], int, bool]:
+    def _espelhos(self, key: dict) -> tuple[list[str], int, bool, list[tuple[str, str, str]]]:
         """Índice local, sem rede: (acertos permitidos da classe completa e do número, espelhos ocultos por veto,
         UF divergente)."""
         if not self._indice_existe():
@@ -404,6 +404,7 @@ class StjConnector(Connector):
                 hits = []
                 ocultos = 0
                 uf_divergente = False
+                ocultos_dados: list[tuple[str, str, str]] = []  # (id, UF, data ISO) só para a colisão datada, nunca exposto
                 for row in rows:
                     item = json.loads(row[0])
                     if not isinstance(item, dict):
@@ -413,6 +414,9 @@ class StjConnector(Connector):
                         continue
                     if not row[1]:
                         ocultos += 1
+                        ocultos_dados.append((str(item.get('id') or item.get('numeroDocumento')),
+                                              str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper(),
+                                              _iso_from_yyyymmdd(item.get('dataDecisao')) or ''))
                         continue
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
                     # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
@@ -424,16 +428,23 @@ class StjConnector(Connector):
         except (sqlite3.Error, ValueError, TypeError, AttributeError) as exc:
             # índice presente que não se consegue ler: indisponibilidade controlada (distinta do arquivo ausente)
             raise Unavailable('stj_indice_ilegivel') from exc
-        return hits, ocultos, uf_divergente
+        return hits, ocultos, uf_divergente, ocultos_dados
 
     def conferir_indice(self, key: dict) -> dict:
         """Listagem do índice local pela classe e o número (offline): `acertos`, `ocultos` e `completa`."""
-        hits, ocultos, _ = self._espelhos(key)
+        hits, ocultos, _, _ = self._espelhos(key)
         return {'acertos': list(hits), 'ocultos': ocultos, 'completa': not ocultos}
+
+    def colide_oculto(self, key: dict, data: str, ignorar: str | None = None) -> bool:
+        """Offline: algum espelho oculto por veto (0106) da classe e do número, de UF compatível e de mesma data ou sem data
+        (não distinguível), que não seja o documento `ignorar`? Só o indicador: nada do espelho oculto sai daqui."""
+        _, _, _, ocultos = self._espelhos(key)
+        uf = str(key.get('uf') or '').upper()
+        return any(i != str(ignorar) and (not uf or not u or u == uf) and (not d or d == data) for i, u, d in ocultos)
 
     def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
         if isinstance(key, dict) and key.get('classe') and key.get('numero'):
-            hits, ocultos, uf_divergente = self._espelhos(key)
+            hits, ocultos, uf_divergente, _ = self._espelhos(key)
             # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
             # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
             if listagem is not None:
@@ -776,14 +787,16 @@ class StjConnector(Connector):
         livre = "1"
         banco = self.db_path.parent / "verifica.sqlite3"
         try:
+            conn.create_function("fv_em_api", 1, _em_api_migracao, deterministic=True)
+            # A38: linha cuja PRÓPRIA URL de recurso é `/api/` é vetada, com ou sem recibo correspondente.
+            livre = "NOT fv_em_api(json_extract(fts_stj.payload,'$._resource_url'))"
             if banco.is_file():
                 try:
-                    conn.create_function("fv_em_api", 1, _em_api_migracao, deterministic=True)
                     conn.execute("ATTACH DATABASE ? AS h", (banco.resolve().as_uri() + "?mode=ro",))
                 except sqlite3.Error as exc:
                     raise Unavailable("stj_proveniencia_indisponivel") from exc
                 url_linha = "json_extract(fts_stj.payload,'$._resource_url')"
-                livre = ("NOT EXISTS (SELECT 1 FROM h.capture c WHERE c.sha256=json_extract(fts_stj.payload,'$._resource_sha256') "  # noqa: S608
+                livre = (livre + " AND NOT EXISTS (SELECT 1 FROM h.capture c WHERE c.sha256=json_extract(fts_stj.payload,'$._resource_sha256') "  # noqa: S608
                          "AND c.fetched_at=json_extract(fts_stj.payload,'$._resource_fetched_at') "
                          "AND (fv_em_api(c.url) OR fv_em_api(c.final_url)) "
                          "AND NOT EXISTS (SELECT 1 FROM h.capture p WHERE p.sha256=c.sha256 AND p.fetched_at=c.fetched_at "

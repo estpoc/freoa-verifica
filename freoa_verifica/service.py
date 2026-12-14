@@ -3447,13 +3447,14 @@ class Verifica:
         if not rows:
             return "nao_confirmado_no_acervo", {**self._decision_coverage(key.court),
                                                 **({"motivo": "OBTENCAO_EM_CAMINHO_VETADO"} if vetadas else {})}, []
-        if judgment_date and len(rows) == 1 and vetadas and self._exige_prova_unicidade(key, None):
-            # 0106 × 0112: a data dispensa a prova de unicidade, mas só se distingue os julgados CONHECIDOS. Julgado local
-            # vetado (ausente) de mesma data, ou sem data (não distinguível), com a mesma classe, número, órgão e UF
-            # compatível ainda conta: sem prova de que a citação individualiza este, e sem expor nada do vetado.
-            colide = [v for v in vetadas
-                      if (not key.uf or not v["uf"] or v["uf"].upper() == key.uf.upper())
-                      and (not v["judgment_date"] or v["judgment_date"] == judgment_date)]
+        if judgment_date and len(rows) == 1 and self._exige_prova_unicidade(key, None):
+            # 0106 × 0112: a data dispensa a prova de unicidade, mas só se distingue os julgados CONHECIDOS. Julgado vetado
+            # (ausente) de mesma data, ou sem data (não distinguível), com a mesma classe, número, órgão e UF compatível
+            # ainda conta, esteja em `decision` ou só no índice local do STJ: sem prova de que a citação individualiza
+            # este, e sem expor nada do vetado.
+            colide = any((not key.uf or not v["uf"] or v["uf"].upper() == key.uf.upper())
+                         and (not v["judgment_date"] or v["judgment_date"] == judgment_date) for v in vetadas)
+            colide = colide or self._colide_no_indice(key, judgment_date, rows[0])
             if colide:
                 return "unknown", {"reason_code": "UNICIDADE_NAO_DEMONSTRADA", "motivo": "julgado_vetado_nao_distinguivel_pela_data",
                                    "julgados_locais": self._julgados_locais(rows),
@@ -3571,6 +3572,22 @@ class Verifica:
         except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
             return False  # índice presente que não se consegue conferir
         return lst.get("completa") is True and lst.get("acertos") == [row["official_id"]]
+
+    def _colide_no_indice(self, key, judgment_date, row) -> bool:
+        """STJ: o índice local tem espelho oculto por veto, de outro documento, indistinguível pela data? Índice ausente:
+        nada conhecido; ilegível: não se pode afirmar a individualização (colide)."""
+        if (key.court or "").lower() != "stj":
+            return False
+        try:
+            connector = self._get("stj")
+            if not hasattr(connector, "colide_oculto"):
+                return False
+            return bool(connector.colide_oculto({"classe": key.class_, "numero": key.number, "uf": key.uf},
+                                                judgment_date, row["official_id"]))
+        except Unavailable as exc:
+            return exc.reason != "stj_indice_local_ausente"
+        except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+            return True
 
     def _gravar_prova_unicidade(self, key, row, fonte: str, escopo: str | None = None) -> dict:
         """Só acréscimo: cada prova fica guardada com a data, e a leitura usa a mais recente."""
