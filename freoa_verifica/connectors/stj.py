@@ -377,26 +377,31 @@ class StjConnector(Connector):
             if not self.db_path.is_file():
                 raise Unavailable('stj_indice_local_ausente')
             with self._ler_indice() as (conn, livre):
-                rows = conn.execute('SELECT payload FROM fts_stj WHERE ' + livre).fetchall()  # noqa: S608
+                # Os espelhos de obtenção vetada (0106) saem do candidato e dos acertos, mas contam como multiplicidade
+                # conhecida: a listagem que os ocultou não é completa e não prova a unicidade (0112).
+                rows = conn.execute('SELECT payload, (' + livre + ') AS livre FROM fts_stj').fetchall()  # noqa: S608
                 hits = []
+                ocultos = 0
                 uf_divergente = False
                 for row in rows:
                     item = json.loads(row[0])
-                    cls = classe_chave(str(item.get('siglaClasse') or ''))
-                    num = re.sub(r'\D','',str(item.get('numeroProcesso') or ''))
-                    requested = re.sub(r'\D','',str(key['numero']))
+                    if not (classe_chave(str(item.get('siglaClasse') or '')) == classe_chave(str(key['classe']))
+                            and re.sub(r'\D', '', str(item.get('numeroProcesso') or '')) == re.sub(r'\D', '', str(key['numero']))):
+                        continue
+                    if not row[1]:
+                        ocultos += 1
+                        continue
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
                     # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
                     # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
                     # citada não diverge (UF ausente no espelho não exclui).
-                    if cls == classe_chave(str(key['classe'])) and num == requested:
-                        hits.append(str(item.get('id') or item.get('numeroDocumento')))
-                        if key.get('uf') and uf and uf != str(key['uf']).upper():
-                            uf_divergente = True
+                    hits.append(str(item.get('id') or item.get('numeroDocumento')))
+                    if key.get('uf') and uf and uf != str(key['uf']).upper():
+                        uf_divergente = True
             # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
             # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
             if listagem is not None:
-                listagem.update(acertos=list(hits), completa=True)
+                listagem.update(acertos=list(hits), ocultos=ocultos, completa=not ocultos)
             if len(hits) != 1 or uf_divergente:
                 return None
             key = hits[0]

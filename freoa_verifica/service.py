@@ -3136,8 +3136,11 @@ class Verifica:
             evid = dim.get("evidence") or []
             # confirmação de decisão exige a tripla completa (url, sha256 e capture_id): sem ela o registro não teria compromisso
             exige_tripla = dim_name == "identity" and dim.get("reason_code") in _CONFIRMACOES_DE_DECISAO
-            if not any(e.get("capture_id") and (not exige_tripla or (e.get("sha256") and e.get("url")))
-                       for e in evid if isinstance(e, dict)):
+            evid_ok = [isinstance(e, dict) and bool(e.get("capture_id")) and (not exige_tripla or bool(e.get("sha256") and e.get("url")))
+                       for e in evid]
+            # Confirmação de decisão: lista não vazia e tripla completa em TODAS as evidências (uma completa não mascara
+            # uma incompleta, que o persistidor descartaria). Compromissos distintos por julgado não se exige.
+            if not ((evid_ok and all(evid_ok)) if exige_tripla else any(evid_ok)):
                 dim["status"] = "unknown"
                 dim["reason_code"] = "SEM_EVIDENCIA_CAPTURADA"
                 out[dim_name] = dim
@@ -3415,7 +3418,8 @@ class Verifica:
         status, evidence, _ = self._decision_evidence_rows(key, judgment_date)
         return status, evidence
 
-    def _decision_evidence_rows(self, key, judgment_date=None):
+    def _decisoes_do_identificador(self, key):
+        """Decisões locais do identificador (classe, ano e órgão conferidos), separadas em (permitidas, vetadas)."""
         rows = self.conn.execute(
             "SELECT * FROM decision WHERE court=? AND identity_status='confirmed' "
             "AND (official_id=? OR UPPER(REPLACE(REPLACE(number,'.',''),' ',''))=?)",
@@ -3429,7 +3433,10 @@ class Verifica:
         if key.organ:
             rows = [r for r in rows if self._organ_key(r["organ"]) == self._organ_key(key.organ)]
         vetadas = [r for r in rows if self._decisao_vetada(r["id"])]  # 0106: ausentes antes de qualquer conferência
-        rows = [r for r in rows if r not in vetadas]
+        return [r for r in rows if r not in vetadas], vetadas
+
+    def _decision_evidence_rows(self, key, judgment_date=None):
+        rows, vetadas = self._decisoes_do_identificador(key)
         uf_nao_conferida = False
         if key.uf:
             # UF divergente exclui; UF ausente no registro (espelhos do STJ não a trazem) não exclui, mas é declarada.
@@ -3572,7 +3579,10 @@ class Verifica:
         if not exige or status not in ("encontrada", "nao_confirmado_no_acervo"):
             return self._confirm_decision_fonte(key, judgment_date, status, evidence)
         if local_unico:
-            prova = self._ler_prova_unicidade(key, rows[0])
+            # 0106 × 0112: julgado do identificador ausente por veto é multiplicidade conhecida: a prova anterior, de
+            # quando só havia um, não vale até a recoleta permitida que o devolve (e a nova prova o contaria).
+            vetados_do_identificador = bool(self._decisoes_do_identificador(key)[1])
+            prova = None if vetados_do_identificador else self._ler_prova_unicidade(key, rows[0])
             if prova:
                 return status, {**evidence, "prova_unicidade": prova}
             if self._offline():
@@ -3664,7 +3674,9 @@ class Verifica:
                     lst: dict = {}
                     cand = connector.resolve({'classe':key.class_, 'numero':key.number, 'uf':key.uf}, listagem=lst)
                     acertos = lst.get('acertos') or []
-                    listagem.update(fonte=connector.id, total=len(acertos), completa=bool(lst.get('completa')),
+                    ocultos = int(lst.get('ocultos') or 0)  # espelhos de obtenção vetada (0106): contam no total
+                    listagem.update(fonte=connector.id, total=len(acertos) + ocultos,
+                                    completa=bool(lst.get('completa')) and not ocultos,
                                     escopo='índice local dos espelhos de acórdãos do STJ pela classe completa e o '
                                            'número; decisões monocráticas não constam do índice')
                     if len(acertos) > 1:
@@ -4291,7 +4303,8 @@ class Verifica:
         `verified`. A implementação também mantém `verified` algumas formas sintéticas distinguíveis pelo formato (texto
         `unknown` ou `unavailable` com evidência). Nas confirmações ordinárias de decisão, `DECISAO_CONFIRMADA_NA_CAPTURA`
         traz uma evidência na identidade e `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO` traz uma por julgado (decisão 0112), com a
-        tripla completa em cada uma; por isso a conferência não presume uma só evidência. Em `completo`, o veto provado tem
+        tripla completa em cada uma (a finalização exige lista não vazia e tripla completa em TODAS as evidências antes de
+        gravar, senão `SEM_EVIDENCIA_CAPTURADA`); por isso a conferência não presume uma só evidência. Em `completo`, o veto provado tem
         precedência sobre a indisponibilidade só nos casos da regra de recibo existente (lista vazia, `capture_id` vazio
         ou inexistente). `capture_id` não textual torna a conferência indisponível; uma falha ao ler o histórico também a
         torna indisponível se ainda não se achou veto. Os recibos são examinados em ordem de id (e os vínculos de cada
