@@ -466,7 +466,7 @@ def _b_com_campos_so_do_api(**extra):
 
 
 @pytest.mark.parametrize("politica", POLITICAS)
-@pytest.mark.parametrize("omitido", ["campos_so_do_api", "numero_e_campos"])
+@pytest.mark.parametrize("omitido", ["campos_so_do_api"])
 @pytest.mark.parametrize("depois", [False, True])
 @pytest.mark.parametrize("modo", ["offline", "online"])
 def test_b5_10_campo_so_do_recibo_vetado_nao_sustenta_confirmacao_datada(tmp_path, monkeypatch, politica, omitido, depois, modo,
@@ -531,11 +531,16 @@ def test_b5_11_componente_do_caminho_que_nao_e_diretorio_nao_e_ausencia(tmp_path
 NUM_A, NUM_B = "1465063", "1465064"  # identificadores documentais numéricos
 
 
+def _estado_da_decisao(svc, doc_id):
+    return tuple(svc.conn.execute("SELECT class, number, uf, judgment_date, organ, rapporteur, publication_date "
+                                  "FROM decision WHERE official_id=?", (doc_id,)).fetchone())
+
+
 @pytest.mark.parametrize("politica", POLITICAS)
 @pytest.mark.parametrize("omitido", ["numero_e_campos", "classe_numero_e_campos"])
 @pytest.mark.parametrize("prova_antes", [False, True])
-def test_b5_13_liberacao_sem_classe_ou_numero_mantem_o_julgado_no_identificador(tmp_path, monkeypatch, politica, omitido,
-                                                                              prova_antes, proibir_rede):
+def test_b5_13_captura_sem_classe_ou_numero_nao_libera_e_o_julgado_segue_vetado_e_contado(tmp_path, monkeypatch, politica, omitido,
+                                                                                         prova_antes, proibir_rede):
     svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item(NUM_A, 1)])
     with svc:
         if prova_antes:
@@ -543,21 +548,97 @@ def test_b5_13_liberacao_sem_classe_ou_numero_mantem_o_julgado_no_identificador(
             assert svc.verificar_citacao(CITACAO)["identity"]["reason_code"] == CONFIRMADA
         _acrescentar_ao_indice(svc, _b_com_campos_so_do_api_id(NUM_B))
         _carregar_stj(svc, con, NUM_A, NUM_B)
-        antes = tuple(svc.conn.execute("SELECT class, number FROM decision WHERE official_id=?", (NUM_B,)).fetchone())
-        _vetar_vinculo_local(svc, NUM_B)  # o único vínculo de B (a ementa) é vetado e a recoleta permitida o substitui
-        _recoleta_parcial_de_b(svc, con, "numero_e_campos" if omitido == "numero_e_campos" else "classe_numero_e_campos", NUM_B)
-        linha = svc.conn.execute("SELECT * FROM decision WHERE official_id=?", (NUM_B,)).fetchone()
-        assert not svc._decisao_vetada(linha["id"]) and (linha["class"], linha["number"]) == antes
-        assert [linha[c] for c in CAMPOS_DO_API] == [None] * 5
+        antes = _estado_da_decisao(svc, NUM_B)
+        _vetar_vinculo_local(svc, NUM_B)
+        _recoleta_parcial_de_b(svc, con, omitido, NUM_B)
+        linha = svc.conn.execute("SELECT id FROM decision WHERE official_id=?", (NUM_B,)).fetchone()
+        assert svc._decisao_vetada(linha["id"]) and _estado_da_decisao(svc, NUM_B) == antes  # segue vetada, identidade intacta
+        assert svc.conn.execute("SELECT COUNT(*) FROM decision_document dd JOIN capture c ON c.id=dd.capture_id "
+                                "WHERE dd.decision_id=? AND c.url=?", (linha["id"], f"local://stj/{NUM_B}")).fetchone()[0] == 1
         for fase in ("offline", "online", "offline"):
             monkeypatch.setenv("FV_OFFLINE", "1") if fase == "offline" else monkeypatch.delenv("FV_OFFLINE", raising=False)
             r = svc.verificar_citacao(CITACAO)
-            assert r["identity"]["reason_code"] != CONFIRMADA, (fase, r["identity"])
-            assert svc.obter_registro(r["run_id"])["estado"]["identity"]["status"] != "unverified_marker"
-            assert r["identity"]["status"] != "verified" or r["identity"]["reason_code"] == MAIS_DE_UM
-        # citação datada pelo número do documento: a data só vinha do recibo vetado
+            _nao_afirma_unicidade(r["identity"])  # B vetada conta: A não é singular
+            assert svc.obter_registro(r["run_id"])["estado"]["identity"]["status"] != "verified"
         d = svc.verificar_texto(f"REsp {NUM_B}/SP, do STJ, j. 02/01/2020.")["citacoes"][0]["verificacao"]
         assert d["identity"]["status"] != "verified", d["identity"]
+        assert proibir_rede == []
+
+
+# ------------------------------------------------------------------------------------------------------------ B5.14
+CASOS_B5_14 = {  # captura que tentaria liberar B: o que ela traz no lugar do estabelecido (REsp 1234567)
+    "sem_numero_mesmo_registro": lambda p: p.pop("numeroProcesso"),
+    "sem_numero_outro_registro": lambda p: (p.pop("numeroProcesso"), p.update(numeroRegistro="999999999999")),
+    "classe_nova_sem_numero": lambda p: (p.pop("numeroProcesso"), p.update(siglaClasse="AgInt no REsp")),
+    "numero_novo_sem_classe": lambda p: (p.pop("siglaClasse"), p.update(numeroProcesso="7654321", descricaoClasse="  ")),
+}
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("caso", sorted(CASOS_B5_14))
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_14_identificador_nao_estabelecido_pela_captura_nunca_vira_confirmacao_publica(tmp_path, monkeypatch, politica, caso,
+                                                                                         modo, proibir_rede):
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item(NUM_A, 1)])
+    with svc:
+        _acrescentar_ao_indice(svc, _b_com_campos_so_do_api_id(NUM_B))
+        _carregar_stj(svc, con, NUM_A, NUM_B)
+        antes = _estado_da_decisao(svc, NUM_B)
+        _vetar_vinculo_local(svc, NUM_B)
+        idx = sqlite3.connect(svc.home / "stj_fts.sqlite")
+        (payload,) = idx.execute("SELECT payload FROM fts_stj WHERE key=?", (NUM_B,)).fetchone()
+        p = {**json.loads(payload), "dataDecisao": "20240923"}
+        CASOS_B5_14[caso](p)
+        idx.execute("UPDATE fts_stj SET payload=? WHERE key=?", (json.dumps(p), NUM_B))
+        idx.commit()
+        idx.close()
+        assert svc._index_candidate_juris(con, con.resolve({"key": NUM_B}))["capture_id"]
+        assert _estado_da_decisao(svc, NUM_B) == antes
+        assert svc._decisao_vetada(svc.conn.execute("SELECT id FROM decision WHERE official_id=?", (NUM_B,)).fetchone()[0])
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        for citacao in ("REsp 1234567/SP, do STJ, j. 23/09/2024.", "REsp 7654321/SP, do STJ, j. 23/09/2024.",
+                        "AgInt no REsp 1234567/SP, do STJ, j. 23/09/2024.", "AgInt no REsp 7654321/SP, do STJ, j. 23/09/2024."):
+            d = svc.verificar_texto(citacao)["citacoes"][0]["verificacao"]
+            assert d["identity"]["status"] != "verified", (citacao, d["identity"])
+            assert svc.obter_registro(d["run_id"])["estado"]["identity"]["status"] != "verified"
+        _nao_afirma_unicidade(svc.verificar_citacao(CITACAO)["identity"])  # nem confirmação múltipla nem singular
+        assert proibir_rede == []
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_b5_14_captura_real_que_estabelece_o_numero_novo_libera_com_a_identidade_inteira(tmp_path, monkeypatch, politica, modo,
+                                                                                         proibir_rede):
+    """Sequência da revisão: recibo vetado com o número 2115899; recoleta sem número (segue vetada); captura real da
+    fixture (número 2115898, classe AgInt no REsp) libera e a identidade vem toda dela."""
+    import pathlib
+    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text())
+                if i["id"] == "1465063")
+    antigo = {**real, "numeroProcesso": "2115899", "dataDecisao": "20240923"}
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[antigo])
+    with svc:
+        _carregar_stj(svc, con, "1465063")
+        _vetar_vinculo_local(svc, "1465063")
+
+        def troca(p):
+            idx = sqlite3.connect(svc.home / "stj_fts.sqlite")
+            idx.execute("UPDATE fts_stj SET payload=? WHERE key='1465063'", (json.dumps(p),))
+            idx.commit()
+            idx.close()
+            return svc._index_candidate_juris(con, con.resolve({"key": "1465063"}))
+        sem_numero = {k: v for k, v in antigo.items() if k != "numeroProcesso"}
+        assert troca(sem_numero)["capture_id"]
+        assert svc._decisao_vetada(svc.conn.execute("SELECT id FROM decision WHERE official_id='1465063'").fetchone()[0])
+        assert troca(real)["capture_id"]  # estabelece 2115898
+        linha = svc.conn.execute("SELECT * FROM decision WHERE official_id='1465063'").fetchone()
+        assert not svc._decisao_vetada(linha["id"]) and linha["number"] == "2115898" and linha["judgment_date"] == "2024-09-23"
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        antigo_cit = svc.verificar_texto("AgInt no REsp 2115899/SP, do STJ, j. 23/09/2024.")["citacoes"][0]["verificacao"]
+        assert antigo_cit["identity"]["status"] != "verified"
+        novo = svc.verificar_texto("AgInt no REsp 2115898/SP, do STJ, j. 23/09/2024.")["citacoes"][0]["verificacao"]
+        assert novo["identity"]["status"] == "verified"
         assert proibir_rede == []
 
 
@@ -575,7 +656,7 @@ def test_b5_12_falha_na_reescrita_da_identidade_desfaz_a_troca_do_vinculo_vetado
             return sqlite3.SQLITE_DENY if (acao == sqlite3.SQLITE_UPDATE and arg1 == "decision" and arg2 == "number") else sqlite3.SQLITE_OK
         svc.conn.set_authorizer(autorizador)
         try:
-            _recoleta_parcial_de_b(svc, con, "numero_e_campos", "dup-2", capturar=False)
+            _recoleta_parcial_de_b(svc, con, "campos_so_do_api", "dup-2", capturar=False)
         finally:
             svc.conn.set_authorizer(None)
         home = svc.home
