@@ -4623,32 +4623,45 @@ class Verifica:
                 # multiplicidade). Ao substituir o ÚLTIMO vínculo vetado, a identidade passa a ser só a da captura permitida
                 # (abaixo): campo que ela não estabelece vira NULL, e nada conhecido só pelo recibo vetado individualiza o julgado.
                 libera_a_decisao = self._decisao_vetada(did) and not self._recibo_vetado(capture_id)
-                # Nova captura da mesma decisão substitui o documento do mesmo tipo (texto e captura juntos).
-                self.conn.execute("DELETE FROM decision_document WHERE decision_id=? AND kind IN (?, 'ementa')",
-                                  (did, kind_doc))
-                self.conn.execute(
-                    "INSERT INTO decision_document("
-                    "id, decision_id, capture_id, kind, text, sha256, nivel_prova"
-                    ") VALUES (?,?,?,?,?,?,?)",
-                    (new_ulid(), did, capture_id, kind_doc, text_doc, digest, nivel),
-                )
-                if kind_doc == "inteiro_teor" and ementa:
+                # Nova captura da mesma decisão substitui o documento do mesmo tipo (texto e captura juntos). A troca do
+                # último vínculo vetado e a reescrita da identidade são UMA unidade: falha em qualquer passo desfaz as duas
+                # ANTES do tratamento genérico abaixo (que grava e confirma), e a decisão segue vetada com o vínculo antigo.
+                self.conn.execute("SAVEPOINT libera_vetada")
+                try:
+                    self.conn.execute("DELETE FROM decision_document WHERE decision_id=? AND kind IN (?, 'ementa')",
+                                      (did, kind_doc))
                     self.conn.execute(
                         "INSERT INTO decision_document("
                         "id, decision_id, capture_id, kind, text, sha256, nivel_prova"
-                        ") VALUES (?,?,?,'ementa',?,?,'ementa_capturada')",
-                        (new_ulid(), did, capture_id, ementa,
-                         hashlib.sha256(ementa.encode("utf-8")).hexdigest()),
+                        ") VALUES (?,?,?,?,?,?,?)",
+                        (new_ulid(), did, capture_id, kind_doc, text_doc, digest, nivel),
                     )
-                if libera_a_decisao and not self._decisao_vetada(did):
-                    self.conn.execute(
-                        "UPDATE decision SET number=?, class=?, uf=?, organ=?, rapporteur=?, judgment_date=?, "
-                        "publication_date=? WHERE id=?",
-                        (str(parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
-                             or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number")
-                             or parsed.official_id), class_name,
-                         meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
-                         parsed.judgment_date, parsed.publication_date, did))
+                    if kind_doc == "inteiro_teor" and ementa:
+                        self.conn.execute(
+                            "INSERT INTO decision_document("
+                            "id, decision_id, capture_id, kind, text, sha256, nivel_prova"
+                            ") VALUES (?,?,?,'ementa',?,?,'ementa_capturada')",
+                            (new_ulid(), did, capture_id, ementa,
+                             hashlib.sha256(ementa.encode("utf-8")).hexdigest()),
+                        )
+                    if libera_a_decisao and not self._decisao_vetada(did):
+                        # Classe e número definem o identificador a que o julgado pertence (o mesmo documento): se a captura
+                        # permitida não os estabelece, ficam os gravados (nunca o `official_id` no lugar do número). Os campos
+                        # que individualizam (UF, data, órgão, relator, publicação) são só os da captura, NULL se ausentes.
+                        numero_novo = (parsed.metadata.get("processo") or parsed.metadata.get("numeroProcesso")
+                                       or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number"))
+                        classe_nova = str(class_name or "").strip() or None
+                        self.conn.execute(
+                            "UPDATE decision SET number=COALESCE(?, number), class=COALESCE(?, class), uf=?, organ=?, "
+                            "rapporteur=?, judgment_date=?, publication_date=? WHERE id=?",
+                            (str(numero_novo).strip() or None if numero_novo else None, classe_nova,
+                             meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
+                             parsed.judgment_date, parsed.publication_date, did))
+                except BaseException:
+                    self.conn.execute("ROLLBACK TO libera_vetada")
+                    self.conn.execute("RELEASE libera_vetada")
+                    raise
+                self.conn.execute("RELEASE libera_vetada")
                 self.conn.commit()
                 repo.set_decision_nivel_prova(self.conn, did, nivel)
                 repo.index_decision(
