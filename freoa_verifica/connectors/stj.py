@@ -385,21 +385,25 @@ class StjConnector(Connector):
             try:
                 rows = conn.execute('SELECT payload FROM fts_stj').fetchall()
                 hits = []
+                uf_divergente = False
                 for row in rows:
                     item = json.loads(row[0])
                     cls = classe_chave(str(item.get('siglaClasse') or ''))
                     num = re.sub(r'\D','',str(item.get('numeroProcesso') or ''))
                     requested = re.sub(r'\D','',str(key['numero']))
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
-                    # UF ausente no espelho não exclui (os espelhos não a trazem); só UF divergente exclui.
-                    if cls == classe_chave(str(key['classe'])) and num == requested and (
-                            not key.get('uf') or not uf or uf == str(key['uf']).upper()):
+                    # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
+                    # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
+                    # citada não diverge (UF ausente no espelho não exclui).
+                    if cls == classe_chave(str(key['classe'])) and num == requested:
                         hits.append(str(item.get('id') or item.get('numeroDocumento')))
+                        if key.get('uf') and uf and uf != str(key['uf']).upper():
+                            uf_divergente = True
                 # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
                 # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
                 if listagem is not None:
                     listagem.update(acertos=list(hits), completa=True)
-                if len(hits) != 1:
+                if len(hits) != 1 or uf_divergente:
                     return None
                 key = hits[0]
             finally:

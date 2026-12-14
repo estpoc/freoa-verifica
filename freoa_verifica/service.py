@@ -3644,7 +3644,9 @@ class Verifica:
                 cand = matches[0][0] if matches else None
                 selected_response = matches[0][1] if matches else None
                 total_fonte = getattr(found, 'total', None)
-                listagem.update(fonte=connector.id, total=do_identificador,
+                # Total da prova = todos os resultados que a fonte devolveu para o número (o que não reproduz o
+                # número no texto, como a página pelo número SEI, também conta): a prova só sai com um resultado.
+                listagem.update(fonte=connector.id, total=max(do_identificador, len(found)),
                                 completa=(total_fonte is not None and getattr(found, 'total_exato', None) is True
                                           and total_fonte == len(found) and len(found) < 10),
                                 escopo='busca do portal da CVM pelo número, com total declarado igual ao lido')

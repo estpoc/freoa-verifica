@@ -31,7 +31,9 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
    listou e só enquanto ele for o único registro local. A listagem é estado da chamada, nunca da instância nem do
    conector (REST e MCP atendem requisições simultâneas), e só prova se a fonte dela for a do tribunal da chave.
    Na CVM, a listagem só é completa quando a página declara o total ("N resultados encontrados") e ele é igual ao
-   número lido, abaixo do limite; conta como julgado do identificador todo resultado que o declare ou o mencione.
+   número lido, abaixo do limite; o total da listagem é o de todos os resultados devolvidos para o número (inclusive
+   os que não o reproduzem no texto, como a página pelo número SEI). No STJ, a listagem conta todos os espelhos da
+   classe e do número; UF divergente entre espelhos é conflito de dado e impede a prova.
 3. **Sem prova.** Online, a fonte é consultada pela chave do identificador. Se ela lista mais de um julgado, todos
    entram no acervo e a resposta é `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`. Se não individualiza, ou se a
    verificação está offline, a resposta é `unknown` com `UNICIDADE_NAO_DEMONSTRADA`, sem evidência de julgado

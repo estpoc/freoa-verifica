@@ -757,3 +757,52 @@ def test_stf_cadeia_de_recursos_nao_vai_ao_portal(tmp_path, monkeypatch):
     with svc:
         ident = svc.verificar_citacao("AgRg no RE 123456 do STF")["identity"]
         assert ident["status"] != "verified", ident
+
+
+# ============================================================ regressões da auditoria adversarial (rodada 2)
+def test_cvm_resultado_que_nao_reproduz_o_numero_tambem_conta_na_listagem(tmp_path, monkeypatch):
+    paginas = {
+        "https://conteudo.cvm.gov.br/decisoes/2020/20200101_R1/20200101_D1.html":
+            "<html><body><h2>PAS RJ2020/1234 - julgamento</h2><article><p>O Colegiado condenou o acusado no PAS "
+            "RJ2020/1234.</p></article></body></html>",
+        "https://conteudo.cvm.gov.br/decisoes/2021/20210302_R1/20210302_D2.html":
+            "<html><body><h2>Embargos de declaração no Processo SEI 19957.000001/2019-01</h2><article><p>O Colegiado "
+            "rejeitou os embargos.</p></article></body></html>",
+    }
+    from freoa_verifica.connectors.cvm_colegiado import _parse_reuniao_html
+
+    class Cvm:
+        id = "cvm_colegiado"
+        authority = "CVM"
+        hosts = frozenset({"conteudo.cvm.gov.br"})
+
+        def search(self, q, limite=10, **f):
+            return CandidateList([Candidate(self.id, u, "x", u, metadata={}) for u in paginas][:limite],
+                                 total=len(paginas), total_exato=True)
+
+        def resolve(self, k):
+            return None
+
+        def fetch(self, c):
+            b = paginas[c.key].encode()
+            return Response(c.key, c.key, 200, {}, b, hashlib.sha256(b).hexdigest(), QUANDO, [], "text/html")
+
+        def parse(self, resp):
+            return _parse_reuniao_html(resp.body, url=resp.final_url)
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    svc = Verifica(tmp_path)
+    con = Cvm()
+    monkeypatch.setattr(svc, "_get", lambda n: con)
+    with svc:
+        ident = svc.verificar_citacao("PAS CVM RJ2020/1234")["identity"]
+        assert ident["reason_code"] != CONFIRMADA, ident
+        assert svc.conn.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'prova%'").fetchone()[0] == 0
+
+
+def test_stj_uf_divergente_no_espelho_e_conflito_e_nao_prova(tmp_path, monkeypatch):
+    outro = {**_item_stj("doc-2", "REsp", "1234567", 2), "siglaUF": "RJ"}
+    svc, con = _montar(tmp_path, monkeypatch, "completo", "stj", itens_stj=[_item_stj("doc-1", "REsp", "1234567", 1), outro])
+    with svc:
+        ident = svc.verificar_citacao("REsp 1234567/SP, do STJ")["identity"]
+        assert ident["reason_code"] != CONFIRMADA, ident
+        assert svc.conn.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'prova%'").fetchone()[0] == 0
