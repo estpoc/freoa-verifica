@@ -3557,6 +3557,8 @@ class Verifica:
             lst = connector.conferir_indice({"classe": key.class_, "numero": key.number, "uf": key.uf})
         except Unavailable as exc:
             return exc.reason == "stj_indice_local_ausente"  # sem índice não há multiplicidade conhecida
+        except (sqlite3.Error, ValueError, TypeError, AttributeError):
+            return False  # índice presente que não se consegue conferir
         return lst.get("completa") is True and lst.get("acertos") == [row["official_id"]]
 
     def _gravar_prova_unicidade(self, key, row, fonte: str, escopo: str | None = None) -> dict:
@@ -3618,7 +3620,8 @@ class Verifica:
             if (listagem.get("completa") is True and listagem.get("total") == 1 and len(rows2) == 1
                     and listagem.get("fonte") == fonte_esperada
                     and listagem.get("official_id") == rows2[0]["official_id"]
-                    and not self._decisoes_do_identificador(key)[1]):
+                    and not self._decisoes_do_identificador(key)[1]
+                    and self._indice_local_compativel(key, rows2[0])):  # o índice pode ter mudado durante a recoleta
                 prova = self._gravar_prova_unicidade(key, rows2[0], listagem["fonte"], listagem.get("escopo"))
                 return status2, {**ev2, "prova_unicidade": prova}
             return self._sem_unicidade(key, judgment_date, "listagem_da_fonte_incompleta")
@@ -3696,6 +3699,7 @@ class Verifica:
                     cand = connector.resolve({'classe':key.class_, 'numero':key.number, 'uf':key.uf}, listagem=lst)
                     acertos = lst.get('acertos') or []
                     ocultos = int(lst.get('ocultos') or 0)  # espelhos de obtenção vetada (0106): contam no total
+                    listagem.update(documento=lst.get('documento'))  # fixado antes da resolução individual
                     listagem.update(fonte=connector.id, total=len(acertos) + ocultos,
                                     completa=bool(lst.get('completa')) and not ocultos,
                                     escopo='índice local dos espelhos de acórdãos do STJ pela classe completa e o '
@@ -3703,7 +3707,7 @@ class Verifica:
                     if len(acertos) > 1:
                         # Mais de um julgado para a classe completa e o número: todos entram no acervo.
                         for h in acertos:
-                            c = connector.resolve({'key': h})
+                            c = connector.resolve({'documento': h})
                             if c is not None:
                                 self._index_candidate_juris(connector, c)
                         return self._decision_evidence(key, judgment_date)
@@ -3747,6 +3751,9 @@ class Verifica:
             if not indexed or not indexed.get("capture_id"):
                 return "indisponivel", evidence
             listagem["official_id"] = parsed.official_id  # o julgado que a fonte listou e que esta chamada gravou
+            if listagem.get("documento") is not None and not (
+                    str(cand.key) == str(listagem["documento"]) == str(parsed.official_id)):
+                listagem["official_id"] = None  # listado, candidato e parser divergem: nenhuma prova
             if key.court == "cvm":
                 for candidate,response in matches[1:]:
                     self._index_candidate_juris(connector,candidate,captured_response=response)

@@ -160,6 +160,11 @@ _SQL_PAGINA_PREFIXO = (
 _SQL_PAGINA_SUFIXO = " LIMIT ?\n                "
 
 
+def _classe_do_item(item: dict) -> str:
+    """Classe do documento, pelo MESMO critério do parser e da listagem: `siglaClasse` e, na falta, `descricaoClasse`."""
+    return str(item.get("siglaClasse") or item.get("descricaoClasse") or "")
+
+
 @register
 class StjConnector(Connector):
     id = "stj"
@@ -377,28 +382,34 @@ class StjConnector(Connector):
         UF divergente)."""
         if not self.db_path.is_file():
             raise Unavailable('stj_indice_local_ausente')
-        with self._ler_indice() as (conn, livre):
-            # Os espelhos de obtenção vetada (0106) saem do candidato e dos acertos, mas contam como multiplicidade
-            # conhecida: a listagem que os ocultou não é completa e não prova a unicidade (0112).
-            rows = conn.execute('SELECT payload, (' + livre + ') AS livre FROM fts_stj').fetchall()  # noqa: S608
-            hits = []
-            ocultos = 0
-            uf_divergente = False
-            for row in rows:
-                item = json.loads(row[0])
-                if not (classe_chave(str(item.get('siglaClasse') or '')) == classe_chave(str(key['classe']))
-                        and re.sub(r'\D', '', str(item.get('numeroProcesso') or '')) == re.sub(r'\D', '', str(key['numero']))):
-                    continue
-                if not row[1]:
-                    ocultos += 1
-                    continue
-                uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
-                # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
-                # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
-                # citada não diverge (UF ausente no espelho não exclui).
-                hits.append(str(item.get('id') or item.get('numeroDocumento')))
-                if key.get('uf') and uf and uf != str(key['uf']).upper():
-                    uf_divergente = True
+        try:
+            with self._ler_indice() as (conn, livre):
+                # Os espelhos de obtenção vetada (0106) saem do candidato e dos acertos, mas contam como multiplicidade
+                # conhecida: a listagem que os ocultou não é completa e não prova a unicidade (0112).
+                rows = conn.execute('SELECT payload, (' + livre + ') AS livre FROM fts_stj').fetchall()  # noqa: S608
+                hits = []
+                ocultos = 0
+                uf_divergente = False
+                for row in rows:
+                    item = json.loads(row[0])
+                    if not isinstance(item, dict):
+                        raise ValueError('payload')
+                    if not (classe_chave(_classe_do_item(item)) == classe_chave(str(key['classe']))
+                            and re.sub(r'\D', '', str(item.get('numeroProcesso') or '')) == re.sub(r'\D', '', str(key['numero']))):
+                        continue
+                    if not row[1]:
+                        ocultos += 1
+                        continue
+                    uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
+                    # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
+                    # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
+                    # citada não diverge (UF ausente no espelho não exclui).
+                    hits.append(str(item.get('id') or item.get('numeroDocumento')))
+                    if key.get('uf') and uf and uf != str(key['uf']).upper():
+                        uf_divergente = True
+        except (sqlite3.Error, ValueError, TypeError, AttributeError) as exc:
+            # índice presente que não se consegue ler: indisponibilidade controlada (distinta do arquivo ausente)
+            raise Unavailable('stj_indice_ilegivel') from exc
         return hits, ocultos, uf_divergente
 
     def conferir_indice(self, key: dict) -> dict:
@@ -412,12 +423,20 @@ class StjConnector(Connector):
             # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
             # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
             if listagem is not None:
-                listagem.update(acertos=list(hits), ocultos=ocultos, completa=not ocultos)
+                # `documento`: identificador documental do único acerto, fixado ANTES da resolução individual
+                listagem.update(acertos=list(hits), ocultos=ocultos, completa=not ocultos,
+                                documento=hits[0] if len(hits) == 1 else None)
             if len(hits) != 1 or uf_divergente:
                 return None
-            key = hits[0]
+            key = {'documento': hits[0]}
+        if isinstance(key, dict) and key.get('documento'):
+            documento = str(key['documento'])  # acerto documental da listagem: só a chave do índice, nunca `numeroRegistro`
+            key = documento
         elif isinstance(key, dict):
+            documento = None
             key = key.get("numeroRegistro") or key.get("key")
+        else:
+            documento = None
         if not key:
             return None
         if not self.db_path.is_file():
@@ -427,13 +446,19 @@ class StjConnector(Connector):
                 title=str(key),
                 metadata={"reuse_policy": "CC BY — atribuição ao STJ Dados Abertos"},
             )
-        with self._ler_indice() as (conn, livre):
-            row = conn.execute(
-                "SELECT key, title, ementa, payload FROM fts_stj WHERE (key = ? OR json_extract(payload,'$.numeroRegistro') = ?) AND "  # noqa: S608
-                + livre, (str(key), str(key))).fetchone()
-        if not row:
-            return None
-        meta = json.loads(row["payload"]) if row["payload"] else {}
+        try:
+            with self._ler_indice() as (conn, livre):
+                row = conn.execute(
+                    "SELECT key, title, ementa, payload FROM fts_stj WHERE "  # noqa: S608
+                    + ("key = ?" if documento else "(key = ? OR json_extract(payload,'$.numeroRegistro') = ?)")
+                    + " AND " + livre, (str(key),) if documento else (str(key), str(key))).fetchone()
+            if not row:
+                return None
+            meta = json.loads(row["payload"]) if row["payload"] else {}
+            if not isinstance(meta, dict):
+                raise ValueError("payload")
+        except (sqlite3.Error, ValueError, TypeError) as exc:
+            raise Unavailable("stj_indice_ilegivel") from exc
         meta["reuse_policy"] = "CC BY — atribuição ao STJ Dados Abertos"
         return Candidate(
             source_id=self.id,
@@ -535,7 +560,7 @@ class StjConnector(Connector):
             publication_date=item.get("dataPublicacao"),
             rapporteur=item.get("ministroRelator"),
             organ=item.get("nomeOrgaoJulgador"),
-            class_name=item.get("siglaClasse") or item.get("descricaoClasse"),
+            class_name=_classe_do_item(item) or None,
             metadata={
                 "reuse_policy": "CC BY — atribuição ao STJ Dados Abertos",
                 "proceeding": item.get("numeroRegistro") or item.get("numeroProcesso"),
