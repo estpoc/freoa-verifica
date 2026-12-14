@@ -1,6 +1,6 @@
-# XXXX — Unicidade do julgado e classe completa da citação
+# 0112 — Unicidade do julgado e classe completa da citação
 
-Estado: proposta (Claude, por delegação do titular, 14/12/2026), sujeita à conferência do auditor antes do merge.
+Estado: vigente (Claude, por delegação do titular, 14/12/2026; auditoria adversarial em três rodadas e conferência do Codex).
 Origem: relato privado de Estevão (SECURITY.md), com reprodução sobre `e8de10e`.
 
 ## Contexto
@@ -50,9 +50,17 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
    que atinge o limite sem achá-la é `Unavailable`, nunca "não encontrado". Sem colegiado, reúne as
    correspondências; a varredura no limite fica incompleta e não prova unicidade (`unknown`).
 7. **Deduplicação rejeitada.** Dois registros com a mesma classe, número, data e órgão não são presumidos o mesmo
-   julgado (no mesmo dia e na mesma turma pode haver decisão monocrática e acórdão). Continuam
-   `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`, com as duas evidências, salvo indicação da fonte de que se trata do
-   mesmo documento.
+   julgado (no mesmo dia e na mesma turma pode haver decisão monocrática e acórdão). Tampouco o mesmo
+   `numeroRegistro` com o mesmo tipo: no STJ, `numeroRegistro` identifica o processo, não o julgado, e dois
+   acórdãos da mesma classe em datas distintas o compartilham. Só o mesmo identificador documental da fonte (`id`
+   do espelho) é o mesmo julgado, e esse já é a chave do registro. Os demais continuam
+   `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`, com todas as evidências.
+8. **Tipos do recibo.** `save_capture` recusa recibo com `url`, `final_url`, `fetched_at` ou `sha256` fora de texto,
+   corpo fora de bytes, `mime` fora de texto e `status` fora de inteiro (`RECIBO_TIPO_INVALIDO:<campo>`), sem
+   converter. O snapshot recusa pacote com recibo fora do tipo (`snapshot_recibo_tipo_invalido`). O SQLite aceita
+   qualquer tipo em qualquer coluna, e um `fetched_at` em bytes ordena depois de todo texto: viraria a captura
+   canônica do ato, e a citação com a data antiga sairia `verified` com registro e MAC válidos (relato de
+   Estevão). O conteúdo do instante continua julgado na leitura e no snapshot (IL.3-c).
 
 ## Limites e questões abertas
 
@@ -72,4 +80,4 @@ Três defeitos vizinhos, revelados pela mesma reprodução:
 ## Regressão
 
 `tests/test_unicidade_do_julgado.py` (reprodução de Estevão, com os ajustes desta decisão nos casos do STJ online e
-da deduplicação).
+da deduplicação), `tests/test_tcu_resolve_numero_ano.py` e `tests/test_recibo_tipos.py`.

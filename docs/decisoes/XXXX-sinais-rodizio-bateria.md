@@ -1,4 +1,4 @@
-# XXXX — Estados operacionais de sinais e rodízio na bateria
+# 0112 — Estados operacionais de sinais e rodízio na bateria
 
 Data: 2026-12-05. Correção D5 da Task 4.1, rodada 2; numeração pelo supervisor.
 

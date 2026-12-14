@@ -6,7 +6,7 @@ formato do envelope que o conector lê, rotuladas `sintetica` no manifesto e sem
 dentro da fixture; as variações (página vazia, acórdão sem texto, decisão da presidência) são montadas no teste. As asserções que citam o
 conteúdo das fixtures (ex.: a súmula 919 de 1984 como a cancelada, ids de súmulas) dependem desse conteúdo.
 
-A coleta é desligada por padrão (decisão XXXX); o fixture `api` a liga só para o teste, num `FV_HOME` temporário.
+A coleta é desligada por padrão (decisão 0112); o fixture `api` a liga só para o teste, num `FV_HOME` temporário.
 """
 
 from __future__ import annotations
@@ -2132,7 +2132,7 @@ def test_a_leitura_dos_acordaos_e_da_decisao_das_fixtures_preserva_o_texto_e_a_e
                 assert p.ementa == lido(s[ementa])
 
 
-# -- portão da API: rota desligada, teto diário, intervalo e bloqueio persistentes (decisão XXXX, ajustes da auditoria) --------------------------
+# -- portão da API: rota desligada, teto diário, intervalo e bloqueio persistentes (decisão 0112, ajustes da auditoria) --------------------------
 
 
 def _janela_ado():

@@ -1,4 +1,4 @@
-"""Unicidade do julgado (decisão XXXX-unicidade-do-julgado). Reprodução de Estevão sobre e8de10e: identificador com
+"""Unicidade do julgado (decisão 0112). Reprodução de Estevão sobre e8de10e: identificador com
 mais de um julgado confirmado por um registro local arbitrário, e classe composta do STJ lida como a classe-base.
 
 Invariante esperado depois da correção: a unicidade do processo só se afirma com prova positiva (confirmação direta
@@ -451,7 +451,7 @@ def test_defeito_stj_citacao_de_classe_composta_nao_e_confirmada_contra_o_acorda
 
 @pytest.mark.parametrize("politica", POLITICAS)
 def test_stj_registros_com_mesma_classe_numero_data_e_orgao_nao_sao_deduplicados(tmp_path, monkeypatch, politica):
-    # Deduplicação por classe, número, data e órgão rejeitada (decisão XXXX, item 7): no mesmo dia e na mesma turma pode
+    # Deduplicação por classe, número, data e órgão rejeitada (decisão 0112, item 7): no mesmo dia e na mesma turma pode
     # haver monocrática e acórdão. Os dois registros seguem como confirmação múltipla, com as duas evidências.
     itens = [_item_stj("dup-1", "REsp", "1234567", 1), _item_stj("dup-2", "REsp", "1234567", 1)]
     svc, con = _stj_com(tmp_path, monkeypatch, politica, itens, ["dup-1", "dup-2"])
@@ -466,7 +466,7 @@ def test_stj_registros_com_mesma_classe_numero_data_e_orgao_nao_sao_deduplicados
 # ====================================================================================================== TCU
 @pytest.mark.parametrize("politica", POLITICAS)
 def test_tcu_com_orgao_explicito_desambigua_e_fica_presa_ao_colegiado(tmp_path, monkeypatch, politica):
-    # Decisão XXXX, item 1: número, ano e colegiado individualizam o acórdão do TCU; a confirmação local basta.
+    # Decisão 0112, item 1: número, ano e colegiado individualizam o acórdão do TCU; a confirmação local basta.
     svc, con = _montar(tmp_path, monkeypatch, politica, "tcu")
     with svc:
         svc.pesquisar_jurisprudencia("ementa", tribunais=["TCU"], limite=10)
@@ -555,7 +555,7 @@ def test_defeito_stj_cadeia_cada_nivel_fica_preso_ao_proprio_nivel(tmp_path, mon
 
 @pytest.mark.parametrize("politica", POLITICAS)
 def test_stj_cadeia_compara_sem_depender_de_no_nos_na_nas(tmp_path, monkeypatch, politica):
-    # (c) decisão XXXX, item 5: `EDcl no EDcl no REsp N` (com `no` no lugar de `nos`) deve casar com o registro
+    # (c) decisão 0112, item 5: `EDcl no EDcl no REsp N` (com `no` no lugar de `nos`) deve casar com o registro
     # `EDcl nos EDcl no REsp`, comparando a cadeia sem depender de no/nos/na/nas.
     svc, base, numero, niveis = _carregar_cadeia(tmp_path, monkeypatch, politica, "resp", so_base=False)
     with svc:

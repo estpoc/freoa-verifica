@@ -401,7 +401,7 @@ def _indexar_decisao(svc, court, official, text="Texto sintético da decisão. "
                            fetch=lambda _, r=resp: r, parse=lambda _, p=parsed: p)
     svc._index_candidate_juris(conn, Candidate(court.lower(), official, "Decisão"))
     if prova_unicidade:
-        # Decisão XXXX-unicidade-do-julgado: classe e número do STJ sem data não individualizam o julgado; estes testes
+        # Decisão 0112: classe e número do STJ sem data não individualizam o julgado; estes testes
         # tratam da forma da evidência e gravam a prova positiva que a confirmação direta registraria.
         from freoa_verifica.citation import DecisionKey
         key = DecisionKey(court.lower(), "REsp", official)

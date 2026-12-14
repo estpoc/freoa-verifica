@@ -328,7 +328,7 @@ def test_urn_por_especie(obra, data, urn):
 
 
 def test_urn_com_escopo_nao_tem_correspondencia_lexml_verificada():
-    """ADCT, anexo e suplemento têm ID interno estendido (decisão XXXX), mas não vão para URN:
+    """ADCT, anexo e suplemento têm ID interno estendido (decisão 0112), mas não vão para URN:
     a gramática oficial do fragmento não foi conferida (0088 §2.3.1)."""
     cf = WorkKey("federal", "constituicao", "1988", 1988)
     for caminho in ("adct/art5.par1", "anexo-i/art1", "anexo-i/suplemento-a/art1", "suplemento-a/art2"):

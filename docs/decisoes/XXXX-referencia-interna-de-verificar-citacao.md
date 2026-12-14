@@ -1,4 +1,4 @@
-# XXXX — Referência interna de verificar_citacao fora da assinatura pública
+# 0112 — Referência interna de verificar_citacao fora da assinatura pública
 
 Data: 2026-12-11. Origem: issue #76, decisão do Fable.
 

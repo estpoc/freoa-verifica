@@ -1,4 +1,4 @@
-# XXXX — Anotação editorial fora do texto servido por padrões aditivos
+# 0112 — Anotação editorial fora do texto servido por padrões aditivos
 
 Data: 2026-12-05. Task 3.7a (N4), parser 1.2.9, derivados 10.
 

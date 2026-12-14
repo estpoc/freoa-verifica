@@ -1,4 +1,4 @@
-# XXXX — Texto alterado e regulamento anexo: restrições no Planalto
+# 0112 — Texto alterado e regulamento anexo: restrições no Planalto
 
 Status: implementação da Task 3.8/N5 autorizada pelo plano 1.4.0 final;
 numeração e integração pelo supervisor. Referência: PR #70 (fechado sem merge),

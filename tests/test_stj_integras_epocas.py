@@ -1,4 +1,4 @@
-"""Épocas do pacote de íntegras do STJ (decisão XXXX): assinatura fechada, regras explícitas, recusa do par.
+"""Épocas do pacote de íntegras do STJ (decisão 0112): assinatura fechada, regras explícitas, recusa do par.
 
 Fora da seção final, os pacotes da época `2022_2023` são SINTÉTICOS, montados aqui com `tests.zip_util` na estrutura vista em
 pacotes oficiais (chaves, tipos, datas em milissegundos, `recurso` por extenso, membros

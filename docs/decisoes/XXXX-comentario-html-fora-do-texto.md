@@ -1,4 +1,4 @@
-# XXXX — Comentário HTML fora do texto, com marca restritiva (#128)
+# 0112 — Comentário HTML fora do texto, com marca restritiva (#128)
 
 Data: 2026-12-12. Origem: decisões do Fable nas tasks t128f e tt128af;
 implementação t128b. Achado e sugestão: Estevão (estpoc), issue #128.

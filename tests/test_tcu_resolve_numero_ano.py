@@ -1,4 +1,4 @@
-"""`resolve` do TCU por número e ano (decisão XXXX-unicidade-do-julgado, item 6): todas as correspondências, candidato só
+"""`resolve` do TCU por número e ano (decisão 0112, item 6): todas as correspondências, candidato só
 quando há uma, varredura no limite é indisponibilidade. Itens sintéticos; nenhum dado real."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-# XXXX — Nota de revogação do cabeçalho Planalto
+# 0112 — Nota de revogação do cabeçalho Planalto
 
 Data: 2026-12-10. Task 5.1ay. Implementação sujeita à auditoria D5.
 

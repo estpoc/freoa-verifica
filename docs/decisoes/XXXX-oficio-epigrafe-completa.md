@@ -1,4 +1,4 @@
-# XXXX — Epígrafe completa do ofício-circular (Task 3.5, rodada 3)
+# 0112 — Epígrafe completa do ofício-circular (Task 3.5, rodada 3)
 
 Data: 2026-12-05. Numeração definitiva pelo supervisor.
 

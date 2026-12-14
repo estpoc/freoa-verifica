@@ -1,4 +1,4 @@
-# XXXX — Contribuição externa: o que o PR de colaborador traz e como é recebido
+# 0112 — Contribuição externa: o que o PR de colaborador traz e como é recebido
 
 Estado: aceita (Fable, por delegação do titular, 11/12/2026).
 

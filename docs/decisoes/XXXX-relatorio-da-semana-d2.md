@@ -1,4 +1,4 @@
-# XXXX — Histórico de execuções e aceite da semana D2
+# 0112 — Histórico de execuções e aceite da semana D2
 
 Data: 2026-12-10. Task 4.4a, 1.4.0 final. Numeração pelo supervisor.
 Implementa D2 da seção 10 do desenho. A exceção D14 fica para a Task 4.4b.

@@ -3433,7 +3433,7 @@ class Verifica:
         multiple = len(rows) > 1
         if not rows:
             return "nao_confirmado_no_acervo", self._decision_coverage(key.court), []
-        # Confirmação múltipla anexa a evidência de TODOS os julgados (decisão XXXX-unicidade-do-julgado): a de um só (`rows[0]`)
+        # Confirmação múltipla anexa a evidência de TODOS os julgados (decisão 0112): a de um só (`rows[0]`)
         # ancoraria o processo num julgado arbitrário.
         evs = []
         for row in (rows if multiple else rows[:1]):
@@ -3494,7 +3494,7 @@ class Verifica:
         rows = self.conn.execute("SELECT MIN(judgment_date), MAX(judgment_date), GROUP_CONCAT(DISTINCT organ), COUNT(*) FROM decision WHERE court=?", (court.upper(),)).fetchone()
         return {'cobertura': {'desde':rows[0], 'ate':rows[1], 'orgaos':rows[2], 'registros':rows[3], 'escopo':'acervo local; ausência não demonstra inexistência'}}
 
-    # ---- unicidade do julgado (decisão XXXX-unicidade-do-julgado) -------------------------------------------------------------------
+    # ---- unicidade do julgado (decisão 0112) -------------------------------------------------------------------
     @staticmethod
     def _exige_prova_unicidade(key, judgment_date=None) -> bool:
         """A chave citada individualiza o julgado? Sem data, PAS da CVM, acórdão do TCU sem colegiado e classe e
@@ -3597,7 +3597,7 @@ class Verifica:
             listagem = {}
         if key.court == 'stf' and len((key.class_ or '').split()) > 1:
             # Cadeia de recursos (ex.: "AgRg no RE") não vai ao portal do STF, que se consulta pela classe-base:
-            # a resposta seria a do julgado principal. Fica no acervo (decisão XXXX, limites).
+            # a resposta seria a do julgado principal. Fica no acervo (decisão 0112, limites).
             return status, evidence
         connector_id = 'cvm_colegiado' if key.court == 'cvm' else key.court
         connector = self._get(connector_id)

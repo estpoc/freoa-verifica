@@ -1,4 +1,4 @@
-# XXXX — STF: coleta pela API de jurisprudência, por janela de data (Task J3.1)
+# 0112 — STF: coleta pela API de jurisprudência, por janela de data (Task J3.1)
 
 Numeração reservada ao supervisor. Roteiro de captura e de operação em [`docs/operacao/stf-api-janela.md`](../operacao/stf-api-janela.md).
 

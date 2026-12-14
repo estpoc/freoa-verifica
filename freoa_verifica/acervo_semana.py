@@ -1,4 +1,4 @@
-"""Histórico D2: eventos duráveis e avaliação pura, conservadora (decisão XXXX)."""
+"""Histórico D2: eventos duráveis e avaliação pura, conservadora (decisão 0112)."""
 from __future__ import annotations
 
 import json
