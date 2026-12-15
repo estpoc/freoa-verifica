@@ -105,6 +105,28 @@ def _parse_iso(d: str | None) -> date | None:
         return None
 
 
+_DATA_DE_JULGAMENTO = (
+    (re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})"), (0, 1, 2)),
+    (re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})"), (0, 1, 2)),
+    (re.compile(r"([0-9]{2})/([0-9]{2})/([0-9]{4})"), (2, 1, 0)),
+)
+
+
+def data_iso_valida(value: object) -> str | None:
+    """Critério único de data de julgamento: AAAAMMDD, AAAA-MM-DD ou DD/MM/AAAA (após `strip`, valor inteiro) que existe no
+    calendário, devolvida como AAAA-MM-DD; qualquer outra coisa (vazio, em branco, `0000-00-00`, `2020-02-30`, data com
+    horário ou com texto depois) é None, isto é, "sem data". Não individualiza julgado nem libera captura."""
+    s = str(value if value is not None else "").strip()
+    for padrao, (ia, im, idia) in _DATA_DE_JULGAMENTO:
+        m = padrao.fullmatch(s)
+        if m:
+            try:
+                return date(int(m.group(ia + 1)), int(m.group(im + 1)), int(m.group(idia + 1))).isoformat()
+            except ValueError:
+                return None
+    return None
+
+
 def _parse_fetched_at(fetched_at: str | None) -> datetime | None:
     if not fetched_at:
         return None

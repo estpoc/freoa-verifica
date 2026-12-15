@@ -33,6 +33,7 @@ from freoa_verifica.connectors.guarda import BLOQUEIAM_A_FONTE
 from freoa_verifica.connectors.httputil import connector_fetch
 from freoa_verifica.connectors.stj_portal import ROBOTS_VETA_API, listar_recursos, novo_portao, recusar_api, url_do_conjunto
 from freoa_verifica.identidade_http import UA_POR_CONECTOR
+from freoa_verifica.temporal import data_iso_valida
 from freoa_verifica.texto_resposta import texto_do_response
 from freoa_verifica.transport import Response
 
@@ -416,7 +417,7 @@ class StjConnector(Connector):
                         ocultos += 1
                         ocultos_dados.append((str(item.get('id') or item.get('numeroDocumento')),
                                               str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper(),
-                                              _iso_from_yyyymmdd(item.get('dataDecisao')) or ''))
+                                              data_iso_valida(item.get('dataDecisao')) or ''))
                         continue
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
                     # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente

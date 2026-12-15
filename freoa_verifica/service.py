@@ -57,7 +57,7 @@ from freoa_verifica.parsers.model import (
 )
 from freoa_verifica.store import blobs, repo
 from freoa_verifica.store.db import connect, data_home
-from freoa_verifica.temporal import _parse_iso, today_sp
+from freoa_verifica.temporal import _parse_iso, data_iso_valida, today_sp
 from freoa_verifica.texto_resposta import (ORIGEM_LEGADO, ORIGEM_LEGADO_CONFERIDO, ORIGEM_PADRAO_FONTE, content_type_do_response,
                                            interpretar_legado_padrao)
 from freoa_verifica.transport import _CIRCUIT_BREAKERS, Response
@@ -3429,7 +3429,8 @@ class Verifica:
         # não supera classe gravada divergente (auditoria 1.2.0).
         rows = [r for r in rows if _classe_compativel(r, key)]
         if key.year:
-            rows = [r for r in rows if (r["judgment_date"] or "")[:4] == str(key.year)]
+            # ano da data válida; linha sem data (ou com data que não é reconhecida) segue a semântica de sempre: ano ''
+            rows = [r for r in rows if ((data_iso_valida(r["judgment_date"]) or r["judgment_date"] or "")[:4]) == str(key.year)]
         if key.organ:
             rows = [r for r in rows if self._organ_key(r["organ"]) == self._organ_key(key.organ)]
         vetadas = [r for r in rows if self._decisao_vetada(r["id"])]  # 0106: ausentes antes de qualquer conferência
@@ -3437,14 +3438,14 @@ class Verifica:
 
     def _decision_evidence_rows(self, key, judgment_date=None):
         rows, vetadas = self._decisoes_do_identificador(key)
-        permitidos = [r["official_id"] for r in rows if r["judgment_date"]]  # antes dos filtros de UF e data: individualizados por data de captura permitida; sem data não individualiza
+        permitidos = [r["official_id"] for r in rows if data_iso_valida(r["judgment_date"])]  # antes dos filtros de UF e data: individualizados por data VÁLIDA de captura permitida; sem data (ou inválida) não individualiza
         uf_nao_conferida = False
         if key.uf:
             # UF divergente exclui; UF ausente no registro (espelhos do STJ não a trazem) não exclui, mas é declarada.
             rows = [r for r in rows if not r["uf"] or r["uf"].upper() == key.uf.upper()]
             uf_nao_conferida = any(not r["uf"] for r in rows)
         if judgment_date:
-            rows = [r for r in rows if r["judgment_date"] == judgment_date]
+            rows = [r for r in rows if data_iso_valida(r["judgment_date"]) == judgment_date]
         if not rows:
             return "nao_confirmado_no_acervo", {**self._decision_coverage(key.court),
                                                 **({"motivo": "OBTENCAO_EM_CAMINHO_VETADO"} if vetadas else {})}, []
@@ -3454,7 +3455,8 @@ class Verifica:
             # ainda conta, esteja em `decision` ou só no índice local do STJ: sem prova de que a citação individualiza
             # este, e sem expor nada do vetado.
             colide = any((not key.uf or not v["uf"] or v["uf"].upper() == key.uf.upper())
-                         and (not v["judgment_date"] or v["judgment_date"] == judgment_date) for v in vetadas)
+                         and (not data_iso_valida(v["judgment_date"]) or data_iso_valida(v["judgment_date"]) == judgment_date)
+                         for v in vetadas)
             colide = colide or self._colide_no_indice(key, judgment_date, permitidos)
             if colide:
                 return "unknown", {"reason_code": "UNICIDADE_NAO_DEMONSTRADA", "motivo": "julgado_vetado_nao_distinguivel_pela_data",
@@ -3575,7 +3577,7 @@ class Verifica:
         return lst.get("completa") is True and lst.get("acertos") == [row["official_id"]]
 
     def _colide_no_indice(self, key, judgment_date, ignorar) -> bool:
-        """STJ: o índice local tem espelho oculto por veto, de outro documento que não tenha decisão permitida local (`ignorar`), indistinguível pela data? Índice ausente:
+        """STJ: o índice local tem espelho oculto por veto, de outro documento que não tenha decisão permitida local com data válida (`ignorar`), indistinguível pela data? Índice ausente:
         nada conhecido; ilegível: não se pode afirmar a individualização (colide)."""
         if (key.court or "").lower() != "stj":
             return False
@@ -4659,6 +4661,7 @@ class Verifica:
                                   or parsed.metadata.get("numeroAcordao") or meta.get("numero") or meta.get("number") or "").strip()
                 classe_nova = str(class_name or "").strip()
                 data_gravada = (self.conn.execute("SELECT judgment_date FROM decision WHERE id=?", (did,)).fetchone() or [None])[0]
+                data_nova = data_iso_valida(parsed.judgment_date)  # só data reconhecida e válida estabelece; o resto equivale a sem data
                 nao_liberada = False
                 self.conn.execute("SAVEPOINT libera_vetada")
                 try:
@@ -4683,14 +4686,14 @@ class Verifica:
                         )
                     if libera_a_decisao and not self._decisao_vetada(did):
                         # a data que a identidade gravada já tem não se perde na liberação: sem data na captura, a decisão segue vetada
-                        if numero_novo and classe_nova and (parsed.judgment_date or not data_gravada):
+                        if numero_novo and classe_nova and (data_nova or not data_iso_valida(data_gravada)):
                             # identidade inteira da captura: o que ela não traz fica NULL (nada do recibo vetado sobrevive)
                             self.conn.execute(
                                 "UPDATE decision SET number=?, class=?, uf=?, organ=?, rapporteur=?, judgment_date=?, "
                                 "publication_date=? WHERE id=?",
                                 (numero_novo, classe_nova,
                                  meta.get("siglaUF") or meta.get("siglaUf") or meta.get("uf"), organ, rapporteur,
-                                 parsed.judgment_date, parsed.publication_date, did))
+                                 data_nova, parsed.publication_date, did))
                         else:
                             nao_liberada = True
                             self.conn.execute("ROLLBACK TO libera_vetada")
