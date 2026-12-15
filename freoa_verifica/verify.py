@@ -836,13 +836,13 @@ def verificar(
             support=support,
             citation=cite,
         )
-        return _persist(repo, citacao, trecho, data, modo, result)
+        return _persist(repo, persistir, citacao, trecho, data, modo, result, caminho_selecionado=_path is not None)
 
     if "dispositivo_invalido" in cite.flags:
-        return _persist(repo, citacao, trecho, data, modo, VerificationResult(
+        return _persist(repo, persistir, citacao, trecho, data, modo, VerificationResult(
             identity=Dimension("not_found", "formato_invalido"),
             text=Dimension("not_assessed", "SEM_DISPOSITIVO"),
-            temporal=Dimension("not_assessed", "SEM_DISPOSITIVO"), support=support, citation=cite))
+            temporal=Dimension("not_assessed", "SEM_DISPOSITIVO"), support=support, citation=cite), caminho_selecionado=_path is not None)
 
     # Resolver obra
     try:
@@ -856,7 +856,7 @@ def verificar(
             support=support,
             citation=cite,
         )
-        return _persist(repo, citacao, trecho, data, modo, result)
+        return _persist(repo, persistir, citacao, trecho, data, modo, result, caminho_selecionado=_path is not None)
 
     if resolved is None:
         result = VerificationResult(
@@ -866,7 +866,7 @@ def verificar(
             support=support,
             citation=cite,
         )
-        return _persist(repo, citacao, trecho, data, modo, result)
+        return _persist(repo, persistir, citacao, trecho, data, modo, result, caminho_selecionado=_path is not None)
 
     if isinstance(resolved, list):
         if len(resolved) == 0:
@@ -877,7 +877,7 @@ def verificar(
                 support=support,
                 citation=cite,
             )
-            return _persist(repo, citacao, trecho, data, modo, result)
+            return _persist(repo, persistir, citacao, trecho, data, modo, result, caminho_selecionado=_path is not None)
         if len(resolved) > 1:
             result = VerificationResult(
                 identity=Dimension("ambiguous", "MULTIPLAS_OBRAS"),
@@ -886,7 +886,7 @@ def verificar(
                 support=support,
                 citation=cite,
             )
-            return _persist(repo, citacao, trecho, data, modo, result)
+            return _persist(repo, persistir, citacao, trecho, data, modo, result, caminho_selecionado=_path is not None)
         resolved = resolved[0]
 
     rw: ResolvedWork = resolved
@@ -907,7 +907,9 @@ def verificar(
             dim = getattr(result, nome)
             dim.status, dim.reason_code = out[nome]["status"], out[nome]["reason_code"]
         result.concordancia = recibo
-        return _persist(repo, citacao, trecho, data, modo, result)
+        # Veto antes da cobertura: recusas do cotejo conservam seu motivo;
+        # a cobertura só rebaixa, e a persistência recebe o resultado final.
+        return _persist(repo, persistir, citacao, trecho, data, modo, result, caminho_selecionado=_path is not None)
 
     comparison_mode = ("camara_il1" if rw.document.profile in {"camara_atualizado", "camara_original"}
                        and modo == "normalizado" else modo)
@@ -1308,15 +1310,53 @@ def _respeitar_confianca_do_apelido_novo(result: VerificationResult) -> None:
     result.temporal.status, result.temporal.reason_code = "unknown", "ASSOCIACAO_REQUER_CONFERENCIA"
 
 
+FLAGS_CONFIANCA_CITACAO = frozenset({
+    "citacao_composta", "inciso_nao_canonico", "dispositivo_nao_selecionado",
+    "residuo_de_dispositivo",
+    "complemento_de_dispositivo_apos_a_norma",
+})
+
+
+def _respeitar_confianca_da_citacao(
+    result: VerificationResult, *, finalizar: bool = True, caminho_selecionado: bool = False,
+) -> None:
+    """Associação provável de norma não confirma nem persiste caminho parcial."""
+    c = result.citation
+    if c is None or c.kind != "norma" or result.identity.status != "verified":
+        return
+    # P3 conserva a confiança de uma lista na API de citação, mas não prova
+    # o texto de todos os caminhos ao verificar somente o primeiro deles.
+    flags = FLAGS_CONFIANCA_CITACAO.intersection(c.flags)
+    itens = [item for item in extract(c.raw) if item.path is not None]
+    composta = c.confidence == "exata" and len({(i.work, i.path) for i in itens}) > 1
+    if (composta and caminho_selecionado and not flags
+            and all(i.work == c.work for i in itens)
+            and sum(1 for i in itens if i.path == c.path) == 1):
+        composta = False  # R-H: caminho selecionado de lista pura.
+    if not (flags or composta or (finalizar and c.confidence == "provavel")):
+        return
+    result.identity.status, result.identity.reason_code = "unknown", "ASSOCIACAO_REQUER_CONFERENCIA"
+    if result.text.status in {"verified", "not_assessed"}:
+        result.text.status, result.text.reason_code = "not_assessed", "ASSOCIACAO_REQUER_CONFERENCIA"
+    if result.temporal.status not in {"unknown", "unavailable", "ambiguous", "revogado"}:
+        result.temporal.status, result.temporal.reason_code = "unknown", "ASSOCIACAO_REQUER_CONFERENCIA"
+
+
 def _persist(
     conn: sqlite3.Connection | None,
+    persistir: bool,
     citacao: str,
     trecho: str | None,
     data: str | None,
     modo: str,
     result: VerificationResult,
+    *,
+    caminho_selecionado: bool = False,
 ) -> VerificationResult:
     _respeitar_confianca_do_apelido_novo(result)
+    _respeitar_confianca_da_citacao(
+        result, finalizar=persistir, caminho_selecionado=caminho_selecionado,
+    )
     if conn is not None:
         result.run_id = persistir_resultado(conn, citacao, trecho, data, modo, _result_to_json(result))
     return result
