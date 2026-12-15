@@ -24,7 +24,7 @@ from freoa_verifica.texto_resposta import texto_do_response
 from freoa_verifica.transport import Response
 
 # Chave pública documentada na wiki DataJud (não é segredo).
-_DEFAULT_KEY = "cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw=="
+_DEFAULT_KEY = "TXpyMllLSUJIOW84aDU4bldtY2M6ZnQxaTN0WkxRcENaanQzWU9aRGw2dw=="
 
 _HOSTS = frozenset({"api-publica.datajud.cnj.jus.br"})
 _PREFIXES = {"api-publica.datajud.cnj.jus.br": ("/api_publica_",)}
