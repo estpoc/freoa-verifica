@@ -102,7 +102,7 @@ def test_capture_id_nao_textual_no_registro_autenticado_fica_indisponivel(tmp_pa
 
 @pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
 def test_busca_textual_com_conflito_declara_indisponibilidade_e_mantem_o_valido(tmp_path, monkeypatch, politica):
-    # r11: a busca respeita o corte e indexa o que é válido; o conflito do 2º julgado vira indisponibilidade declarada.
+    # a busca respeita o corte e indexa o que é válido; o conflito do 2º julgado vira indisponibilidade declarada.
     monkeypatch.setenv("FV_REGISTRO", politica)
     with _svc(tmp_path, monkeypatch) as svc:
         repo.save_capture(svc.conn, _resp(2, final="https://conteudo.cvm.gov.br/outro-final"), "cvm_colegiado",

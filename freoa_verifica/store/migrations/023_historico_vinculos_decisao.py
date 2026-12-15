@@ -1,4 +1,4 @@
-"""0106 (item 3, r5): histórico de vínculos decisão↔recibo, para o registro anterior à marca seguir sem `verified`.
+"""0106 (item 3): histórico de vínculos decisão↔recibo, para o registro anterior à marca seguir sem `verified`.
 
 Migração própria (e não ampliação da 022) porque a 022 já foi publicada: `apply_migrations` pula versão já registrada, e
 um banco que recebeu a 022 antiga nunca instalaria o histórico. Os vínculos acumulam a partir desta migração: o que uma

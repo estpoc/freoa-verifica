@@ -3835,7 +3835,7 @@ class Verifica:
                 return status, evidence
             if key.organ and self._organ_key(parsed.organ) != self._organ_key(key.organ):
                 return status, evidence
-            if key.court == "cvm":  # r9: todas as capturas correspondentes antes da 1ª decisão; conflito = indisponível
+            if key.court == "cvm":  # todas as capturas correspondentes antes da 1ª decisão; conflito = indisponível
                 self._admitir_capturas_lote(connector, [response for _candidate, response in matches])
             indexed = self._index_candidate_juris(connector, cand, captured_response=resp)
             if not indexed or not indexed.get("capture_id"):
@@ -4268,7 +4268,7 @@ class Verifica:
         sempre_ao_vivo = {id_map.get(t, t) for t in (tribunais_norm if tribunais is not None else [])
                           if id_map.get(t, t) in registry()
                           and getattr(registry()[id_map.get(t, t)], "coverage", {}).get("consultar_ao_vivo_sempre")}
-        indexou_vivo = False  # r10: item indexado ao vivo mesmo que a fonte termine indisponível
+        indexou_vivo = False  # item indexado ao vivo mesmo que a fonte termine indisponível
         if (len(items) < limite or sempre_ao_vivo) and tribunais_norm and not offline:
             for t in tribunais_norm:
                 cid = id_map.get(t, t)
@@ -4595,7 +4595,7 @@ class Verifica:
         }
 
     def _guardar_captura(self, resposta, source_id: str) -> str:
-        """`save_capture` com conflito de identidade convertido em indisponibilidade da evidência (r9): o indexador
+        """`save_capture` com conflito de identidade convertido em indisponibilidade da evidência: o indexador
         e os controladores nunca o tratam como falha de parse nem sustentam confirmação sobre gravação parcial."""
         try:
             return repo.save_capture(self.conn, resposta, source_id, home=self.home)

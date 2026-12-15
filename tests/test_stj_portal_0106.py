@@ -987,7 +987,7 @@ def test_a_marca_da_migracao_e_a_do_conector():
 
 
 def _acervo_stj(tmp_path, monkeypatch):
-    """Acervo local com o Tema 14 capturado pelo CSV de precedentes (fixtures do P5), como numa instalação antiga."""
+    """Acervo local com o Tema 14 capturado pelo CSV de precedentes, como numa instalação antiga."""
     monkeypatch.setattr(stj_mod, "connector_fetch", _fake_stj_fetch)
     monkeypatch.delenv("FV_OFFLINE", raising=False)
     svc = Verifica(tmp_path)

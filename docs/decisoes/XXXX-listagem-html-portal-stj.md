@@ -81,7 +81,8 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
    permitida que substitui o último vínculo vetado. Quando, tiradas as vetadas, não sobra correspondência permitida: a busca local por número ou CNJ dá `nao_confirmado_no_acervo` com o veto no
    aviso (no CNJ continua valendo a negativa categórica da fonte); `verificar_citacao` dá identidade `unknown` com `reason_code`
    `OBTENCAO_EM_CAMINHO_VETADO`; `obter_decisao` responde `parte_indisponivel` com esse motivo e não devolve campo da decisão (nem em
-   `candidatos`). Decisão sem vínculo vetado segue o comportamento anterior. A autenticação central de evidência
+   `candidatos`). A decisão sem vínculo vetado continua disponível, sujeita às
+   regras de unicidade e de individualização por data (itens 6 e 7). A autenticação central de evidência
    (`_authenticate_capture`) trata recibo marcado como `EVIDENCIA_AUSENTE`, cobrindo `obter_evidencia` e `obter_dispositivo` por ID;
    `obter_registro` não republica evidência marcada.
 3. **Filtro na leitura (nada é apagado ao abrir).** O índice do conector STJ é lido por `_ler_indice`: índice e banco do home
@@ -91,21 +92,81 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
    as decisões afetadas, em lotes de 500 parâmetros, sem tocar em entrada de outro conector indexada só por metadados; o rebuild
    TOTAL segue a semântica anterior. A busca local casa a parte permitida antes de paginar.
 4. **Candidato obtido antes da marca e checkpoint.** `fetch` revalida o candidato antes do cache: obtenção marcada só se lê com
-   recibo permitido compatível da URL do recurso, senão `Unavailable`. O checkpoint do mês só vale se o índice ainda o mostra;
-   mês escondido pelo filtro é baixado e reindexado, e a semente refaz o vínculo da decisão que aponta para recibo marcado. A gravação de recibo
+   recibo permitido compatível da URL do recurso, senão `Unavailable`. Para recurso não vazio e com arquivo de índice presente,
+   o checkpoint só vale se o índice ainda mostra uma entrada permitida do recurso;
+   mês escondido pelo filtro é reindexado, com novo download
+   quando não se pode aproveitar o cache permitido, e a semente refaz o vínculo da decisão que aponta para recibo marcado. A gravação de recibo
    marca na mesma transação e o erro propaga. A regra de `_ler_indice` é a mesma `_em_api` da migração (função SQL), pré e pós-022, e a
    linha só é liberada por recibo permitido cuja URL (inicial ou final) é a da linha do índice; erro de proveniência na leitura,
    no checkpoint ou na semente é `unavailable`, nunca aceita às cegas.
 
-Limites (partes seguintes): (i) trecho de legislação sustentado só por recibo `/api/`, por `buscar_legislacao` e demais caminhos de
-obra (`search_redactions`, `captures_for_work`, cache do resolvedor, `indexar_obra`), fica para a parte 3; (ii) `trava.registrar`
-segue como na versão anterior. (iii) arquivos auxiliares de WAL abertos em `mode=ro` e `trava.registrar` seguem como na versão anterior; (iv) home anterior à
-migração 022 aberto em somente leitura: a marca é calculada em memória e o índice FTS de decisões não é reindexado, e por isso a busca textual exclui, nesse modo, as decisões com qualquer vínculo vetado (o FTS antigo indexa o texto vetado); (v) descasamento
-entre texto e recibo de dois recibos permitidos no caminho sem marca é da versão anterior; (vi) o código antigo só usava `/api/` na
-listagem (`package_show`): os recursos vinham de `/dataset/`. O registro de execução antigo permanece no banco (só a saída omite a evidência marcada); o
-recibo marcado continua no acervo e nos snapshots (a marca é recalculada no destino); sem recoleta permitida, a decisão fica
-`unknown` enquanto a recoleta permitida não substituir o último vínculo vetado, inclusive depois de uma semente sem sucesso; a identidade só é regravada quando a captura permitida substitui o ÚLTIMO vínculo vetado e estabelece classe e número, e também a data de julgamento se a identidade gravada já a tem (a data estabelecida por captura permitida não se perde com o veto; sem ela a troca é desfeita e a decisão segue vetada, e a identidade gravada sem data libera sem data, como na main): então vem inteira dela (número, classe, UF, órgão, relator, datas; o que ela não traz fica NULL); a captura que não estabelece todos os campos exigidos para a liberação não substitui o vínculo (a troca é desfeita), a decisão segue vetada com a identidade intacta e contando na multiplicidade. Data só conta se reconhecida (AAAAMMDD, AAAA-MM-DD ou DD/MM/AAAA) e válida no calendário (`temporal.data_iso_valida`): valor em branco ou inválido equivale a sem data, em toda a cadeia (liberação, individualização por data, conferência das vetadas e dos espelhos ocultos) e a data é gravada normalizada na liberação do último vínculo vetado (o caminho comum de gravação não muda e não há migração; datas já gravadas em forma crua passam pelo mesmo critério na leitura, inclusive no filtro de ano da citação, em que data inválida não estabelece o ano); a ausência permanente da data na fonte permitida pode manter o julgado vetado indefinidamente (perda conservadora, sem confirmação indevida). Troca e reescrita são uma unidade atômica. Regra única: decisão com QUALQUER vínculo vetado (inclusive a mista, com ementa permitida e inteiro teor vetado) é AUSENTE em toda saída pública até a recoleta permitida que substitui o último vínculo vetado: a busca, os itens e o MCP não a listam; sem outra correspondência permitida, `obter_decisao` não devolve campo nenhum dela (nem em `candidatos`) e responde `parte_indisponivel` com `OBTENCAO_EM_CAMINHO_VETADO`; `verificar_citacao` dá `unknown` com `OBTENCAO_EM_CAMINHO_VETADO`, também online sem o índice local. Predicados únicos: `Verifica._decisao_vetada` e `repo.NAO_VETADO`. Limite: o snapshot exportado NÃO é filtrado; conserva os registros e o recibo imutável, com a marca recalculada por `marcar_recibos` na exportação e na instalação (`snapshot._sem_recibo_vetado` só tira os IDs vetados do mapa do manifesto), e a regra de ausência vale em toda leitura pública do serviço sobre ele.
+5. **Liberação da decisão vetada.** Enquanto resta algum vínculo vetado, a identidade gravada não é reescrita: uma recoleta
+   parcial não apaga o julgado do identificador. A captura que substitui o último vínculo vetado só libera a decisão se
+   estabelece classe e número e, quando a identidade gravada já tem data de julgamento válida, também a data.
+   - Se falta um desses campos, a troca é desfeita: a decisão segue vetada, com a identidade intacta e contada, e o documento
+     permitido fica só na tabela de capturas.
+   - Se todos estão presentes, a troca do vínculo e a reescrita da identidade são uma unidade atômica. A identidade vem inteira
+     da captura (classe, número, UF, órgão, relator, datas); o que ela não traz fica NULL. Assim, nada conhecido só pelo recibo
+     vetado individualiza o julgado liberado.
+   - Identidade gravada sem data libera sem data, como na main.
+6. **Unicidade do julgado (0112).** O espelho de obtenção vetada fica fora do candidato e das evidências, mas conta como
+   multiplicidade conhecida; a classe é lida pelo mesmo critério do parser (`siglaClasse` ou `descricaoClasse`).
+   - A listagem com espelho oculto não é completa e não emite prova. A prova já gravada só se reaproveita sem julgado vetado do
+     identificador no acervo e com o índice local, lido sem rede, listando exatamente o julgado da prova.
+   - A prova nova exige listagem completa com um só julgado, cujo identificador documental é fixado antes da resolução e confere
+     com o candidato, o resultado do parser e o julgado confirmado. Depois da recoleta, o índice é conferido de novo e não pode
+     restar julgado vetado do identificador no acervo.
+   - Índice ausente (`FileNotFoundError`) não é multiplicidade conhecida. Índice presente e ilegível impede a prova, sem exceção:
+     offline a resposta é `unknown`; online, `unavailable`, porque a fonte é o próprio índice.
+   - A listagem que escreve a prova é o índice local. Os pedidos ao portal passam pelo portão, com recusa de `/api/` antes da rede;
+     o cache mensal pode reaproveitar um recurso com recibo permitido para a URL. Índices anteriores à 0106 podem ter descoberto os
+     recursos por `package_show`: admite-se, porque os documentos vieram de `/dataset/`.
+7. **Individualização por data (0112).** Na confirmação singular, a data precisa distinguir o julgado permitido dos vetados
+   conhecidos. Quando resta um único julgado permitido e há vetado de mesma classe e número, órgão e UF compatíveis, com a mesma data ou sem data, a
+   resposta é `unknown` com `UNICIDADE_NAO_DEMONSTRADA` (motivo `julgado_vetado_nao_distinguivel_pela_data`), sem nada do vetado.
+   - O vetado pode estar em `decision` ou só no índice, como espelho oculto. No segundo caso o conector devolve apenas o indicador
+     de colisão (`colide_oculto`), e índice ilegível conta como colisão.
+   - O espelho oculto não conta se o mesmo documento tem decisão permitida com data válida no acervo.
+   - Data válida é a que está em AAAAMMDD, AAAA-MM-DD ou DD/MM/AAAA e existe no calendário (`temporal.data_iso_valida`); qualquer
+     outro valor equivale a sem data. O critério vale na leitura das datas já gravadas, inclusive no filtro de ano da citação. Na
+     liberação, a data é gravada normalizada; o caminho comum de gravação não muda, e não há migração de datas.
+8. **Registro histórico.** A migração 023 (`decision_document_historico`) guarda os vínculos entre decisão e recibo que uma recoleta
+   parcial substitui. Havendo marca no acervo, `obter_registro` confere o registro autenticado por MAC, sem alterá-lo:
+   - Recibo marcado, ou decisão ligada a um dos recibos e ainda com vínculo vetado: as dimensões `verified` passam a `unknown`, com
+     `OBTENCAO_EM_CAMINHO_VETADO` e `invalidado_por: "0106"`.
+   - Conferência que não conclui: `CONFERENCIA_DO_VETO_INDISPONIVEL` e `conferencia_veto: "indisponivel"`. O veto já
+     comprovado prevalece. Em `completo`, falha na leitura do histórico antes dessa comprovação torna a conferência indisponível.
+   - Em `completo`, toda evidência da confirmação de decisão precisa ter recibo existente e não vetado. Em `sem_conteudo`, todo
+     compromisso precisa casar com um recibo não vetado (`url` ou `final_url`), e a confirmação de decisão com outra dimensão
+     também `verified` é indisponível, porque o fluxo ordinário não a produz.
+   - A recoleta permitida que substitui o último vínculo vetado libera a decisão para uma nova verificação. O registro apoiado
+     diretamente em recibo marcado segue invalidado. Se o recibo do registro era permitido e o veto vinha de outro vínculo, a
+     confirmação histórica pode voltar após a recoleta completa.
+9. **Gravação.** A confirmação de decisão exige, na finalização, lista de evidências não vazia e a tripla completa (`capture_id`,
+   `sha256`, `url`) em todas; sem isso, `SEM_EVIDENCIA_CAPTURADA`. Dois julgados do mesmo recurso mensal podem compartilhar a tripla.
+   `save_capture` recusa (`IdentityConflict`) a reutilização com `final_url` divergente, a URL da evidência vem do recibo persistido
+   e a chave HMAC é lida uma vez por gravação.
 
-Colisão datada (0112 × 0106): a data só dispensa a prova de unicidade se distingue os julgados CONHECIDOS. Antes de uma confirmação datada singular do STJ, se há julgado vetado de mesma classe, número, órgão e UF compatível, com a mesma data ou sem data, a resposta é `unknown` com `UNICIDADE_NAO_DEMONSTRADA` e nada do vetado aparece. O vetado pode estar (a) em `decision`, com qualquer vínculo vetado, ou (b) só no índice local, como espelho oculto por veto sem linha em `decision`; no caso (b) o conector devolve só o indicador de colisão (`colide_oculto`), vale com o julgado permitido já local ou resolvido online, e índice ilegível conta como colisão. O espelho oculto de um documento que tem decisão PERMITIDA e DATADA local sob o mesmo identificador (mesmo identificador documental, identidade e data estabelecidas por captura permitida) não conta (decisão permitida sem data não individualiza: seu espelho oculto continua contando): o serviço passa ao conector os `official_id` das decisões permitidas, colhidos, só das decisões permitidas com data, antes do filtro de data, e a conferência de data das linhas de `decision` já as trata; contam o espelho que existe só no índice e o de decisão ainda vetada. Datas diferentes ou UF incompatível mantêm a confirmação datada; `ocultos > 0` sozinho não basta. A linha do índice cuja própria `_resource_url` é `/api/` é vetada mesmo sem recibo correspondente.
+### Limites
+
+- **Parte 3.** O trecho de legislação sustentado só por recibo `/api/` (`buscar_legislacao`, `search_redactions`,
+  `captures_for_work`, cache do resolvedor e `indexar_obra`) não é tratado aqui.
+- **Snapshot.** O exportado não é filtrado: conserva os registros e o recibo, com a marca recalculada, e a regra de ausência vale na
+  leitura. `snapshot._sem_recibo_vetado` só tira os IDs vetados do mapa do manifesto.
+- **Home anterior à 022 em somente leitura.** A marca é calculada em memória e o FTS de decisões não é reindexado; a busca textual
+  exclui, nesse modo, as decisões com qualquer vínculo vetado.
+- **Histórico anterior à 023.** Vínculo já substituído antes da migração não se recupera, e o registro correspondente pode seguir como
+  estava. Recibo compartilhado por decisões diferentes não se individualiza.
+- **Formato legado de `sem_conteudo`.** Ele não guarda a dimensão de cada compromisso. Um registro forjado pode ter requisição,
+  resultado e compromissos idênticos aos de um legítimo e continuar `verified`. Algumas formas sintéticas distinguíveis também
+  passam. Nenhum produtor ordinário atual grava essas formas, e testes fixam o comportamento.
+- **Cobertura.** Em `sem_conteudo`, havendo marca no acervo, confirmação de decisão em formato misto ou com compromisso não
+  demonstrado fica `unknown`. Se a fonte permitida nunca
+  trouxer a data de um julgado, ele pode ficar vetado por tempo indeterminado: perda de cobertura, sem confirmação indevida.
+- **Comportamento da main, fora desta decisão.** O `upsert` comum conserva uma data antiga contra captura que a corrige e não
+  preenche depois os campos que ficaram NULL na liberação. Com dois julgados no acervo e só um no índice, a unicidade pode ser
+  afirmada indevidamente se o outro tiver UF diferente da citada, número com tabulação ou classe por extenso que o normalizador
+  não equipara à sigla. `trava.registrar`, os
+  arquivos auxiliares de WAL em `mode=ro` e o descasamento entre texto e recibo de dois recibos permitidos também não mudam.
 
 - Reversível: a marca é tabela própria; o código pode ser revertido sem perda (a tabela fica sem uso).
