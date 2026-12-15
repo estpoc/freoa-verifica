@@ -11,6 +11,7 @@ import pytest
 
 from freoa_verifica.connectors.base import Candidate
 from freoa_verifica.connectors import stj as stj_mod
+from freoa_verifica.service import Verifica
 from tests.test_stj_portal_0106_unicidade import (
     CITACAO, NAO_DEMONSTRADA, POLITICAS, _acrescentar_ao_indice, _item, _nao_afirma_unicidade, _provas, _vetar_obtencao_do_espelho, _vetar_vinculo_local,
 )
@@ -1284,8 +1285,8 @@ def test_a38_b5_19_decisao_permitida_com_data_gravada_ruim_nao_neutraliza_o_espe
     with svc:
         _acrescentar_ao_indice(svc, _item("dup-2", 2))
         _carregar_stj(svc, con, "dup-1", "dup-2")
-        # Linha gravada por SQL: o caminho de gravação comum só a normaliza se a captura a traz normalizada, e este estado
-        # (herdado de uma liberação antiga ou de um acervo legado) não é produzível pelo fluxo atual.
+        # Linha gravada por SQL, como atalho: o caminho de gravação comum produz a linha permitida com data crua (a captura a
+        # traz em outra forma). O que depende de estado legado é o espelho de `/api/` sem recibo correspondente, abaixo.
         svc.conn.execute("UPDATE decision SET judgment_date=? WHERE official_id='dup-2'", (gravada,))
         svc.conn.commit()
         idx = sqlite3.connect(svc.home / "stj_fts.sqlite")  # o espelho de B, no índice, é de obtenção em `/api/`, sem recibo
@@ -1337,3 +1338,55 @@ def test_b5_19_a46_captura_que_omite_uf_orgao_relator_e_publicacao_deixa_os_quat
         assert not svc._decisao_vetada(b["id"]) and b["judgment_date"] == "2020-01-02"
         assert [b[c] for c in ("uf", "organ", "rapporteur", "publication_date")] == [None] * 4  # nada do recibo vetado sobrevive
         assert _datada(svc)["identity"]["reason_code"] == MAIS_DE_UM
+
+
+# ------------------------------------------------------------------------------------------------------- B5.19 ano
+def _tcu_item(seq, colegiado, data):
+    return {"key": f"ACORDAO-COMPLETO-{seq}", "numeroAcordao": "123", "anoAcordao": "2020", "dataSessao": data, "colegiado": colegiado,
+            "titulo": f"Acórdão 123/2020 - {colegiado}", "sumario": f"ementa {seq}", "urlAcordao": f"https://example.invalid/{seq}"}
+
+
+def _tcu_real_incorporado(tmp_path, monkeypatch, politica, itens):
+    """Conector TCU REAL com a resposta da fonte sintética, incorporada pelo caminho comum (sem SQL)."""
+    import hashlib
+    from freoa_verifica.connectors import tcu as tcu_mod
+    from freoa_verifica.transport import Response
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    corpo = json.dumps(itens).encode()
+    url = "https://dados-abertos.apps.tcu.gov.br/api/acordao/recupera-acordaos"
+    resp = Response(url, url, 200, {}, corpo, hashlib.sha256(corpo).hexdigest(), "2026-01-01T00:00:00+00:00", [], "application/json")
+    monkeypatch.setattr(tcu_mod, "connector_fetch", lambda *a, **k: resp)
+    svc = Verifica(tmp_path)
+    con = svc._get("tcu")
+    for cand in con.search("", quantidade=len(itens)):
+        assert svc._index_candidate_juris(con, cand)["capture_id"]
+    return svc
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("data, esperado", [(None, "unknown"), ("30/02/2020", "unknown"), ("02/01/2020 extra", "unknown"),
+                                            ("29/02/2020", "verified")])
+def test_b5_19_ano_data_invalida_nao_estabelece_o_ano_da_citacao(tmp_path, monkeypatch, politica, data, esperado, proibir_rede):
+    svc = _tcu_real_incorporado(tmp_path, monkeypatch, politica, [_tcu_item(1, "Plenário", data)])
+    with svc:
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        ident = svc.verificar_citacao("Acórdão 123/2020 - Plenário")["identity"]
+        assert ident["status"] == esperado, ident
+        if esperado == "verified":
+            assert ident["reason_code"] == CONFIRMADA, ident
+        assert proibir_rede == []
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("data, esperado", [(None, NAO_DEMONSTRADA), ("30/02/2020", NAO_DEMONSTRADA),
+                                            ("02/01/2020 extra", NAO_DEMONSTRADA), ("29/02/2020", MAIS_DE_UM)])
+def test_b5_19_ano_data_invalida_nao_conta_como_outro_julgado_do_ano_sem_colegiado(tmp_path, monkeypatch, politica, data, esperado,
+                                                                                   proibir_rede):
+    svc = _tcu_real_incorporado(tmp_path, monkeypatch, politica, [_tcu_item(1, "Plenário", data), _tcu_item(2, "1ª Câmara", "02/01/2020")])
+    with svc:
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        ident = svc.verificar_citacao("Acórdão 123/2020")["identity"]
+        assert ident["reason_code"] == esperado, ident
+        assert ident["status"] == ("unknown" if esperado == NAO_DEMONSTRADA else "verified"), ident
+        assert proibir_rede == []
