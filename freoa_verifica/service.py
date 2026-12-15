@@ -4407,23 +4407,24 @@ class Verifica:
         compromissos; não havendo, exige PROVAR que cada compromisso casa com um recibo não vetado (varredura das demais
         capturas). Compromisso sem correspondência (URL final ou chave divergentes, como após rotação de chave) e dimensão
         `verified` sem compromisso deixam a conferência indisponível: a ausência de correspondência não prova ausência de veto.
-        Sem dimensão `verified` só vale o sinal do veto (nada a rebaixar). Sem atribuição por dimensão, a confirmação de decisão
-        (`DECISAO_CONFIRMADA_NA_CAPTURA` e `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`) com outra dimensão também `verified` é
-        formato que o fluxo ordinário não produz (texto, vigência e suporte ficam `not_assessed`): a conferência fica
-        indisponível, mesmo com todos os compromissos casando com recibos não vetados. A varredura das demais capturas
+        Sem dimensão `verified` só vale o sinal do veto (nada a rebaixar). Se nenhum veto foi comprovado, a conferência de uma
+        identidade `verified` com código de confirmação de decisão (`DECISAO_CONFIRMADA_NA_CAPTURA` e
+        `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`) fica indisponível quando texto, vigência ou suporte têm estado diferente de
+        `not_assessed`, inclusive ausente ou ilegível. Para `DECISAO_CONFIRMADA_NA_CAPTURA`, exige-se ainda exatamente um
+        compromisso distinto; código que não é texto também a deixa indisponível. O veto comprovado prevalece. A varredura das demais capturas
         usa um cursor, decodifica cada linha isoladamente (linha ilegível não candidata é pulada) e para ao provar o último
         compromisso. Em `completo`, confirmação de decisão sem recibo recuperável e existente na própria identidade (lista
         vazia, `capture_id` vazio ou inexistente) também fica indisponível.
         Limite declarado: a atribuição geral de compromissos a dimensões é impossível no formato legado de `sem_conteudo`. Os
         compromissos também vêm de lugares fora das quatro dimensões (`evidencia` na raiz, `ultima_versao_oficial_anterior`,
-        `cadeia_alteracoes`), e a lista gravada é a mesma. Um registro forjado pelo persistidor (identidade `verified` com
-        tripla incompleta de recibo vetado, mais a evidência permitida numa dessas posições, numa dimensão `not_assessed` ou
-        como segunda evidência da identidade) é idêntico byte a byte ao legítimo, mesmo de uma única evidência, e fica
-        `verified`. A implementação também mantém `verified` algumas formas sintéticas distinguíveis pelo formato (texto
-        `unknown` ou `unavailable` com evidência). Nas confirmações ordinárias de decisão, `DECISAO_CONFIRMADA_NA_CAPTURA`
+        `cadeia_alteracoes`), e a lista gravada é a mesma. Num registro forjado pelo persistidor (identidade `verified` com
+        tripla incompleta de recibo vetado), a evidência permitida numa dessas posições, numa dimensão `not_assessed` ou
+        como segunda evidência da identidade pode preservar, byte a byte, `request_json`, `result_json` e a lista de
+        compromissos de um registro legítimo, que fica `verified`. A conferência recusa os formatos descritos acima; outros
+        campos do registro podem diferir sem alterar o desfecho. Nas confirmações ordinárias de decisão, `DECISAO_CONFIRMADA_NA_CAPTURA`
         traz uma evidência na identidade e `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO` traz uma por julgado quando produzido pela listagem de julgados (decisão 0112; DataJud e STF também produzem o código de processo, com uma só evidência), com a
         tripla completa em cada uma (a finalização exige lista não vazia e tripla completa em TODAS as evidências antes de
-        gravar, senão `SEM_EVIDENCIA_CAPTURADA`); por isso a conferência não presume uma só evidência. Em `completo`, o veto provado tem
+        gravar, senão `SEM_EVIDENCIA_CAPTURADA`); por isso, com o código de processo, a conferência não presume uma só evidência. Em `completo`, o veto provado tem
         precedência sobre a indisponibilidade só nos casos da regra de recibo existente (lista vazia, `capture_id` vazio
         ou inexistente). `capture_id` não textual torna a conferência indisponível; uma falha ao ler o histórico também a
         torna indisponível se ainda não se achou veto. Os recibos são examinados em ordem de id (e os vínculos de cada
@@ -4477,7 +4478,7 @@ class Verifica:
         # sustenta. Com alguma dimensão `verified`, TODO compromisso precisa casar com um recibo conferido como não vetado, e
         # sem compromisso nenhum não há o que conferir. Ausência de correspondência (URL final ou chave divergentes) é
         # conferência indisponível, nunca ausência de veto. Sem dimensão `verified` nada é rebaixado: vale só o sinal do veto.
-        algum_verified = any((res.get(d) or {}).get("status") == "verified" for d in ("identity", "text", "temporal", "support"))
+        algum_verified = any(_status_da_dimensao(res, d) == "verified" for d in ("identity", "text", "temporal", "support"))
         pendentes = set(campos["compromissos"])
         if not pendentes:
             return None if algum_verified else False  # dimensão `verified` sem compromisso próprio (tripla incompleta, gravada antes)
@@ -4519,11 +4520,16 @@ class Verifica:
             return None
         if not algum_verified:
             return False  # nada a rebaixar: o sinal do veto (acima) é o único efeito
-        # Formato que o fluxo ordinário não produz: a confirmação de decisão (STF, DataJud, TCU, CVM, STJ; todas por
-        # `_decisao_para_verificacao`) deixa texto, vigência e suporte `not_assessed`. Com outra dimensão `verified` junto, a
-        # atribuição dos compromissos às dimensões se perdeu e não se prova de qual recibo veio a identidade.
-        if _confirma_decisao(res) and any((res.get(d) or {}).get("status") == "verified" for d in ("text", "temporal", "support")):
-            return None
+        # Formatos que o fluxo ordinário não produz e que o próprio registro distingue: a confirmação de decisão (STF, DataJud,
+        # TCU, CVM, STJ; todas por `_decisao_para_verificacao`) deixa texto, vigência e suporte `not_assessed`, e
+        # `DECISAO_CONFIRMADA_NA_CAPTURA` traz uma só evidência (um compromisso). Fora disso a atribuição dos compromissos às
+        # dimensões se perdeu e não se prova de qual recibo veio a identidade. Vale só com a identidade `verified`.
+        if _confirma_decisao(res):
+            if any(_status_da_dimensao(res, d) != "not_assessed" for d in ("text", "temporal", "support")):
+                return None  # estado diferente de `not_assessed`, ausente ou ilegível
+            codigo = res["identity"].get("reason_code")
+            if not isinstance(codigo, str) or (codigo == "DECISAO_CONFIRMADA_NA_CAPTURA" and len(pendentes) != 1):
+                return None
         # Nenhum compromisso casou com recibo vetado: ainda é preciso PROVAR que cada um casa com recibo não vetado.
         # Compromisso sem correspondência (URL final ou chave divergentes, recibo ausente) deixa a conferência indisponível.
         # Cada linha é decodificada isoladamente: captura não candidata e ilegível é pulada, não aborta a varredura.
@@ -5938,13 +5944,19 @@ _OBRIGATORIAS_DO_REGISTRO = ("id", "created_at", "request_hash", "request_json")
 _CONFIRMACOES_DE_DECISAO = frozenset({"DECISAO_CONFIRMADA_NA_CAPTURA", "PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO"})
 
 
+def _status_da_dimensao(res: dict[str, Any], dimensao: str) -> Any:
+    """`status` da dimensão do resultado gravado; dimensão ausente ou que não é objeto não tem status (`None`), nunca exceção."""
+    dim = res.get(dimensao)
+    return dim.get("status") if isinstance(dim, dict) else None
+
+
 def _confirma_decisao(res: dict[str, Any]) -> bool:
     ident = res.get("identity")
     if not (isinstance(ident, dict) and ident.get("status") == "verified"):
         return False
     codigo = ident.get("reason_code")
     # `reason_code` ilegível (lista, objeto) num registro legado autenticado: não dá para descartar a confirmação,
-    # então conta como confirmação (a conferência fica indisponível, nunca exceção nem `verified`).
+    # então conta como confirmação (em `sem_conteudo` a conferência fica indisponível; nunca exceção).
     return not isinstance(codigo, str) or codigo in _CONFIRMACOES_DE_DECISAO
 
 

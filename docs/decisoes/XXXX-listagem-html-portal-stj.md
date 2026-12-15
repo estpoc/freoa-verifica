@@ -130,6 +130,9 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
    - Data válida é a que está em AAAAMMDD, AAAA-MM-DD ou DD/MM/AAAA e existe no calendário (`temporal.data_iso_valida`); qualquer
      outro valor equivale a sem data. O critério vale na leitura das datas já gravadas, inclusive no filtro de ano da citação. Na
      liberação, a data é gravada normalizada; o caminho comum de gravação não muda, e não há migração de datas.
+   - Consequência no TCU: acórdão cuja `dataSessao` não existe no calendário (por exemplo 30/02/2020) deixa de estabelecer o ano
+     da citação `Acórdão 123/2020 - Plenário`, que passa a `unknown` (na `main` confirmava). A mudança é conservadora; um teste
+     fixa o caso e o controle com data válida, que confirma.
 8. **Registro histórico.** A migração 023 (`decision_document_historico`) guarda os vínculos entre decisão e recibo que uma recoleta
    parcial substitui. Havendo marca no acervo, `obter_registro` confere o registro autenticado por MAC, sem alterá-lo:
    - Recibo marcado, ou decisão ligada a um dos recibos e ainda com vínculo vetado: as dimensões `verified` passam a `unknown`, com
@@ -137,8 +140,11 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
    - Conferência que não conclui: `CONFERENCIA_DO_VETO_INDISPONIVEL` e `conferencia_veto: "indisponivel"`. O veto já
      comprovado prevalece. Em `completo`, falha na leitura do histórico antes dessa comprovação torna a conferência indisponível.
    - Em `completo`, toda evidência da confirmação de decisão precisa ter recibo existente e não vetado. Em `sem_conteudo`, todo
-     compromisso precisa casar com um recibo não vetado (`url` ou `final_url`), e a confirmação de decisão com outra dimensão
-     também `verified` é indisponível, porque o fluxo ordinário não a produz.
+     compromisso precisa casar com um recibo não vetado (`url` ou `final_url`). Se nenhum veto foi comprovado, a conferência de uma
+     identidade `verified` com código de confirmação de decisão fica indisponível quando texto, vigência ou suporte têm estado
+     diferente de `not_assessed`, inclusive ausente ou ilegível. Para `DECISAO_CONFIRMADA_NA_CAPTURA`, exige-se ainda exatamente um
+     compromisso distinto. O veto comprovado prevalece. Todos os produtores ordinários (STF, DataJud, TCU, CVM, STJ e TJs, por
+     `_decisao_para_verificacao`) gravam `not_assessed` nas três dimensões, e `DECISAO_CONFIRMADA_NA_CAPTURA` traz uma só evidência.
    - A recoleta permitida que substitui o último vínculo vetado libera a decisão para uma nova verificação. O registro apoiado
      diretamente em recibo marcado segue invalidado. Se o recibo do registro era permitido e o veto vinha de outro vínculo, a
      confirmação histórica pode voltar após a recoleta completa.
@@ -157,9 +163,11 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
   exclui, nesse modo, as decisões com qualquer vínculo vetado.
 - **Histórico anterior à 023.** Vínculo já substituído antes da migração não se recupera, e o registro correspondente pode seguir como
   estava. Recibo compartilhado por decisões diferentes não se individualiza.
-- **Formato legado de `sem_conteudo`.** Ele não guarda a dimensão de cada compromisso. Um registro forjado pode ter requisição,
-  resultado e compromissos idênticos aos de um legítimo e continuar `verified`. Algumas formas sintéticas distinguíveis também
-  passam. Nenhum produtor ordinário atual grava essas formas, e testes fixam o comportamento.
+- **Formato legado de `sem_conteudo`.** O registro não guarda a dimensão de cada compromisso. Um registro forjado pode ter
+  `request_json`, `result_json` e compromissos idênticos aos de um legítimo e continuar `verified`. Os testes demonstram essa
+  identidade nas cinco posições de evidência examinadas. Recusar indistintamente esses registros também atingiria confirmações
+  legítimas do STF e do DataJud. A conferência recusa os dois formatos descritos no item 8, mas não valida todas as combinações
+  possíveis dos demais campos do registro.
 - **Cobertura.** Em `sem_conteudo`, havendo marca no acervo, confirmação de decisão em formato misto ou com compromisso não
   demonstrado fica `unknown`. Se a fonte permitida nunca
   trouxer a data de um julgado, ele pode ficar vetado por tempo indeterminado: perda de cobertura, sem confirmação indevida.

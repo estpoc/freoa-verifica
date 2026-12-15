@@ -381,16 +381,42 @@ class StjConnector(Connector):
 
     def _indice_existe(self) -> bool:
         """Índice local presente? Ausência efetiva (`FileNotFoundError`) é `False`; componente do caminho que não é diretório (ENOTDIR) não é ausência; falha de acesso
-        (EIO, ELOOP, permissão) ou tipo inesperado (diretório no lugar do arquivo) é indisponibilidade controlada."""
+        (EIO, ELOOP, permissão) ou tipo inesperado (diretório no lugar do arquivo) é indisponibilidade controlada.
+        O Windows responde `FileNotFoundError` (e não ENOTDIR) quando um componente do caminho é arquivo comum: nesse caso sobe-se
+        até o primeiro ancestral existente, que precisa ser diretório (senão o índice não está ausente, está ilegível). Link
+        simbólico quebrado, no próprio índice ou num ancestral, também é ilegível (não se prova que o índice não esteja do outro
+        lado dele)."""
         try:
             st = self.db_path.stat()
         except FileNotFoundError:
-            return False
+            return self._ausencia_provada()
         except OSError as exc:
             raise Unavailable('stj_indice_ilegivel') from exc
         if not stat_mod.S_ISREG(st.st_mode):
             raise Unavailable('stj_indice_ilegivel')
         return True
+
+    def _ausencia_provada(self) -> bool:
+        """`False` (índice ausente) se nem o índice existe como link e o primeiro ancestral existente é um diretório;
+        `Unavailable` se não é, se não se pôde examiná-lo ou se não há ancestral existente. A sequência `Path.parents` é finita e
+        termina na âncora do caminho ou em `.`."""
+        for nivel in (self.db_path, *self.db_path.parents):
+            try:
+                st = nivel.stat()
+            except FileNotFoundError:
+                try:
+                    nivel.lstat()
+                except FileNotFoundError:
+                    continue  # nem o link existe: sobe mais um nível
+                except OSError as exc:
+                    raise Unavailable('stj_indice_ilegivel') from exc
+                raise Unavailable('stj_indice_ilegivel')  # link simbólico quebrado
+            except OSError as exc:
+                raise Unavailable('stj_indice_ilegivel') from exc
+            if nivel == self.db_path or not stat_mod.S_ISDIR(st.st_mode):  # o índice surgiu entre as duas leituras: não se afirma ausência
+                raise Unavailable('stj_indice_ilegivel')
+            return False
+        raise Unavailable('stj_indice_ilegivel')
 
     def _espelhos(self, key: dict) -> tuple[list[str], int, bool, list[tuple[str, str, str]]]:
         """Índice local, sem rede: (acertos permitidos da classe completa e do número, espelhos ocultos por veto,
