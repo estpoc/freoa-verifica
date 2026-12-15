@@ -71,6 +71,40 @@ def _motivos_seguros(motivos):
     return motivos
 
 
+def _reserva_json(raw):
+    """Limite conservador para o decoder CPython, sem materializar tokens.
+
+    Entrada e saída custam até 4 bytes por byte cada; mais 8 cobrem o
+    writer Unicode e sua realocação transitória. ASCII sem escapes Unicode
+    usa um quarto dessa reserva. Por delimitador
+    e abertura de string, 256 bytes cobrem objetos, slots, crescimento de
+    listas/dicts e o memo de chaves (inclusive chaves repetidas). Contamos
+    ocorrências, nunca somente as chaves sobreviventes no objeto final.
+    """
+    # O pipe é UTF-8 delimitado por NUL. Não permitir a autodetecção UTF-16/32
+    # de json.loads(bytes), que interpreta delimitadores diferentes do scanner.
+    if b"\0" in raw or raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise RecusaSessao("MENSAGEM_CDP_INVALIDA")
+    custo = len(raw) * (4 if raw.isascii() and b"\\u" not in raw else 16) + 8192
+    string = False
+    profundidade = 0
+    for token in re.finditer(rb'\\.|["{}\[\],:]', raw):
+        valor = token[0]
+        if valor == b'"':
+            string = not string
+            if string:
+                custo += 256
+        elif not string:
+            custo += 256
+            if valor in (b"{", b"["):
+                profundidade += 1
+                if profundidade > 128:
+                    raise RecusaSessao("MENSAGEM_CDP_INVALIDA")
+            elif valor in (b"}", b"]"):
+                profundidade -= 1
+    return custo
+
+
 class CanalPipe:
     """Fila de bytes limitada; reservas precedem leitura, cópia e interpretação JSON."""
 
@@ -156,15 +190,29 @@ class CanalPipe:
             return None
         with self.lock:
             self.bytes_fila -= tamanho
-        reserva = len(raw) * 64 + 4096
-        self.sessao.reservar(reserva)
+        reserva = 0
         try:
+            self.sessao.reservar(8192)  # scanner, iterador e contadores antes de alocar
+            reserva = 8192
+            estimada = _reserva_json(raw)
+            self.sessao.reservar(estimada - reserva)
+            reserva = estimada
             if not raw:
                 raise RecusaSessao("CANAL_ASSISTIDO_PERDIDO")
             obj = json.loads(raw)
             if not isinstance(obj, dict):
                 raise ValueError
             return Mensagem(obj, self.sessao, reserva, recebida_em)
+        except t.TransportError as exc:
+            self.sessao.liberar(reserva)
+            codigo = str(exc)
+            if re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", codigo) is None:
+                codigo = "MENSAGEM_CDP_INVALIDA"
+            raise RecusaSessao(codigo) from None
+        except RecusaSessao:
+            self.sessao.encerrar()
+            self.sessao.liberar(reserva)
+            raise
         except (ValueError, UnicodeError, RecursionError):
             self.sessao.encerrar()
             self.sessao.liberar(reserva)

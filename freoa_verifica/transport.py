@@ -546,7 +546,10 @@ def capturar_navegador(url: str, *, home: Path | None = None) -> Response:
         if not re.fullmatch(r"[A-Za-z0-9_]{1,96}", motivo):
             motivo = "RESPOSTA_NAVEGADOR_INESPERADA"
         categoria = "ambiental_desafio" if motivo == "DESAFIO_NAVEGADOR" else "resposta_inesperada"
-        raise Unavailable(motivo, categoria, {"modo": "navegador_automatizado"}) from None
+        evidencia = {"modo": "navegador_automatizado"}
+        if isinstance(exc, TransportError) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", str(exc)):
+            evidencia["codigo_interno"] = str(exc)
+        raise Unavailable(motivo, categoria, evidencia) from None
 
 
 def capturar_assistida(
