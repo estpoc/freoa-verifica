@@ -790,7 +790,7 @@ class StjConnector(Connector):
         banco = self.db_path.parent / "verifica.sqlite3"
         try:
             conn.create_function("fv_em_api", 1, _em_api_migracao, deterministic=True)
-            # A38: linha cuja PRÓPRIA URL de recurso é `/api/` é vetada, com ou sem recibo correspondente.
+            # Linha cuja PRÓPRIA URL de recurso é `/api/` é vetada, com ou sem recibo correspondente.
             livre = "NOT fv_em_api(json_extract(fts_stj.payload,'$._resource_url'))"
             if banco.is_file():
                 try:

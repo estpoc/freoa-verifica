@@ -1374,7 +1374,7 @@ def test_migracao_preserva_entrada_de_outro_conector_so_com_metadados_e_a_instal
         assert "EVIDENCIA_AUSENTE" not in json.dumps(r, default=str) and r.get("itens", []) == []
 
 
-# ---- rodada 5 ---------------------------------------------------------------------------------------------------------
+# ---- recibos mistos: ementa e inteiro teor em recibos diferentes -----------------------------------------------------------------
 M_EMENTA, M_INTEIRO = "marcaementa", "marcainteiro"
 TEXTO_OFICIAL = "TEXTOOFICIALVIGENTEMARCA"
 
@@ -1899,7 +1899,7 @@ def test_indice_ja_aberto_filtra_na_leitura_apos_marca_posterior(tmp_path, monke
             c.fetch(_candidato(antigo["sha256"], antigo["final_url"], quando))  # candidato obtido antes da marca
 
 
-# ---- rodada 5 (lista fechada) -----------------------------------------------------------------------------------------
+# ---- sincronização: lista fechada de recursos ----------------------------------------------------------------------------
 def _nova_captura(svc, corpo=b"corpo-b", url=f"https://{HOST}/dataset/p/resource/z/download/b.csv", quando="2026-12-03T00:00:00+00:00"):
     return repo.save_capture(svc.conn, Response(url, url, 200, {"content-type": "text/csv"}, corpo,
                                                 hashlib.sha256(corpo).hexdigest(), quando, [], "text/csv"), "stj", home=svc.home)

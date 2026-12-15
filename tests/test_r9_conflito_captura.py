@@ -1,4 +1,4 @@
-"""Rodada 9 do PR #149: conflito de identidade da captura é indisponibilidade (nunca falha de parse nem
+"""Conflito de identidade da captura é indisponibilidade (nunca falha de parse nem
 confirmação parcial) e `capture_id` não textual no registro autenticado não estoura."""
 from __future__ import annotations
 
