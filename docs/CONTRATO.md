@@ -353,3 +353,64 @@ Registradas sem correção, para decisão do supervisor (`service.py` de 239bef6
 ## O que o teste verifica
 
 Para cada caso (`tests/contrato/harness.py:CASOS`), em cada adaptador, a resposta atual normalizada (seção "Voláteis") deve conter todos os caminhos congelados com o mesmo tipo (o valor `null` congelado aceita qualquer tipo; valor não nulo congelado não aceita `null`) e produzir o mesmo conjunto de valores nos campos de estado. Campo novo é aceito. Campo em `DEPRECATED` ou `EXPERIMENTAL` (por prefixo de caminho, chave `"<ferramenta>:<caminho>"`, com `[]` para listas) é dispensado. Testes negativos em memória garantem que a remoção de campo `stable`, a troca de tipo e a mudança de estado reprovam. Casos de erro HTTP do REST (problem+json) e estados que dependem de rede não estão congelados nesta versão.
+
+
+## Cotejo de dispositivo federal do Planalto (decisão XXXX-coleta-por-concordancia)
+
+`verify.verificar`, `verificar_citacao` (inclusive em `verificar_texto`) e
+`obter_dispositivo` acrescentam `concordancia` para o dispositivo de origem
+Planalto. A leitura integral inclui o recibo de cada subdispositivo.
+
+```text
+concordancia: {
+  estado: concorda | diverge_texto | diverge_estado | ausente | nao_comparavel,
+  motivo: string | null,
+  fonte_cotejo: "normas_leg",
+  urn: string | null,
+  cotejo_sha256: string | null,
+  cotejo_capturado_em: string | null,
+  nivel: string | null,
+  transformacoes: string[],
+  independencia_editorial: "nao_provada",
+  vetos: ("texto" | "temporal")[],
+  caminhos_cotejados: [{caminho, estado, motivo}],
+  candidato_vigente_com_texto: boolean,
+  subdispositivos_com_veto?: string[],
+  evidencias?: [{fonte, texto, sha256, capturado_em, url, ...}]
+}
+```
+
+A última captura `ok` é relida e autenticada localmente. Não há aquisição de
+cotejo durante a verificação. `diverge_texto` rebaixa texto conclusivo para
+`unknown/divergencia_entre_fontes`; `diverge_estado` rebaixa a dimensão temporal
+para `unknown/estado_divergente_entre_fontes`. Na obtenção, veto textual rebaixa
+o status da resposta; veto temporal rebaixa `vigencia`. Os dois podem coexistir. Recusas anteriores permanecem, com seus motivos.
+Concordância, ausência e não comparabilidade não promovem qualquer estado.
+
+Na divergência, `evidencias` contém o texto do Planalto e o texto de cotejo,
+ambos com hash e data da captura. O segundo traz a atribuição normas.leg.br,
+licença CC BY 4.0 e aviso de ausência de valor oficial (0085 §3.5). Nunca
+substitui `texto`, `texto_atual` ou `texto_integral` pelo texto do cotejo.
+Não se afirma independência editorial das fontes.
+
+Redação histórica ou original distinta da vigente produz
+`nao_comparavel/versao_historica_fora_do_cotejo`. A identidade do objeto da
+redação selecionada define comparabilidade: data e rótulo de versão não
+dispensam o cotejo da vigente. Data explícita exclui apenas estado. Falha de autenticação ou leitura
+do cotejo produz `nao_comparavel/cotejo_indisponivel` e retém conclusões de texto
+e tempo em `unknown`; não usa captura antiga nem declara ausência. A rota
+`normas_leg` continua fora deste veto e sujeita à recusa da 0085.
+
+Na API Python, `repo` continua sendo usado para consultar o cotejo mesmo com
+`persistir=False`. Obras materializadas por `populate_from_parsed` conservam o
+home do acervo para a consulta local mesmo sem `repo`. Resolvedores sem acervo
+associado não inventam captura de cotejo; o recibo declara ausência.
+
+O cotejo textual independe da conclusão temporal. Artigo também coteja seu
+caput. Na integral, filhos incluídos com veto textual ou falha de cotejo
+rebaixam o pai encontrada; seus caminhos constam em subdispositivos_com_veto.
+Recibo não concordante com candidato vigente com texto rebaixa texto ainda
+conclusivo por cotejo_nao_executado; a exclusão histórica fica fora desta
+rede de segurança. Campos classificadores são posteriores ao veto.
+Ausência de seleção inequívoca não prova versão histórica e não dispensa
+essa rede de segurança, mesmo com o rótulo `publicacao_original`.

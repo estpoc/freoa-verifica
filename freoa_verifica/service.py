@@ -1131,6 +1131,7 @@ class Verifica:
             proveniencia=_proveniencia(cap, saved),
             source_id=source_id,
             acervo_ate=acervo_ate,
+            acervo_home=str(self.home),
             fontes_consultadas=([{"fonte": "camara_legin", "resultado": "acervo", "motivo": None, "categoria": None}]
                                if source_id == "camara_legin" else []),
             procedencia_tipo=(cap.get("procedencia") if cap else None) or "nao_identificado",
@@ -2062,6 +2063,17 @@ class Verifica:
         finally:
             _ctx_abrangencia.reset(token_a)
             _ctx_cache_capturas.reset(token_c)
+        if versao == "publicacao_original" and not out.get("texto") and "concordancia" not in out:
+            # Mesmo quando não há versão original selecionável, declarar o limite
+            # do cotejo da obra Planalto já conhecida, sem resolver/adquirir outra.
+            cite = parse_one(citacao) if citacao else None
+            principal = self._resolver.resolve(cite.work) if cite and cite.work else next(
+                (r for r in self._resolver.works.values() if r.work_id == work_id), None)
+            if isinstance(principal, ResolvedWork):
+                from freoa_verifica.verify import recibo_concordancia, aplicar_veto_concordancia
+                aplicar_veto_concordancia(out, recibo_concordancia(
+                    principal, caminho or (cite.path if cite else None), {},
+                    conn=self.conn, home=self.home, data=data, versao=versao, redacao=None), obtencao=True)
         return _remissoes_no_texto_emitido(out)
 
     @_authenticated_output
@@ -2203,7 +2215,11 @@ class Verifica:
             meta = next((json.loads(b.text) for b in rw.document.editorial_blocks
                          if b.kind == "normas_leg_metadados"), {}) if rw.source_id == "normas_leg" else {}
             if meta.get("version") != "Original":
-                return {"status": "unknown", "reason_code": "primeira_publicacao_nao_identificada", "texto": None}
+                from freoa_verifica.verify import recibo_concordancia, aplicar_veto_concordancia
+                out = {"status": "unknown", "reason_code": "primeira_publicacao_nao_identificada", "texto": None}
+                aplicar_veto_concordancia(out, recibo_concordancia(
+                    rw, path, {}, conn=self.conn, home=self.home, data=data, versao=versao, redacao=None), obtencao=True)
+                return out
             # Auditoria 0085, I3: o texto `Original` de normas.leg.br reproduz a publicação no DOU,
             # declarada nos metadados da captura (sem valor oficial; atribuição na resposta).
         out = self._resposta_dispositivo(rw, path, data)
@@ -2236,6 +2252,7 @@ class Verifica:
             itens.append({"caminho": filho.path, "rotulo": filho.label, "status": r.get("status"), "texto": texto,
                           "truncado": bool(r.get("truncado")), "id_lexml": id_lexml, "urn_lexml": urn_lexml,
                           **({"reason_code": r.get("reason_code")} if r.get("reason_code") else {}),
+                          **({"concordancia": r["concordancia"]} if "concordancia" in r else {}),
                           "vigencia": {"status": vig.get("status"), "reason_code": vig.get("reason_code")}})
         out["subdispositivos"] = itens
         out["subdispositivos_total"] = len(filhos)
@@ -2247,6 +2264,18 @@ class Verifica:
         linhas += [f"{_marcador(i['rotulo'])} {i['texto'] if i.get('texto') else self._sem_texto_integral(i)}"
                    for i in itens]
         out["texto_integral"] = "\n".join(linhas) if linhas else None
+        vetados = [i for i in itens if i.get("texto") and (
+            "texto" in i.get("concordancia", {}).get("vetos", [])
+            or i.get("reason_code") in {"cotejo_indisponivel", "cotejo_nao_executado"}
+            or i.get("concordancia", {}).get("motivo") == "cotejo_indisponivel")]
+        if "concordancia" in out:
+            out["concordancia"]["subdispositivos_com_veto"] = [i["caminho"] for i in vetados]
+        if vetados and out.get("status") == "encontrada":
+            motivo = next((motivo for i in vetados
+                           for motivo in (i.get("concordancia", {}).get("motivo"), i.get("reason_code"))
+                           if motivo in {"cotejo_indisponivel", "cotejo_nao_executado"}),
+                          "divergencia_entre_fontes")
+            out.update(status="unknown", reason_code=motivo)
 
     @staticmethod
     def _sem_texto_integral(item: dict[str, Any]) -> str:
@@ -2256,6 +2285,16 @@ class Verifica:
         return f"(texto não servido: {motivo or 'indisponível'})"
 
     def _resposta_dispositivo(self, rw, path, data):
+        from freoa_verifica.verify import recibo_concordancia, aplicar_veto_concordancia
+
+        out = self._resposta_dispositivo_base(rw, path, data)
+        if "concordancia" not in out:
+            aplicar_veto_concordancia(out, recibo_concordancia(
+                rw, path, out.get("vigencia", {}), conn=self.conn, home=self.home, data=data,
+                redacao=None), obtencao=True)
+        return out
+
+    def _resposta_dispositivo_base(self, rw, path, data):
         """Construção comum do contrato de obtenção, inclusive nulidade dos campos."""
         sit = situacao.carregar(self.conn, rw, self.home)  # C2
         if not path:
@@ -2293,6 +2332,7 @@ class Verifica:
         # C3: com data pedida e sem redação selecionada, a atual não substitui a resposta.
         if red is None and data is None and tr.reason not in {"INICIO_SUCESSOR_DESCONHECIDO", "CAPTURA_DATA_INVALIDA"}:
             red = _current_redaction(prov)
+        redacao_servida = red
         texto = red.text if red else None
         vigente = _current_redaction(prov)
         texto_atual = None
@@ -2333,7 +2373,7 @@ class Verifica:
         if sem_texto and vig_status == "vigente_na_fonte":
             vig_status, vig_reason = "unknown", _SEM_REDACAO_NORMATIVA
         status_disp = "unknown" if sem_texto and vig_status not in ("revogado", "nao_existia") else "encontrada"
-        return {
+        out = {
             "status": status_disp,
             **({"reason_code": _SEM_REDACAO_NORMATIVA} if status_disp == "unknown" else {}),
             "work_id": rw.work_id,
@@ -2363,6 +2403,11 @@ class Verifica:
             **({"proveniencia": rw.proveniencia} if rw.proveniencia else {}),
             **({"capturas_recentes_nao_canonicas": recentes} if recentes else {}),
         }
+
+        from freoa_verifica.verify import recibo_concordancia, aplicar_veto_concordancia
+        aplicar_veto_concordancia(out, recibo_concordancia(
+            rw, path, out["vigencia"], conn=self.conn, home=self.home, data=data, redacao=redacao_servida), obtencao=True)
+        return out
 
     def _capturas_recentes_nao_canonicas(self, rw, path: str | None) -> list[dict]:
         """0091: declara capturas mais novas não canônicas da mesma obra e fonte; sem efeito em vigência ou texto."""
@@ -3189,6 +3234,20 @@ class Verifica:
         if out.get("resolucao_presumida") and trecho and cite and cite.work and cite.path:
             self._aplicar_d4(out, cite, trecho, data, modo)
             _normalizar_aditivos(out)
+        # XXXX: última atribuição antes do recibo, após situação, identidade e D4.
+        # O resolver em memória não adquire nada; o cotejo só relê o blob local.
+        if cite is not None and cite.work is not None and cite.path:
+            from freoa_verifica.verify import recibo_concordancia, aplicar_veto_concordancia
+            rw_cotejo = self._resolver.resolve(cite.work)
+            if isinstance(rw_cotejo, ResolvedWork):
+                recibo = out.get("concordancia")
+                if recibo is None or (data is None and "temporal" not in recibo.get("vetos", [])):
+                    from freoa_verifica.verify import combinar_recibos_concordancia
+                    atualizado = recibo_concordancia(
+                        rw_cotejo, cite.path, out["temporal"], conn=self.conn, home=self.home, data=data)
+                    aplicar_veto_concordancia(out, atualizado)
+                    recibo = combinar_recibos_concordancia(recibo, atualizado)
+                aplicar_veto_concordancia(out, recibo)
         if gravar:
             if self._read_only:
                 out["registro"] = {"gravado": False, "motivo": "somente_leitura"}  # C11: modo declarado
@@ -5213,6 +5272,11 @@ class Verifica:
 
         if not run_id or not isinstance(run_id, str):
             return {"status": "inexistente", "run_id": run_id}
+
+        try:
+            run_id.encode("utf-8")
+        except UnicodeEncodeError:  # substituto isolado: nunca chega ao SQLite nem volta na resposta (#160)
+            return invalido(ascii(run_id), "IDENTIFICADOR_NAO_CODIFICAVEL")
 
         try:
             row = self.conn.execute("SELECT * FROM run WHERE id=?", (run_id,)).fetchone()
