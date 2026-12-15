@@ -4932,6 +4932,11 @@ class Verifica:
             return {"status": "inexistente", "run_id": run_id}
 
         try:
+            run_id.encode("utf-8")
+        except UnicodeEncodeError:  # substituto isolado: nunca chega ao SQLite nem volta na resposta (#160)
+            return invalido(ascii(run_id), "IDENTIFICADOR_NAO_CODIFICAVEL")
+
+        try:
             row = self.conn.execute("SELECT * FROM run WHERE id=?", (run_id,)).fetchone()
         except sqlite3.OperationalError as exc:
             if "decode" not in str(exc).lower():  # texto que não é UTF-8 na linha: adulteração, não falha de acesso
