@@ -15,6 +15,62 @@ from freoa_verifica.registro import politica_atual
 from tests.test_concordancia_veto import ambiente, guardar, sem_rede  # noqa: F401
 
 
+def test_h8_aceita_finalizacao_centralizada():
+    from tests.test_citacao_lista_caminho_selecionado import (
+        test_h8_selecao_explicita_em_todas_as_saidas,
+    )
+
+    test_h8_selecao_explicita_em_todas_as_saidas()
+
+
+@pytest.mark.parametrize("indice", range(7))
+@pytest.mark.parametrize("mutacao", ["omitir", "sempre", "nunca", "persistencia"])
+def test_h8_detecta_perda_de_selecao_em_cada_chamada(monkeypatch, indice, mutacao):
+    tree = ast.parse(Path(verify.__file__).read_text(encoding="utf-8"))
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "verificar")
+    calls = [n for n in ast.walk(func) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "_persist"]
+    call = calls[indice]
+    if mutacao == "persistencia":
+        call.args[1] = ast.Constant(False)
+    elif mutacao == "omitir":
+        call.keywords = [kw for kw in call.keywords if kw.arg != "caminho_selecionado"]
+    else:
+        next(kw for kw in call.keywords if kw.arg == "caminho_selecionado").value = ast.Constant(
+            mutacao == "sempre",
+        )
+    _fonte_mutada(monkeypatch, tree)
+    with pytest.raises(AssertionError):
+        test_h8_aceita_finalizacao_centralizada()
+
+
+@pytest.mark.parametrize("indice", range(11))
+def test_h8_e_t6_detectam_cada_desvio_do_finalizador(monkeypatch, indice):
+    tree = ast.parse(Path(verify.__file__).read_text(encoding="utf-8"))
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "verificar")
+    calls = [n for n in ast.walk(func) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "finalizar"]
+    calls[indice].func.id = "_persist"
+    _fonte_mutada(monkeypatch, tree)
+    with pytest.raises(AssertionError):
+        test_h8_aceita_finalizacao_centralizada()
+    with pytest.raises(AssertionError):
+        test_t6_saidas_posteriores_passam_pelo_ponto_unico()
+
+
+def _fonte_mutada(monkeypatch, tree):
+    """Mutação só em memória; a fonte de produção e as fixtures ficam intactas."""
+    original = Path.read_text
+    source = ast.unparse(tree)
+
+    def read_text(path, *args, **kwargs):
+        if path == Path(verify.__file__):
+            return source
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
 @pytest.mark.parametrize("persistir", [True, False])
 @pytest.mark.parametrize("composta,diverge,status,motivo", [
     pytest.param(False, True, "unknown", "divergencia_entre_fontes", id="T1"),

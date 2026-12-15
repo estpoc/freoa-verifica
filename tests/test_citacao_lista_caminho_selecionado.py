@@ -304,12 +304,31 @@ def test_h8_selecao_explicita_em_todas_as_saidas():
 
     tree = ast.parse(Path(verify.__file__).read_text(encoding="utf-8"))
     functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    calls = [node for node in ast.walk(functions["verificar"])
+    func = functions["verificar"]
+    final = next(node for node in func.body
+                 if isinstance(node, ast.FunctionDef) and node.name == "finalizar")
+    # As 17 saídas continuam protegidas: seis recusas anteriores à resolução
+    # e onze saídas pelo finalizador comum de veto, cobertura e persistência.
+    returns = [node for stmt in func.body if stmt is not final
+               for node in ast.walk(stmt) if isinstance(node, ast.Return)]
+    assert len(returns) == 17
+    for node in returns:
+        assert isinstance(node.value, ast.Call)
+        assert isinstance(node.value.func, ast.Name)
+        assert node.value.func.id == ("_persist" if node.lineno < final.lineno else "finalizar")
+    final_calls = [node for node in ast.walk(final)
+                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                   and node.func.id == "_persist"]
+    assert len(final_calls) == 1
+    calls = [node for node in ast.walk(func)
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
              and node.func.id == "_persist"]
-    assert len(calls) == 17
+    assert len(calls) == 7
     for call in calls:
         assert "caminho_selecionado" in {kw.arg for kw in call.keywords}
+        selected = next(kw.value for kw in call.keywords if kw.arg == "caminho_selecionado")
+        assert ast.dump(selected) == ast.dump(ast.parse("_path is not None", mode="eval").body)
+        assert isinstance(call.args[1], ast.Name) and call.args[1].id == "persistir"
     for name in ("_persist", "_respeitar_confianca_da_citacao"):
         args = functions[name].args
         assert "caminho_selecionado" not in {arg.arg for arg in args.posonlyargs + args.args}
