@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pathlib
 import sqlite3
+import uuid
 
 import pytest
 
@@ -739,8 +741,118 @@ def test_componente_do_caminho_que_nao_e_diretorio_nao_e_ausencia(tmp_path, monk
             novo = svc.home / "stj_fts.sqlite"
             novo.unlink()
             arquivo = svc.home / "intermediario"
-            arquivo.write_text("arquivo comum")
+            arquivo.write_text("arquivo comum", encoding="utf-8")
             con.db_path = arquivo / "stj_fts.sqlite"
+        if modo == "offline":
+            monkeypatch.setenv("FV_OFFLINE", "1")
+        ident = svc.verificar_citacao(CITACAO)["identity"]
+        if modo == "offline":
+            _nao_afirma_unicidade(ident)
+        else:
+            assert (ident["status"], ident["reason_code"]) == ("unavailable", "EVIDENCIA_INDISPONIVEL"), ident
+
+
+def _indice_em(caminho):
+    from freoa_verifica.connectors.stj import StjConnector
+    return StjConnector(caminho)._indice_existe()
+
+
+def _stat_do_windows(monkeypatch, *nomes):
+    """O Windows responde `FileNotFoundError` (errno 2, winerror 3) a componente do caminho que é arquivo comum, e não
+    `NotADirectoryError`: simula, no Linux, a resposta do Windows para os componentes de nome dado."""
+    import errno
+
+    def como_no_windows(real):
+        def ler(self, *a, **k):
+            if self.name in nomes:
+                raise FileNotFoundError(errno.ENOENT, "O sistema não pode encontrar o caminho especificado")
+            return real(self, *a, **k)
+        return ler
+    for metodo in ("stat", "lstat"):  # no Python 3.14 `lstat` não passa por `stat`
+        monkeypatch.setattr(pathlib.Path, metodo, como_no_windows(getattr(pathlib.Path, metodo)))
+
+
+@pytest.mark.parametrize("profundidade", [1, 2])
+def test_indice_com_ancestral_que_e_arquivo_na_resposta_do_windows_nao_e_ausencia(tmp_path, monkeypatch, profundidade):
+    from freoa_verifica.connectors.base import Unavailable
+    arquivo = tmp_path / "intermediario"
+    arquivo.write_text("arquivo comum", encoding="utf-8")
+    caminho = arquivo / "stj_fts.sqlite" if profundidade == 1 else arquivo / "sub" / "stj_fts.sqlite"
+    _stat_do_windows(monkeypatch, "stj_fts.sqlite", "sub")
+    with pytest.raises(Unavailable) as exc:
+        _indice_em(caminho)
+    assert exc.value.reason == "stj_indice_ilegivel"
+
+
+@pytest.mark.parametrize("como", ["inexistente_direto", "diretorios_inexistentes", "ancestral_diretorio_simulado"])
+def test_indice_ausente_de_verdade_segue_sendo_ausencia(tmp_path, monkeypatch, como):
+    """Controle: arquivo ou diretórios que não existem (primeiro ancestral existente é um diretório) é ausência."""
+    if como == "inexistente_direto":
+        caminho = tmp_path / "stj_fts.sqlite"
+    elif como == "diretorios_inexistentes":
+        caminho = tmp_path / "nao" / "existe" / "stj_fts.sqlite"
+    else:  # a resposta do Windows para caminho cujo ancestral existente é um diretório
+        caminho = tmp_path / "nao" / "existe" / "stj_fts.sqlite"
+        _stat_do_windows(monkeypatch, "stj_fts.sqlite")
+    assert _indice_em(caminho) is False
+
+
+def test_indice_caminho_relativo_e_raiz_nao_entram_em_laco(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert _indice_em(pathlib.Path("nao-existe") / "stj_fts.sqlite") is False
+    assert _indice_em(pathlib.Path("stj_fts.sqlite")) is False
+    raiz = pathlib.Path(tmp_path.anchor)
+    assert _indice_em(raiz / f"nao-existe-{uuid.uuid4().hex}" / "stj_fts.sqlite") is False
+
+
+def test_indice_com_falha_de_acesso_ao_examinar_o_ancestral_e_ilegivel(tmp_path, monkeypatch):
+    import errno
+    import pathlib
+    from freoa_verifica.connectors.base import Unavailable
+    real = pathlib.Path.stat
+
+    def stat(self, *a, **k):
+        if self.name == "stj_fts.sqlite":
+            raise FileNotFoundError(errno.ENOENT, "ausente")
+        if self.name == "protegido":
+            raise PermissionError(errno.EACCES, "negado")
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "stat", stat)
+    with pytest.raises(Unavailable) as exc:
+        _indice_em(tmp_path / "protegido" / "stj_fts.sqlite")
+    assert exc.value.reason == "stj_indice_ilegivel"
+
+
+@pytest.mark.parametrize("onde", ["ancestral", "proprio_indice"])
+def test_indice_com_link_simbolico_quebrado_e_ilegivel(tmp_path, onde):
+    """Conservador: o destino do link não existe, mas não se prova que o índice não esteja do outro lado dele."""
+    import os
+    from freoa_verifica.connectors.base import Unavailable
+    try:
+        os.symlink(tmp_path / "destino-inexistente", tmp_path / "link", target_is_directory=onde == "ancestral")
+    except (PermissionError, NotImplementedError):
+        pytest.skip("criar link simbólico exige privilégio neste sistema")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:  # privilégio ausente no Windows
+            raise
+        pytest.skip("criar link simbólico exige privilégio neste sistema")
+    with pytest.raises(Unavailable) as exc:
+        _indice_em(tmp_path / "link" / "stj_fts.sqlite" if onde == "ancestral" else tmp_path / "link")
+    assert exc.value.reason == "stj_indice_ilegivel"
+
+
+@pytest.mark.parametrize("politica", POLITICAS)
+@pytest.mark.parametrize("modo", ["offline", "online"])
+def test_ancestral_arquivo_na_resposta_do_windows_nao_confirma_unicidade(tmp_path, monkeypatch, politica, modo, proibir_rede):
+    """Pelo serviço: com a resposta do Windows o índice não é lido como ausente e a resposta não sai `verified`."""
+    svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[_item("dup-1", 1)])
+    with svc:
+        _a_com_prova(svc, con)
+        (svc.home / "stj_fts.sqlite").unlink()
+        arquivo = svc.home / "intermediario"
+        arquivo.write_text("arquivo comum", encoding="utf-8")
+        con.db_path = arquivo / "stj_fts.sqlite"
+        _stat_do_windows(monkeypatch, "stj_fts.sqlite")
         if modo == "offline":
             monkeypatch.setenv("FV_OFFLINE", "1")
         ident = svc.verificar_citacao(CITACAO)["identity"]

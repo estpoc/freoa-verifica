@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import sqlite3
 
 import pytest
@@ -594,19 +595,18 @@ def test_confirmacao_direta_de_outra_fonte_com_marca_do_stj_no_acervo_segue_veri
 # ---- Limites declarados do formato legado ----------------------------------------------------------------------------
 
 
-def test_limite_declarado_evidencia_de_dimensao_nao_verified_pode_mascarar_identidade_vetada(tmp_path, monkeypatch):
-    """LIMITE DECLARADO: a atribuição geral de compromissos a dimensões é impossível no formato legado, e a implementação
-    também mantém `verified` algumas formas sintéticas fora do padrão ordinário. Aqui, identidade `verified` com tripla
-    incompleta de recibo vetado e evidência completa e permitida numa dimensão `unknown`: os compromissos são os de um
-    registro legítimo e o `result_json` difere dele pelo estado e pelo `reason_code` da dimensão de texto (distinguível pelo formato, mas não recusado).
-    Nenhum produtor ordinário grava essa forma. Se a conferência passar a recusá-la, atualizar a documentação."""
+def test_evidencia_de_dimensao_unknown_nao_mascara_identidade_vetada(tmp_path, monkeypatch):
+    """Identidade `verified` com tripla incompleta de recibo vetado e evidência completa e permitida numa dimensão `unknown`:
+    os compromissos são os de um registro legítimo, mas o `result_json` difere dele pelo estado e pelo `reason_code` da dimensão
+    de texto. Nenhum produtor ordinário grava essa forma (texto, vigência e suporte ficam `not_assessed`): a conferência a recusa."""
     monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
     with t._acervo_stj(tmp_path, monkeypatch) as svc:
         veto, _permitido, _ = t._misto(svc, "inteiro_teor")
         r = t._estado_publico(svc, _gravar_dimensoes(
             svc, "sem_conteudo", identity=("verified", DECISAO, [{"capture_id": veto, **INCOMPLETA}]),
             text=("unknown", "TRECHO_NAO_CONFERE", [_simples(svc, "outra")])))
-        assert r["estado"]["identity"] == {"status": "verified", "reason_code": DECISAO}
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": INDISPONIVEL}
+        assert r["invalidado_por"] == "0106" and r["conferencia_veto"] == "indisponivel"
 
 
 def test_limite_declarado_duas_evidencias_na_identidade_uma_incompleta_e_vetada_outra_permitida(tmp_path, monkeypatch):
@@ -933,3 +933,160 @@ def test_confirmacao_multipla_com_evidencia_irrecuperavel_fica_indisponivel(tmp_
             politica_atual.reset(token)
         lido = t._estado_publico(svc, run)
         assert lido["estado"]["identity"] == {"status": "unknown", "reason_code": INDISPONIVEL}
+
+
+# ---- Confirmação de decisão fora do que o fluxo ordinário grava (recusa pelo próprio formato) -------------------------
+
+_FORA_DE_NOT_ASSESSED = [("text", "unavailable", "EVIDENCIA_INDISPONIVEL"), ("text", "unknown", "TRECHO_NAO_CONFERE"),
+                         ("temporal", "unknown", "SEM_FUNDAMENTO"), ("temporal", "unavailable", "FONTE_INDISPONIVEL"),
+                         ("support", "unknown", "SUPORTE_NAO_CONFERE"), ("support", "unavailable", "FONTE_INDISPONIVEL")]
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("dim,status,motivo", _FORA_DE_NOT_ASSESSED)
+def test_confirmacao_de_decisao_com_dimensao_fora_de_not_assessed_e_recusada(tmp_path, monkeypatch, via, codigo, dim, status, motivo):
+    """Texto, vigência e suporte `not_assessed` é o que o fluxo ordinário grava; qualquer outro estado, mesmo sem ser `verified`
+    e com todos os compromissos casando com recibos não vetados, é forma sintética: a conferência fica indisponível."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        ev = _simples(svc, "ident")  # a mesma evidência nas duas dimensões: um só compromisso, e só o estado decide
+        run = _gravar_dimensoes(svc, "sem_conteudo", identity=("verified", codigo, [ev]), **{dim: (status, motivo, [ev])})
+        out = t._registro_por(svc, monkeypatch, via, run)
+        t._sem_verified(out, "sem_conteudo", INDISPONIVEL)
+        assert out["conferencia_veto"] == "indisponivel"
+
+
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("dim", ["text", "temporal", "support"])
+@pytest.mark.parametrize("forma", ["ausente", "status_nulo", "status_lista", "status_numero", "status_objeto"])
+def test_confirmacao_de_decisao_com_dimensao_ausente_ou_ilegivel_e_recusada_sem_excecao(tmp_path, monkeypatch, codigo, dim, forma):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        resultado = _resultado([_simples(svc, "ident")], codigo)
+        if forma == "ausente":
+            del resultado[dim]
+        else:
+            resultado[dim]["status"] = {"status_nulo": None, "status_lista": ["not_assessed"], "status_numero": 7,
+                                        "status_objeto": {"x": 1}}[forma]
+        r = t._estado_publico(svc, _gravar_resultado(svc, "sem_conteudo", resultado))
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": INDISPONIVEL}
+        assert r["conferencia_veto"] == "indisponivel"
+
+
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("dim", ["text", "temporal", "support"])
+def test_confirmacao_de_decisao_com_dimensao_nao_objeto_nao_levanta_excecao(tmp_path, monkeypatch, codigo, dim):
+    """Mesmo recebendo diretamente uma dimensão que não é objeto, o auxiliar devolve conferência indisponível sem levantar exceção."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        ev = _simples(svc, "ident")
+        res = {**_resultado([ev], codigo), "registro": "sem_conteudo"}
+
+        def compromisso(_conn, _tipo, texto):  # determinístico: o recibo permitido casa, e só o formato pode recusar
+            return hashlib.sha256(texto.encode()).hexdigest()
+        gravado = compromisso(None, "evidencia", json.dumps(
+            {k: ev[k] for k in ("capture_id", "sha256", "url")}, ensure_ascii=False, sort_keys=True))
+        assert svc._registro_com_vinculo_vetado({"result": res, "compromissos": [gravado]}, "sem_conteudo", compromisso) is False
+        campos = {"result": {**res, dim: "texto"}, "compromissos": [gravado]}
+        assert svc._registro_com_vinculo_vetado(campos, "sem_conteudo", compromisso) is None
+
+
+@pytest.mark.parametrize("codigo", [[DECISAO], {"x": DECISAO}, None, 7])
+@pytest.mark.parametrize("quantas", [1, 2])
+def test_identidade_verified_com_codigo_que_nao_e_texto_fica_indisponivel(tmp_path, monkeypatch, codigo, quantas):
+    """Evidências completas e permitidas: o código ilegível não permite descartar a confirmação de decisão nem conferir a contagem."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        evidencias = [_simples(svc, nome) for nome in ("um", "dois")[:quantas]]
+        r = t._estado_publico(svc, _gravar_resultado(svc, "sem_conteudo", _resultado(evidencias, codigo)))
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": INDISPONIVEL}
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+def test_confirmacao_ordinaria_com_dimensoes_not_assessed_de_qualquer_motivo_segue_verified(tmp_path, monkeypatch, politica, codigo):
+    """Só o estado conta, não o `reason_code`: o fluxo ordinário traz `SEM_TRECHO` ou `CONFRONTO_DE_DECISAO_NAO_REALIZADO`."""
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        resultado = _resultado([_simples(svc, "ident")], codigo)
+        resultado["text"]["reason_code"] = "CONFRONTO_DE_DECISAO_NAO_REALIZADO"
+        r = t._estado_publico(svc, _gravar_resultado(svc, politica, resultado))
+        assert r["estado"]["identity"] == {"status": "verified", "reason_code": codigo}
+        assert "invalidado_por" not in r and "conferencia_veto" not in r
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_decisao_confirmada_com_dois_recibos_distintos_na_identidade_e_recusada(tmp_path, monkeypatch, via):
+    """`DECISAO_CONFIRMADA_NA_CAPTURA` traz uma só evidência (o fluxo ordinário grava um compromisso): dois recibos distintos
+    na identidade, ambos permitidos e casando, não são o formato ordinário."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        run = _gravar_dimensoes(svc, "sem_conteudo", identity=("verified", DECISAO, [_simples(svc, "um"), _simples(svc, "dois")]))
+        assert len(svc.conn.execute("SELECT evidencias_compromissos FROM run WHERE id=?", (run,)).fetchone()[0].split("hmac1")) == 3
+        out = t._registro_por(svc, monkeypatch, via, run)
+        t._sem_verified(out, "sem_conteudo", INDISPONIVEL)
+        assert out["conferencia_veto"] == "indisponivel"
+
+
+def test_decisao_confirmada_com_dois_recibos_um_deles_de_outra_dimensao_e_recusada(tmp_path, monkeypatch):
+    """O compromisso extra pode vir de qualquer posição (`evidencia` na raiz, por exemplo): o número gravado é 2."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        r = t._estado_publico(svc, _gravar_resultado(svc, "sem_conteudo", _resultado(
+            [_simples(svc, "um")], evidencia=_simples(svc, "dois"))))
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": INDISPONIVEL}
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+def test_confirmacao_multipla_com_dois_recibos_distintos_segue_verified(tmp_path, monkeypatch, politica):
+    """Os dois recibos distintos só são recusados com o código de decisão única: o de processo (por julgado) fica como estava."""
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        r = t._estado_publico(svc, _gravar_resultado(svc, politica, _resultado([_simples(svc, "um"), _simples(svc, "dois")], PROCESSO)))
+        assert r["estado"]["identity"] == {"status": "verified", "reason_code": PROCESSO}
+        assert "invalidado_por" not in r and "conferencia_veto" not in r
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("forma", ["text_unavailable", "temporal_unknown", "dimensao_ausente", "dois_recibos"])
+def test_veto_provado_tem_precedencia_sobre_a_recusa_do_formato(tmp_path, monkeypatch, via, codigo, forma):
+    """Com compromisso casando com recibo vetado o desfecho é `OBTENCAO_EM_CAMINHO_VETADO` (sem `conferencia_veto`), mesmo que o
+    formato também seja recusado (dois recibos só o são com o código de decisão única)."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        veto, _permitido, _ = t._misto(svc, "inteiro_teor")
+        url = svc.conn.execute("SELECT url FROM capture WHERE id=?", (veto,)).fetchone()[0]
+        vetada = t._evidencia(svc, veto, url)
+        resultado = _resultado([vetada, _simples(svc, "outra")] if forma == "dois_recibos" else [vetada], codigo)
+        if forma == "text_unavailable":
+            resultado["text"]["status"] = "unavailable"
+        elif forma == "temporal_unknown":
+            resultado["temporal"]["status"] = "unknown"
+        elif forma == "dimensao_ausente":
+            del resultado["support"]
+        out = t._registro_por(svc, monkeypatch, via, _gravar_resultado(svc, "sem_conteudo", resultado))
+        t._sem_verified(out, "sem_conteudo", VETADO)
+        assert "conferencia_veto" not in out
+
+
+def test_recusa_do_formato_so_vale_com_identidade_verified(tmp_path, monkeypatch):
+    """Identidade que não é `verified`: nada a rebaixar na identidade, e o formato das outras dimensões não a recusa."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        t._misto(svc, "ementa")
+        r = t._estado_publico(svc, _gravar_dimensoes(
+            svc, "sem_conteudo", identity=("unknown", "NAO_CONFIRMADO_NO_ACERVO", [_simples(svc, "x")]),
+            text=("unavailable", "EVIDENCIA_INDISPONIVEL", [])))
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "NAO_CONFIRMADO_NO_ACERVO"}
+        assert r["estado"]["text"] == {"status": "unavailable", "reason_code": "EVIDENCIA_INDISPONIVEL"}
+        assert "invalidado_por" not in r and "conferencia_veto" not in r

@@ -259,7 +259,7 @@ def test_captura_real_que_estabelece_o_numero_novo_libera_com_a_identidade_intei
     """Sequência: recibo vetado com o número 2115899; recoleta sem número (segue vetada); captura real da
     fixture (número 2115898, classe AgInt no REsp) libera e a identidade vem toda dela."""
     import pathlib
-    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text())
+    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text(encoding="utf-8"))
                 if i["id"] == "1465063")
     antigo = {**real, "numeroProcesso": "2115899", "dataDecisao": "20240923"}
     svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[antigo])
@@ -421,7 +421,7 @@ def test_datas_diferentes_mantem_a_confirmacao_e_data_ausente_nao_distingue(tmp_
 @pytest.mark.parametrize("modo", ["offline", "online"])
 def test_captura_real_da_fixture_com_segundo_documento_vetado_de_mesma_data(tmp_path, monkeypatch, politica, modo):
     import pathlib
-    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text())
+    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text(encoding="utf-8"))
                 if i["id"] == "1465063")
     b = {**real, "id": "1465064", "numeroRegistro": "202304276801"}
     svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[real])
@@ -530,7 +530,7 @@ def test_espelho_vetado_so_no_indice_conta_na_confirmacao_datada(tmp_path, monke
 @pytest.mark.parametrize("modo", ["offline", "online"])
 def test_captura_real_da_fixture_com_segundo_espelho_oculto_so_no_indice(tmp_path, monkeypatch, politica, modo, proibir_rede):
     import pathlib
-    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text())
+    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text(encoding="utf-8"))
                 if i["id"] == "1465063")
     b = {**real, "id": "1465064", "numeroRegistro": "202304276801"}
     c = {**real, "id": "1465065", "numeroRegistro": "202304276802", "numeroProcesso": "7654321"}
@@ -745,7 +745,7 @@ def test_destino_com_o_espelho_antigo_datado_de_b_oculto_nao_confirma_a(tmp_path
 @pytest.mark.parametrize("modo", ["offline", "online"])
 def test_captura_real_da_fixture_com_b_vetado_e_recoleta_sem_data(tmp_path, monkeypatch, politica, modo, proibir_rede):
     import pathlib
-    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text())
+    real = next(i for i in json.loads((pathlib.Path(__file__).parent / "fixtures" / "stj_espelhos_amostra.json").read_text(encoding="utf-8"))
                 if i["id"] == "1465063")
     b = {**real, "id": "1465064", "numeroRegistro": "202304276801"}
     svc, con = _montar(tmp_path, monkeypatch, politica, "stj", itens_stj=[real])
