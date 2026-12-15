@@ -128,3 +128,63 @@ execução completa dá ok (exit 0). Linhas puladas não são reclassificadas.
 
 Não há integração com service/verify, captura de texto, selo ou índice.
 A coleta ao vivo e a integração do veto pertencem a outras tasks.
+
+
+## Veto na verificação (tcol3b)
+
+Decisão do Fable, N1–N15, fechamento à prova de falha, sem rede.
+
+1. Alcance: dispositivo federal cujo texto vem de captura do Planalto.
+   normas_leg permanece unknown/rota_nao_qualificada; CVM, BCB e jurisprudência
+   ficam fora. Só a última captura ok guardada é relida e autenticada. Outros
+   status são ausência. Falha local produz nao_comparavel/cotejo_indisponivel
+   e rebaixa conclusões de texto e tempo; nunca recorre à captura anterior.
+2. texto_p é a redação efetivamente confrontada ou servida. e_estr é vigente
+   para dispositivo inequívoco com texto não vazio, revogado quando assim
+   marcado na captura, e nenhum nos demais casos. e_apur é vigente ou
+   revogado quando a dimensão temporal é conclusiva, pelo mapeamento da r3.
+3. Candidatos: P e, em nível de artigo (sem ponto), P.caput, quando existentes
+   na leitura. O mapeamento fica em verify.py; concordancia.py não muda.
+   Com e_estr vigente, cotejar(candidato, vigente, texto_p, leitura) compara
+   texto independentemente da dimensão temporal; diverge_texto veta texto.
+   Em separado, cotejar usa e_apur ou, na sua ausência, e_estr; diverge_estado
+   veta tempo. Os dois vetos podem coexistir.
+4. Todo dispositivo cujo texto sustenta conclusão entra. Se a confrontação
+   usar descendentes, estes também precisam de cotejo. Na integral, cada
+   filho é cotejado. Filho incluído com veto textual, cotejo_indisponivel ou
+   cotejo_nao_executado rebaixa o pai encontrada para unknown, com
+   divergencia_entre_fontes ou o motivo de falha correspondente. O recibo
+   do pai lista subdispositivos_com_veto.
+5. Aplicação depois de identidade, quarentena, bloqueios, situação e D4.
+   Texto: unknown/divergencia_entre_fontes. Tempo:
+   unknown/estado_divergente_entre_fontes, sem afirmar vigência ou revogação.
+   Vigência tipada, avisos e agregados são calculados depois do veto.
+   Evidências conservam os dois textos, hashes, datas e atribuição da 0085 §3.5.
+6. Rede de segurança: texto ainda conclusivo, candidato vigente com texto
+   não vazio e recibo diferente de concorda resultam em
+   unknown/cotejo_nao_executado, exceto na exclusão histórica abaixo.
+7. Texto é comparável se e somente se a redação que sustenta a conclusão
+   é o mesmo objeto da redação vigente da captura, qualquer que seja data
+   ou versao. Redação histórica ou original distinta é
+   nao_comparavel/versao_historica_fora_do_cotejo, sem veto e fora da rede de
+   segurança. Data explícita exclui apenas a comparação de estado.
+   Ausência de redação selecionada ou seleção ambígua não prova essa exceção;
+   o rótulo publicacao_original, sozinho, não dispensa a rede de segurança.
+8. Monotonia por complemento: recusas unknown, ambiguous, unavailable,
+   not_found, not_assessed e equivalentes da obtenção (ambigua, indisponivel,
+   inexistente, nao_encontrada, formato_invalido e requer_conferencia) conservam status e motivo.
+   Todo outro status é rebaixado na dimensão vetada. Concordância, ausência
+   e não comparabilidade não alteram dimensões, salvo a rede de segurança
+   e a falha local expressamente previstas.
+9. Toda resposta de dispositivo no alcance contém concordancia. Campos
+   anteriores são preservados; acrescentam-se vetos (texto e/ou temporal),
+   caminhos_cotejados ({caminho, estado, motivo}),
+   candidato_vigente_com_texto (guarda N9) e, na integral,
+   subdispositivos_com_veto. Precedência: diverge_texto, diverge_estado,
+   concorda se alguma comparação concordou sem veto, nao_comparavel, ausente.
+   independencia_editorial permanece nao_provada; nenhuma confirmação por
+   fontes independentes é afirmada.
+10. Texto do cotejo só aparece em evidencias; nunca ocupa campo de texto do
+    dispositivo. Não existe opção, ambiente ou configuração que desligue ou
+    atenue o veto. Cobertura: verify.verificar, verificar_citacao,
+    verificar_texto, obter_dispositivo (individual e integral), MCP, REST e CLI.
