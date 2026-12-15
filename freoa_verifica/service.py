@@ -3429,8 +3429,8 @@ class Verifica:
         # não supera classe gravada divergente (auditoria 1.2.0).
         rows = [r for r in rows if _classe_compativel(r, key)]
         if key.year:
-            # ano da data válida; linha sem data (ou com data que não é reconhecida) segue a semântica de sempre: ano ''
-            rows = [r for r in rows if ((data_iso_valida(r["judgment_date"]) or r["judgment_date"] or "")[:4]) == str(key.year)]
+            # ano só da data válida; data ausente ou inválida não estabelece ano (nem a leitura crua do prefixo)
+            rows = [r for r in rows if (data_iso_valida(r["judgment_date"]) or "")[:4] == str(key.year)]
         if key.organ:
             rows = [r for r in rows if self._organ_key(r["organ"]) == self._organ_key(key.organ)]
         vetadas = [r for r in rows if self._decisao_vetada(r["id"])]  # 0106: ausentes antes de qualquer conferência
