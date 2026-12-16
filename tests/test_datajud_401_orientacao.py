@@ -121,3 +121,14 @@ def test_evidencia_vazia_ou_nula(monkeypatch, vazia):
     with pytest.raises(Unavailable) as ei:
         DatajudConnector()._post("tjsp", {})
     assert ei.value.evidencia["orientacao"] and ei.value.reason == "http_401"
+
+
+def test_401_preserva_evidencia_integral_do_transporte(monkeypatch):
+    # campos reais do transporte (saltos, retry_after, ...) não podem se perder no relançamento
+    ev = {"status": 401, "url": URL, "saltos": [URL, URL + "?x=1"], "retry_after": "7", "extra": {"a": [1, 2]}}
+    entrada = json.loads(json.dumps(ev))
+    exc = _post401(monkeypatch, ev)
+    assert {k: v for k, v in exc.evidencia.items() if k != "orientacao"} == entrada
+    assert ev == entrada  # evidência recebida não é mutada
+    assert exc.categoria == "recusa_identificado"
+    assert exc.classificacao()["evidencia_indisponibilidade"] == {**entrada, "orientacao": exc.evidencia["orientacao"]}
