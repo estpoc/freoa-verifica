@@ -25,6 +25,10 @@ from freoa_verifica.transport import Response
 
 # Chave pública documentada na wiki DataJud (não é segredo).
 _DEFAULT_KEY = "TXpyMllLSUJIOW84aDU4bldtY2M6ZnQxaTN0WkxRcENaanQzWU9aRGw2dw=="
+_ORIENTACAO_401 = (
+    "DataJud recusou a chave (HTTP 401). O CNJ pode ter trocado a chave pública: confira a vigente em "
+    "https://datajud-wiki.cnj.jus.br/api-publica/acesso/ e defina-a em FV_DATAJUD_KEY."
+)
 
 _HOSTS = frozenset({"api-publica.datajud.cnj.jus.br"})
 _PREFIXES = {"api-publica.datajud.cnj.jus.br": ("/api_publica_",)}
@@ -248,21 +252,26 @@ class DatajudConnector(Connector):
             raise Unavailable("tribunal_invalido")
         url = f"https://api-publica.datajud.cnj.jus.br/api_publica_{tribunal}/_search"
         payload = json.dumps(body).encode("utf-8")
-        return connector_fetch(
-            url,
-            hosts=self.hosts,
-            path_prefixes=self.path_prefixes,
-            mimes=self.mimes,
-            user_agent=self.user_agent,
-            method="POST",
-            body=payload,
-            headers={
-                "Authorization": f"APIKey {_api_key()}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-            timeout=120.0,
-        )
+        try:
+            return connector_fetch(
+                url,
+                hosts=self.hosts,
+                path_prefixes=self.path_prefixes,
+                mimes=self.mimes,
+                user_agent=self.user_agent,
+                method="POST",
+                body=payload,
+                headers={
+                    "Authorization": f"APIKey {_api_key()}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                timeout=120.0,
+            )
+        except Unavailable as exc:
+            if exc.reason != "http_401":
+                raise
+            raise Unavailable(exc.reason, exc.categoria, {**exc.evidencia, "orientacao": _ORIENTACAO_401}) from exc
 
 
 def court_from_cnj(number: str) -> str | None:

@@ -74,7 +74,8 @@ Ver [limites da entrega](auditoria/0089/implementacao-trilha-b.md).
 ## Indisponibilidade classificada (decisão 0045)
 
 Toda indisponibilidade de fonte mantém o `motivo` e, quando há prova, traz `categoria` e
-`evidencia_indisponibilidade` (`status`, `marcador`, `cabecalho`, `sha256`, `url`):
+`evidencia_indisponibilidade` (`status`, `marcador`, `cabecalho`, `sha256`, `url` e, só no 401 do DataJud,
+`orientacao`, texto fixo do conector que não é prova e não altera a categoria):
 
 | categoria | prova | efeito no teste live |
 |---|---|---|
@@ -85,6 +86,15 @@ Toda indisponibilidade de fonte mantém o `motivo` e, quando há prova, traz `ca
 | `regressao` | exceção não prevista do próprio código | falha |
 
 Sem prova não há categoria. Desafio e recusa continuam sem contorno.
+
+### DataJud: chave pública (`FV_DATAJUD_KEY`)
+
+O DataJud exige a chave pública do CNJ no cabeçalho `Authorization`. O conector traz uma chave embutida;
+a variável de ambiente `FV_DATAJUD_KEY`, quando definida, a substitui. O CNJ pode trocar a chave: a vigente
+está em <https://datajud-wiki.cnj.jus.br/api-publica/acesso/>. Se o DataJud responde 401, o estado é
+indisponível (`http_401`, `recusa_identificado`) e a evidência traz `orientacao` com essa indicação. O texto
+é o mesmo com ou sem a variável, a chave nunca aparece na saída e não há nova tentativa. A renovação
+automática da chave fica para a 1.4.1 (decisão XXXX).
 
 ## normas.leg.br: obtenção e atribuição (0085)
 
