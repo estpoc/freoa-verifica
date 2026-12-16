@@ -1321,16 +1321,23 @@ class AdaptadorNavegador(AdaptadorCDP):
         if c.resposta.body and c.resposta.mime in {"text/html", "application/xhtml+xml"}:
             from freoa_verifica.texto_resposta import texto_do_response
             reserva = len(c.resposta.body) * 8 + 8192
-            self.sessao.reservar(reserva)
+            retido = 0
             try:
+                self.sessao.reservar(reserva)
+                retido = reserva
                 texto = texto_do_response(c.resposta)
                 if re.search(
                     r"<meta\b[^>]{0,4096}\bhttp-equiv\s*=\s*(?:\"\s*refresh\s*\"|'\s*refresh\s*'|refresh)(?=\s|/|>)",
                     texto, re.I,
                 ):
                     raise a.RecusaSessao("PAGINA_INTERMEDIARIA_NAVEGADOR")
+            except t.TransportError as exc:
+                codigo = str(exc)
+                if re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", codigo) is None:
+                    codigo = "INTERPRETACAO_ASSISTIDA_INVALIDA"
+                raise a.RecusaSessao(codigo) from None
             finally:
-                self.sessao.liberar(reserva)
+                self.sessao.liberar(retido)
         recibo = {
             "procedencia": "navegador_automatizado", "modalidade_acesso": "navegador_automatizado",
             "sessao_id": c.sessao_id, "obtencao_id": c.obtencao_id,
