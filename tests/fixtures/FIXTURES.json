@@ -2112,6 +2112,147 @@
   "file": "normas_leg/normas_leg_sonda_script_987.captura.json",
   "sha256": "5e518aef560008ee6271e4d7a672b45a1e7052985fdd6822f781282e56968a47"
  },
+ "planalto_cf_1988_compilada_0098": {
+  "bytes": 1605613,
+  "capturado_em": "2026-12-16T03:40:21.432105+00:00",
+  "categoria": "captura_real",
+  "content_type": "text/html",
+  "file": "planalto/planalto_cf_1988_compilada_0098.html",
+  "importacao_offline": {
+   "origem": null,
+   "recibo_original": {
+    "arquivo": "planalto_cf_1988_compilada_0098.html",
+    "bytes": 1605613,
+    "cabecalhos": {
+     "content-length": "1605613",
+     "content-type": "text/html",
+     "date": "Wed, 16 Dec 2026 03:40:46 GMT",
+     "last-modified": "Mon, 14 Dec 2026 15:46:49 GMT"
+    },
+    "capturado_em": "2026-12-16T03:40:21.432105+00:00",
+    "commit": "1dcc87b55238653a111784e678a11f18d86e1cf0",
+    "content_type": "text/html",
+    "formato": "navegador_0098_avulsa",
+    "iniciado_em": "2026-12-16T03:39:58.295208+00:00",
+    "navegador_automatizado": {
+     "alvos_novos": {},
+     "alvos_sem_contencao": 0,
+     "argumentos_lancamento": [
+      "C:\\Users\\rfreoa\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+      "--user-data-dir=C:\\dev\\tmp\\140\\nuccf-home-2\\staging\\sessoes-assistidas\\sessao-0089-97175ef979f740b9a65a8045267bc79b",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-sync",
+      "--no-proxy-server",
+      "--disable-breakpad",
+      "--remote-debugging-pipe",
+      "--headless=new",
+      "--accept-lang=pt-BR",
+      "--disable-component-update",
+      "--disable-background-networking",
+      "--no-pings",
+      "--disable-domain-reliability",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE www.planalto.gov.br",
+      "--remote-debugging-io-pipes=588,584",
+      "about:blank"
+     ],
+     "cabecalhos": {
+      "Accept-Language": "pt-BR,pt;q=0.9"
+     },
+     "componentes_admitidos": 0,
+     "contagens_cookies_extra_info": {
+      "set-cookie": 2,
+      "set-cookie2": 0
+     },
+     "contencoes_alvos": {},
+     "content_encoding": null,
+     "documentos": 1,
+     "emissor_certificado": "Sectigo Public Server Authentication CA OV R36",
+     "encoded_data_length": null,
+     "ip_remoto": "170.246.255.181",
+     "modalidade_acesso": "navegador_automatizado",
+     "navegador": "Chrome/159.0.8154.59",
+     "obtencao_id": "5112587b2fe842959c9128f35a4ea334",
+     "procedencia": "navegador_automatizado",
+     "protocolo": "http/1.1",
+     "robots": {
+      "alvos_novos": {},
+      "alvos_sem_contencao": 0,
+      "argumentos_lancamento": [
+       "C:\\Users\\rfreoa\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+       "--user-data-dir=C:\\dev\\tmp\\140\\nuccf-home-2\\staging\\sessoes-assistidas\\sessao-0089-97175ef979f740b9a65a8045267bc79b",
+       "--no-first-run",
+       "--no-default-browser-check",
+       "--disable-sync",
+       "--no-proxy-server",
+       "--disable-breakpad",
+       "--remote-debugging-pipe",
+       "--headless=new",
+       "--accept-lang=pt-BR",
+       "--disable-component-update",
+       "--disable-background-networking",
+       "--no-pings",
+       "--disable-domain-reliability",
+       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE www.planalto.gov.br",
+       "--remote-debugging-io-pipes=588,584",
+       "about:blank"
+      ],
+      "cabecalhos": {
+       "Accept-Language": "pt-BR,pt;q=0.9"
+      },
+      "componentes_admitidos": 0,
+      "contagens_cookies_extra_info": {
+       "set-cookie": 0,
+       "set-cookie2": 0
+      },
+      "contencoes_alvos": {},
+      "content_encoding": null,
+      "corpo_descartado": true,
+      "documentos": 1,
+      "emissor_certificado": "Sectigo Public Server Authentication CA OV R36",
+      "encoded_data_length": null,
+      "ip_remoto": "170.246.255.181",
+      "modalidade_acesso": "navegador_automatizado",
+      "navegador": "Chrome/159.0.8154.59",
+      "obtencao_id": "0b781a5e3d674aae9dc6da9023c8f52b",
+      "procedencia": "navegador_automatizado",
+      "protocolo": "http/1.0",
+      "sessao_id": "c2646f435c1f417c854c020d37c64cc7",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "status": 404,
+      "url": "https://www.planalto.gov.br/robots.txt",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+     },
+     "sessao_id": "c2646f435c1f417c854c020d37c64cc7",
+     "sha256": "70e7ba1d46dcabfbf496e112416966594c5de9270a56e468ab4953610986979f",
+     "status": 200,
+     "url": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicaocompilado.htm",
+     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+    },
+    "sha256": "70e7ba1d46dcabfbf496e112416966594c5de9270a56e468ab4953610986979f",
+    "status": 200,
+    "unavailable": false,
+    "url": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicaocompilado.htm",
+    "url_final": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicaocompilado.htm",
+    "versao": "1.4.0a13"
+   },
+   "recibo_sha256": "d551d50f5318cac290c040dd7891d33e2c29bc4d039af27d0e9eb2b56aeecdcc"
+  },
+  "metodo": "GET",
+  "origem_metadados": "captura_instrumento",
+  "sha256": "70e7ba1d46dcabfbf496e112416966594c5de9270a56e468ab4953610986979f",
+  "status": 200,
+  "url": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicaocompilado.htm",
+  "url_final": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicaocompilado.htm",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 freoa-verifica/1.4.0a13 (+https://github.com/rickfreoa/freoa-verifica)"
+ },
+ "planalto_cf_1988_compilada_0098__captura": {
+  "bytes": 5968,
+  "categoria": "metadados_captura",
+  "descreve": "planalto_cf_1988_compilada_0098",
+  "file": "planalto/planalto_cf_1988_compilada_0098.captura.json",
+  "sha256": "a3885272b1b0ad760071acdf9c4f53ab82060afe90cab2afa9ab23fe81793117"
+ },
  "planalto_lei_10303_2001": {
   "bytes": 104183,
   "capturado_em": "2026-10-17T20:46:08.268794+00:00",
@@ -2842,9 +2983,9 @@
   "origem_metadados": "recorte_de_captura_oficial",
   "recorte_de_captura_oficial": {
    "conferencia_captura_do_autor": {
+    "nota": "segunda captura da mesma página, feita pelo autor do PR no mesmo dia, usada só como conferência do recorte; a origem declarada é a captura do mantenedor",
     "original_bytes": 123733,
-    "original_sha256": "f73e24442eb34d5c52799c3ee7e44d2c7337c137f16931b6ebd8cb464a975f52",
-    "nota": "segunda captura da mesma página, feita pelo autor do PR no mesmo dia, usada só como conferência do recorte; a origem declarada é a captura do mantenedor"
+    "original_sha256": "f73e24442eb34d5c52799c3ee7e44d2c7337c137f16931b6ebd8cb464a975f52"
    },
    "original_bytes": 124094,
    "original_sha256": "5fa8b6abf0f3d0d847311fdbe47f1a28c306c0b1b250f366087c3551dcd66410",

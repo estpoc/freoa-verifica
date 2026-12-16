@@ -178,3 +178,86 @@ Elemento sem regra recusa. As conferências da r3 permanecem.
 As regras valem com e sem origem, na exportação e no gate oficial. A assinatura,
 a posição e a resposta de `_exigir_recorte_oficial` permanecem iguais, assim
 como as chamadas incondicionais da instalação (regras 9.1 a 9.5).
+
+
+### Regravação canônica
+
+R6 substitui as permissões anteriores de `.zst`, `blobs/` vazio e qualquer
+interpretação de disposição física livre do banco. As demais conferências e
+os detalhes anteriores de recusa permanecem.
+
+- **R6.1 — Construção única.** `snapshot.construir_banco_recorte` é chamada pelo
+  exportador com filtros e pelo verificador. Executa `connect`, `derivados.definir`,
+  limpeza, cópia filtrada nas colunas de `SNAPSHOT_TABLE_COLUMNS`, regeneração
+  de `fts_redaction`, commit, VACUUM, fechamento e canonização. Os valores passam
+  pelo Python coluna a coluna: não há backup, VACUUM INTO ou cópia de registro cru.
+  A cópia usa ORDER BY pela chave primária (rowid na ausência); a FTS usa
+  `redaction.id`. A mudança de bytes no recorte está autorizada; o ramo completo
+  conserva sua construção. Do pacote são copiados somente linhas inventariadas,
+  chaves de `meta` admitidas por R4.2 (inclusive ausência legada de
+  `derived_version`) e `schema_version.applied_at` depois de casar R4.2.
+  Todo o resto é regenerado. As novas tabelas da main `capture_marca` e
+  `decision_document_historico` são obrigatoriamente vazias no recorte; mantém-se
+  a proteção 0106 que recalcula as marcas dos recibos no exportador.
+- **R6.2 — Canonização.** Apenas no arquivo fabricado ou regravado: depois de
+  fechado e sem WAL, `limpar_espaco_livre`; depois, 1 nos campos 24–27, 40–43 e
+  92–95, e 0 em 96–99. O arquivo abre por `abrir()` e tem `integrity_check=ok`.
+  Nunca se corrigem bytes recebidos para aceitá-los.
+- **R6.3 — Cabeçalho fechado.** `HEADER_RULES` cobre cada um dos 100 bytes
+  exatamente uma vez, conforme a tabela abaixo. Constantes medidas no `connect`
+  real e banco exportado, SQLite 3.50.4. A conferência vale nos três bancos,
+  junto da verificação física anterior, preservando `formato_fisico_nao_admitido`.
+  Diferença na nova conferência: `cabecalho:<offset inicial>`.
+- **R6.4 — Regravação.** Depois das conferências por banco e da igualdade R4.4,
+  regrava-se uma vez o datado em temporário fora do home e compara-se seu SHA-256
+  com `db_sha256`. Diferença ou falha (texto indecodificável, conflito de chave,
+  erro SQLite) recusa `forma_canonica:banco`, no gate e na exportação. Não se
+  mascaram bytes nem se admitem exceções na comparação.
+- **R6.5 — Gzip exclusivo.** No recorte, sempre `.gz`, mesmo com Zstandard
+  importável. Extensão diferente recusa `involucro:<item>` antes de descompactar.
+  Zstandard sai porque a biblioteca não é declarada no projeto e seu ramo não
+  tinha ambiente de prova. `_compress` e `_decompress_to` não mudam nos demais
+  fluxos.
+- **R6.6 — Arquivos regulares.** Somente arquivos regulares previstos por R4.6
+  e seus diretórios ancestrais. Diretório vazio, diretório sem arquivo previsto,
+  symlink e junção recusam `arquivo_fora_do_recorte:<nome>`.
+- **R6.7 — Limite.** Nenhum byte físico do banco é conteúdo livre. Continua
+  livre o valor lógico de célula inventariada, em linha fechada por captura
+  incluída, sujeito à completude na exportação. Continuam os limites R4.8 de
+  blobs, evidências da Câmara, codificação deflate válida, MTIME/XFL/OS do gzip
+  e invólucro externo do asset. Sai o fluxo Zstandard. Pacote legítimo exportado
+  por SQLite cuja regravação local difira é recusado: recusa em excesso admitida,
+  sem prova entre versões.
+
+| Offset | Campo | Regra / valor literal |
+|---|---|---|
+| 0–15 | cadeia mágica | `SQLite format 3\0` |
+| 16–17 | tamanho de página | 4096 |
+| 18 | versão de escrita | 2 |
+| 19 | versão de leitura | 2 |
+| 20 | espaço reservado | 0 |
+| 21 | fração máxima de carga | 64 |
+| 22 | fração mínima de carga | 32 |
+| 23 | fração de folha | 32 |
+| 24–27 | contador de alterações | canônico: 1 |
+| 28–31 | tamanho em páginas | recomputado: tamanho do arquivo ÷ 4096 |
+| 32–35 | primeira página livre | 0 |
+| 36–39 | quantidade de páginas livres | 0 |
+| 40–43 | cookie de esquema | canônico: 1 |
+| 44–47 | formato de esquema | 4 |
+| 48–51 | cache padrão | 0 |
+| 52–55 | maior raiz (auto-vacuum) | 0 |
+| 56–59 | codificação de texto | 1 (UTF-8) |
+| 60–63 | user_version | 0 |
+| 64–67 | vacuum incremental | 0 |
+| 68–71 | application_id | 0 |
+| 72–91 | reservado | todos 0 |
+| 92–95 | version-valid-for | canônico: 1 |
+| 96–99 | versão SQLite | canônico: 0 |
+
+O campo 96–99 varia por versão da SQLite; 24–27, 40–43 e 92–95 variam por
+histórico. A disposição do corpo pode variar por versão. Só os quatro campos
+expressos são canonizados na fabricação; o corpo é reconstruído da lógica e
+comparado integralmente. A publicação oficial requer prova entre versões no CI.
+A assinatura, posição e forma de recusa de `_exigir_recorte_oficial` não mudam
+(R6.9), inclusive quando uma proteção anterior recusa antes de alcançar o gate.

@@ -214,7 +214,10 @@ def registrar_cvm(conn: sqlite3.Connection, home: Any, connector: Any, cand: Any
 
     try:
         resp = connector.fetch_situacao(cand)
-        captura = repo.save_capture(conn, resp, "cvm_normas", home=home)
+        try:
+            captura = repo.save_capture(conn, resp, "cvm_normas", home=home)
+        except repo.IdentityConflict as exc:  # conflito de identidade = evidência indisponível
+            raise Unavailable("captura_conflito_identidade") from exc
         from freoa_verifica.connectors.cvm_normas import _parse_key
         lida = ler_situacao_pagina(texto_do_response(resp), _parse_key(cand.key))
         if lida is None:
@@ -358,7 +361,10 @@ def _reler_bcb(svc: Any, row: Any, caps: list, rw: Any) -> WorkStatus:
         conn_obj = svc._get("bcb")
         resp = conn_obj.fetch(Candidate("bcb", f"bcb:{tipo}:{numero}", f"{tipo} {numero}", cap["url"],
                                         metadata={"tipo": tipo, "numero": numero}))
-        captura = repo.save_capture(svc.conn, resp, "bcb", home=svc.home)
+        try:
+            captura = repo.save_capture(svc.conn, resp, "bcb", home=svc.home)
+        except repo.IdentityConflict as exc:  # conflito de identidade = evidência indisponível
+            raise Unavailable("captura_conflito_identidade") from exc
         from freoa_verifica.texto_resposta import texto_do_response
 
         lida = ler_bcb(texto_do_response(resp))

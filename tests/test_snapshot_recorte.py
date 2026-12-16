@@ -104,19 +104,27 @@ def contaminate_canonical(directory, variant):
             conn.commit()
             conn.execute("VACUUM")
         limpar_espaco_livre(dated)
+        r6_normalize_header(dated)
         shutil.copyfile(dated, alias)
         snapshot._compress(dated, dated)
     elif variant in {"alias_bytes", "compressed_bytes"}:
-        # Contador de mudanças: bytes diferentes, mesmas linhas e mesmo esquema.
+        # Timestamp estrutural válido: bytes diferentes, mesmas linhas filtradas.
+        from freoa_verifica.snapshot_recorte import abrir
         data = bytearray(dated.read_bytes())
-        data[27] ^= 1
+        with closing(abrir(dated)) as conn:
+            applied = conn.execute("SELECT applied_at FROM schema_version LIMIT 1").fetchone()[0].encode()
+        offset = data.index(applied)
+        data[offset:offset+4] = b"1999" if applied[:4] != b"1999" else b"2000"
         alias.write_bytes(data)
         if variant == "compressed_bytes":
             snapshot._compress(alias, dated)
             shutil.copyfile(dated, alias)
     elif variant.startswith("zst_"):
         skipped = b"\x50\x2a\x4d\x18" + struct.pack("<I", len(variant)) + variant.encode()
-        data = compressed.read_bytes()
+        compressed.unlink()
+        manifest["db_compactado"] = dated.name + ".zst"
+        compressed = directory / manifest["db_compactado"]
+        data = bytes.fromhex("28b52ffd2000010000")
         data = {"zst_before": skipped + data, "zst_after": data + skipped,
                 "zst_tail": data + b"SENT_zst_tail", "zst_double": data + data}[variant]
         compressed.write_bytes(data)
@@ -169,7 +177,7 @@ def canonical_format(monkeypatch, variant):
     if variant.startswith("gz_") or variant == "gz":
         monkeypatch.setitem(sys.modules, "zstandard", None)
     elif variant.startswith("zst"):
-        pytest.importorskip("zstandard")
+        monkeypatch.setitem(sys.modules, "zstandard", None)
 
 
 @pytest.mark.parametrize("variant", CANON_VARIANTS)
@@ -246,6 +254,8 @@ def test_canonical_legitimate(verifica_populada, tmp_path, monkeypatch, codec, m
     source, _, _ = verifica_populada
     export = tmp_path / "export"
     assert snapshot.export_snapshot(source.conn, source.home, export, recorte="legislacao")["status"] == "ok"
+    if codec == "zst":
+        r6_contaminate(export, "zst_plain")
     origin = route(export, mode, tmp_path, monkeypatch)
     pin(monkeypatch, tmp_path / "freoa-verifica-snapshot-test.tar.gz")
     with Verifica(tmp_path / "target") as target:
@@ -254,8 +264,12 @@ def test_canonical_legitimate(verifica_populada, tmp_path, monkeypatch, codec, m
         rows = {t: list(map(tuple, target.conn.execute(f"SELECT * FROM {t}"))) for t in ("decision", "decision_document")}
         blobs = hashes(target.home / "blobs")
         result = snapshot.install_snapshot(target, None if mode == "url" else origin, url=origin if mode == "url" else None)
-        assert result["status"] == "ok", result
-        assert result["vinculado"] is (local_decisions == 0)
+        if codec == "zst":
+            assert result["motivo"] == "snapshot_oficial_fora_do_recorte", result
+            assert result["detalhe"].startswith("involucro:"), result
+        else:
+            assert result["status"] == "ok", result
+            assert result["vinculado"] is (local_decisions == 0)
         for table, values in rows.items():
             assert list(map(tuple, target.conn.execute(f"SELECT * FROM {table}"))) == values
         assert all(hashes(target.home / "blobs")[k] == v for k, v in blobs.items())
@@ -814,3 +828,262 @@ def test_redaction_shadow_residue_refused(verifica_populada, tmp_path):
     conn.commit()
     conn.close()
     assert snapshot._exigir_recorte_oficial(export, manifest)["motivo"] == "snapshot_oficial_fora_do_recorte"
+
+
+# R6: pacotes sintéticos relacrados; bytes recebidos nunca são corrigidos pelo gate.
+HEADER_FIELDS = [(0,16),(16,18),(18,19),(19,20),(20,21),(21,22),(22,23),(23,24),
+    (24,28),(28,32),(32,36),(36,40),(40,44),(44,48),(48,52),(52,56),(56,60),
+    (60,64),(64,68),(68,72),(72,92),(92,96),(96,100)]
+
+
+def r6_normalize_header(path):
+    data = bytearray(path.read_bytes())
+    for offset, value in ((24,1),(40,1),(92,1),(96,0)):
+        data[offset:offset+4] = value.to_bytes(4, "big")
+    path.write_bytes(data)
+
+
+def r6_contaminate(directory, variant):
+    from freoa_verifica.snapshot_recorte import limpar_espaco_livre
+    manifest = json.loads((directory / "MANIFEST.json").read_bytes())
+    dated = directory / manifest["db_arquivo"]
+    compressed = directory / manifest["db_compactado"]
+    if variant.startswith("header_"):
+        offset = int(variant.split("_")[1])
+        end = dict(HEADER_FIELDS)[offset]
+        data = bytearray(dated.read_bytes())
+        if offset in (24,40,48,92,96):
+            data[offset:end] = b"SENT"
+        else:
+            data[offset] ^= 1
+        dated.write_bytes(data)
+    elif variant in ("ghost", "rowid", "varint"):
+        with closing(sqlite3.connect(dated)) as conn:
+            if variant == "ghost":
+                sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='work'").fetchone()[0]
+                conn.execute("ALTER TABLE work ADD COLUMN ghost TEXT")
+                conn.execute("UPDATE work SET ghost='SENT_r6_ghost'")
+                conn.execute("PRAGMA writable_schema=ON")
+                conn.execute("UPDATE sqlite_master SET sql=? WHERE name='work'", (sql,))
+            elif variant == "rowid":
+                conn.execute("UPDATE work SET rowid=rowid+713")
+            else:
+                before = conn.execute("SELECT * FROM work").fetchall()
+                root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name='work'").fetchone()[0]
+            conn.commit()
+        if variant == "varint":
+            data = bytearray(dated.read_bytes())
+            base = (root - 1) * 4096
+            assert data[base] == 13
+            assert int.from_bytes(data[base+3:base+5], "big") == 1
+            cell = int.from_bytes(data[base+8:base+10], "big")
+            end = base + cell
+            while data[end] & 128:
+                end += 1
+            rowid = end + 1
+            assert data[rowid] == 1
+            # SENT_r6_varint: rowid 1 passa de 01 para 80 01, mesmo valor lógico.
+            replacement = data[base+cell:rowid] + b"\x80" + data[rowid:base+4096]
+            data[base+cell-1:base+4096] = replacement
+            data[base+5:base+7] = (cell-1).to_bytes(2, "big")
+            data[base+8:base+10] = (cell-1).to_bytes(2, "big")
+            dated.write_bytes(data)
+        with closing(sqlite3.connect(dated)) as conn:
+            assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            if variant == "varint":
+                assert conn.execute("SELECT * FROM work").fetchall() == before
+        limpar_espaco_livre(dated)
+        r6_normalize_header(dated)
+    elif variant.startswith("empty_"):
+        name = {"empty_root": "SENT_r6_empty", "empty_blobs": "blobs/SENT_r6_empty_blobs",
+                "empty_blobs_root": "blobs"}[variant]
+        (directory / name).mkdir()
+    elif variant == "symlink":
+        try:
+            (directory / "SENT_r6_link").symlink_to(dated)
+        except OSError:
+            pytest.skip("plataforma sem permissao para symlink")
+    elif variant == "zst_plain":
+        compressed.unlink()
+        manifest["db_compactado"] = dated.name + ".zst"
+        compressed = directory / manifest["db_compactado"]
+        # Quadro Zstandard vazio válido; não requer biblioteca para testar extensão.
+        compressed.write_bytes(bytes.fromhex("28b52ffd2000010000"))
+    if variant.startswith("header_") or variant in ("ghost", "rowid", "varint"):
+        shutil.copyfile(dated, directory / "verifica.sqlite3")
+        with gzip.open(compressed, "wb") as stream:
+            stream.write(dated.read_bytes())
+    seal_canonical(directory, manifest)
+
+
+@pytest.mark.parametrize("variant", [*(f"header_{a}" for a,_ in HEADER_FIELDS),
+    "ghost", "rowid", "varint", "empty_root", "empty_blobs", "symlink", "zst_plain"])
+@pytest.mark.parametrize("exporting", [False, True])
+def test_r6_closed_bytes(verifica_populada, tmp_path, monkeypatch, variant, exporting):
+    from freoa_verifica import snapshot_recorte
+    source, _, _ = verifica_populada
+    dest = tmp_path / ("out.tar.gz" if exporting else "export")
+    original = snapshot_recorte.conferir_recorte
+    if exporting:
+        def tamper(directory, conn):
+            r6_contaminate(directory, variant)
+            return original(directory, conn)
+        monkeypatch.setattr(snapshot_recorte, "conferir_recorte", tamper)
+        result = snapshot.export_snapshot(source.conn, source.home, dest, recorte="legislacao")
+        assert result["status"] == "erro", result
+        assert result["motivo"].startswith("recorte_violado:"), result
+        detail = result["motivo"].removeprefix("recorte_violado:")
+        assert not dest.exists()
+    else:
+        result = snapshot.export_snapshot(source.conn, source.home, dest, recorte="legislacao")
+        assert result["status"] == "ok", result
+        r6_contaminate(dest, variant)
+        before = hashes(dest)
+        result = snapshot._exigir_recorte_oficial(dest, json.loads((dest / "MANIFEST.json").read_bytes()))
+        assert result is not None, variant
+        assert result["motivo"] == "snapshot_oficial_fora_do_recorte", result
+        detail = result["detalhe"]
+        assert hashes(dest) == before
+    if variant in {f"header_{n}" for n in (24,40,48,92,96)}:
+        assert detail == "cabecalho:" + variant.split("_")[1]
+    if variant in ("ghost", "varint"):
+        assert detail == "forma_canonica:banco"
+    if variant.startswith("empty_") or variant == "symlink":
+        assert detail.startswith("arquivo_fora_do_recorte:")
+    if variant == "zst_plain":
+        assert detail.startswith("involucro:")
+
+
+@pytest.mark.parametrize("variant", ["header_48", "header_96", "ghost", "empty_root", "empty_blobs", "empty_blobs_root", "zst_plain"])
+@pytest.mark.parametrize("mode", ["file", "url", "release"])
+@pytest.mark.parametrize("accept", [False, True])
+def test_r6_install_refusal(verifica_populada, tmp_path, monkeypatch, variant, mode, accept):
+    # Reutiliza todas as asserções N1 e o transporte simulado da matriz anterior.
+    monkeypatch.setitem(globals(), "contaminate_canonical", r6_contaminate)
+    def pack_untrusted(directory, archive):
+        # O empacotador de produção só leva arquivos validados. O atacante
+        # fabrica seu tar diretamente, preservando também diretórios vazios.
+        with tarfile.open(archive, "w:gz") as tar:
+            for path in sorted(directory.rglob("*")):
+                tar.add(path, arcname=path.relative_to(directory).as_posix(), recursive=False)
+        digest = snapshot._sha256_file(archive)
+        from pathlib import Path
+        Path(str(archive) + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+        return digest
+    monkeypatch.setattr(snapshot, "pack_snapshot", pack_untrusted)
+    source, _, _ = verifica_populada
+    export = tmp_path / "export"
+    if variant == "empty_blobs_root":
+        with Verifica(tmp_path / "empty-source") as empty:
+            assert snapshot.export_snapshot(empty.conn, empty.home, export, recorte="legislacao")["status"] == "ok"
+    else:
+        assert snapshot.export_snapshot(source.conn, source.home, export, recorte="legislacao")["status"] == "ok"
+    r6_contaminate(export, variant)
+    origin = route(export, mode, tmp_path, monkeypatch)
+    pin(monkeypatch, tmp_path / "freoa-verifica-snapshot-test.tar.gz")
+    with Verifica(tmp_path / "target") as target:
+        for key in ("one", "two", "three"):
+            seed(target, key)
+        target.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        before = hashes(target.home)
+        transient = {p.name: p.read_bytes() for p in target.home.iterdir() if p.is_file()}
+        rows = list(map(tuple, target.conn.execute("SELECT * FROM capture ORDER BY id")))
+        staging = snapshot._new_staging
+        def guarded(**kw):
+            assert kw["prefix"] != "fv-snap-"
+            return staging(**kw)
+        monkeypatch.setattr(snapshot, "_new_staging", guarded)
+        monkeypatch.setattr(snapshot, "_restore_stj_ementas", lambda *a: pytest.fail("restoration before refusal"))
+        monkeypatch.setattr(snapshot.os, "replace", lambda *a: pytest.fail("swap before refusal"))
+        result = snapshot.install_snapshot(target, None if mode == "url" else origin,
+            url=origin if mode == "url" else None, aceitar_nao_vinculado=accept)
+        if variant in ("empty_root", "empty_blobs"):
+            # A proteção anterior de inventário recusa antes do gate; R6.9
+            # proíbe mudar a posição do gate para substituir esse diagnóstico.
+            name = "SENT_r6_empty" if variant == "empty_root" else "blobs/SENT_r6_empty_blobs"
+            assert result == {"status": "erro", "motivo": "diretorio_extra:" + name}
+        else:
+            assert result["motivo"] == "snapshot_oficial_fora_do_recorte", result
+        assert hashes(target.home) == before
+        assert {p.name: p.read_bytes() for p in target.home.iterdir() if p.is_file()} == transient
+        assert list(map(tuple, target.conn.execute("SELECT * FROM capture ORDER BY id"))) == rows
+        assert target.conn.execute("SELECT count(*) FROM decision").fetchone()[0] == 3
+        assert target.conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert not list(tmp_path.rglob("fv-snap-*"))
+
+
+def test_r6_fixed_point(verifica_populada, tmp_path):
+    from freoa_verifica import snapshot_recorte
+    source, _, _ = verifica_populada
+    source.conn.execute("UPDATE schema_version SET applied_at='2001-02-03 04:05:06'")
+    source.conn.commit()
+    dest = tmp_path / "export"
+    result = snapshot.export_snapshot(source.conn, source.home, dest, recorte="legislacao")
+    assert result["status"] == "ok", result
+    original = dest / "verifica.sqlite3"
+    for index in range(2):
+        output = tmp_path / f"copy{index}.db"
+        with closing(snapshot_recorte.abrir(original)) as conn:
+            snapshot.construir_banco_recorte(conn, output, snapshot_recorte.filtros(conn))
+        assert output.read_bytes() == original.read_bytes()
+        original = output
+    with closing(snapshot_recorte.abrir(original)) as conn:
+        assert conn.execute("SELECT DISTINCT applied_at FROM schema_version").fetchall() == [("2001-02-03 04:05:06",)]
+
+
+def test_r6_header_coverage(tmp_path):
+    from freoa_verifica import snapshot_recorte
+    rules = snapshot_recorte.HEADER_RULES
+    assert [n for start,end,_ in rules for n in range(start,end)] == list(range(100))
+    path = tmp_path / "header.db"
+    snapshot.connect(path).close()
+    snapshot.canonizar_banco_recorte(path)
+    snapshot_recorte._conferir_cabecalho(path)
+    data = path.read_bytes()
+    assert data[16:24] == bytes.fromhex("1000020200402020")
+    for offset,value in ((44,4),(48,0),(56,1),(60,0),(68,0)):
+        assert int.from_bytes(data[offset:offset+4], "big") == value
+
+
+def test_r6_gzip_with_zstandard_importable(verifica_populada, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setitem(sys.modules, "zstandard", SimpleNamespace())
+    source, _, _ = verifica_populada
+    dest = tmp_path / "export"
+    result = snapshot.export_snapshot(source.conn, source.home, dest, recorte="legislacao")
+    assert result["status"] == "ok", result
+    assert json.loads((dest / "MANIFEST.json").read_bytes())["db_compactado"].endswith(".gz")
+
+
+def test_r6_invalid_timestamp_refuses_before_publication(verifica_populada, tmp_path):
+    source, _, _ = verifica_populada
+    source.conn.execute("UPDATE schema_version SET applied_at='SENT_r6_applied'")
+    source.conn.commit()
+    dest = tmp_path / "export"
+    result = snapshot.export_snapshot(source.conn, source.home, dest, recorte="legislacao")
+    assert result == {"status": "erro", "motivo": "recorte_violado:esquema:schema_version"}
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("exporting", [False, True])
+def test_r6_empty_blobs_directory(tmp_path, monkeypatch, exporting):
+    from freoa_verifica import snapshot_recorte
+    original = snapshot_recorte.conferir_recorte
+    dest = tmp_path / ("out.tar.gz" if exporting else "export")
+    if exporting:
+        def tamper(directory, conn):
+            # r5 já fabricava blobs/ vazio; r6 deixa de o fabricar e de o aceitar.
+            (directory / "blobs").mkdir(exist_ok=True)
+            return original(directory, conn)
+        monkeypatch.setattr(snapshot_recorte, "conferir_recorte", tamper)
+    with Verifica(tmp_path / "empty-source") as source:
+        result = snapshot.export_snapshot(source.conn, source.home, dest, recorte="legislacao")
+    if exporting:
+        assert result == {"status": "erro", "motivo": "recorte_violado:arquivo_fora_do_recorte:blobs"}
+        assert not dest.exists()
+    else:
+        assert result["status"] == "ok", result
+        (dest / "blobs").mkdir(exist_ok=True)
+        result = snapshot._exigir_recorte_oficial(dest, json.loads((dest / "MANIFEST.json").read_bytes()))
+        assert result == {"status": "erro", "motivo": "snapshot_oficial_fora_do_recorte",
+                          "detalhe": "arquivo_fora_do_recorte:blobs"}

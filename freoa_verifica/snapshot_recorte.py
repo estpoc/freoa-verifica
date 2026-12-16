@@ -10,6 +10,7 @@ import shutil
 import re
 import zlib
 import struct
+import stat
 from contextlib import contextmanager, closing
 from uuid import uuid4
 from pathlib import Path
@@ -20,7 +21,8 @@ COPIADA_FILTRADA = frozenset({"source", "work", "alias", "edition", "capture", "
     "redaction", "occurrence", "event", "relation", "parsed_document", "work_year_issue", "work_status",
     "fts_redaction"})
 VAZIA_OBRIGATORIA = frozenset({"proceeding", "decision", "decision_document", "theme", "run", "sync_state",
-    "tentativa_assistida", "indice_federal", "carga_retencao", "cotejo_normas", "fts_decision", "fts_staging"})
+    "capture_marca", "decision_document_historico", "tentativa_assistida", "indice_federal", "carga_retencao",
+    "cotejo_normas", "fts_decision", "fts_staging"})
 SOMBRAS = frozenset(f"{fts}_{suffix}" for fts in ("fts_decision", "fts_staging", "fts_redaction")
     for suffix in ("data", "idx", "content", "docsize", "config"))
 ESTRUTURAL = frozenset({"schema_version", "meta"}) | SOMBRAS
@@ -40,6 +42,30 @@ MANIFEST_RULES = {
     "parser_version_por_capture": "recomputada", "cobertura_por_fonte": "recomputada",
     "camara_evidencias": "recomputada", "arquivos_sha256": "recomputada",
 }
+
+
+# (início inclusivo, fim exclusivo, bytes constantes ou regra recomputada).
+# Cada byte do cabeçalho tem exatamente uma regra; tabela copiada na 0146.
+HEADER_RULES = (
+    (0, 16, b"SQLite format 3\0"), (16, 18, b"\x10\x00"),
+    (18, 19, b"\x02"), (19, 20, b"\x02"), (20, 21, b"\0"),
+    (21, 22, b"\x40"), (22, 23, b"\x20"), (23, 24, b"\x20"),
+    (24, 28, b"\0\0\0\x01"), (28, 32, "paginas"),
+    (32, 36, b"\0" * 4), (36, 40, b"\0" * 4), (40, 44, b"\0\0\0\x01"),
+    (44, 48, b"\0\0\0\x04"), (48, 52, b"\0" * 4), (52, 56, b"\0" * 4),
+    (56, 60, b"\0\0\0\x01"), (60, 64, b"\0" * 4), (64, 68, b"\0" * 4),
+    (68, 72, b"\0" * 4), (72, 92, b"\0" * 20),
+    (92, 96, b"\0\0\0\x01"), (96, 100, b"\0" * 4),
+)
+
+
+def _conferir_cabecalho(path):
+    with path.open("rb") as stream:
+        header = stream.read(100)
+    for start, end, rule in HEADER_RULES:
+        expected = (path.stat().st_size // 4096).to_bytes(4, "big") if rule == "paginas" else rule
+        if header[start:end] != expected:
+            raise ValueError(f"cabecalho:{start}")
 
 
 def _esquema_fechado(conn, reference, origem):
@@ -99,23 +125,16 @@ def _fechamento(conn):
     # rowids sequenciais e rubrica NULL. Inclusive estes campos são conferidos.
     wanted = [(index, text, None, label, path) for index, (text, label, path) in enumerate(conn.execute(
         "SELECT r.text, COALESCE(w.label,w.number), p.path FROM redaction r "
-        "JOIN provision p ON p.id=r.provision_id JOIN work w ON w.id=p.work_id"), 1)]
+        "JOIN provision p ON p.id=r.provision_id JOIN work w ON w.id=p.work_id ORDER BY r.id"), 1)]
     if list(conn.execute("SELECT rowid,text,rubrica,work_label,path FROM fts_redaction ORDER BY rowid")) != wanted:
         raise ValueError("fora_do_fechamento:fts_redaction")
 
 
 def _descompactar_estrito(src, dest):
-    """Um quadro/membro; nenhum campo auxiliar livre fora de R4.8."""
+    """Um membro gzip; nenhum campo auxiliar livre fora de R4.8/R6.7."""
     try:
         with src.open("rb") as stream, dest.open("wb") as output:
-            if src.suffix == ".zst":
-                import zstandard
-                header = stream.read(18)
-                if header[:4] != b"\x28\xb5\x2f\xfd" or zstandard.get_frame_parameters(header).dict_id:
-                    raise ValueError("cabecalho")
-                stream.seek(0)
-                decoder = zstandard.ZstdDecompressor().decompressobj()
-            elif src.suffix == ".gz":
+            if src.suffix == ".gz":
                 header = stream.read(10)
                 if len(header) != 10 or header[:3] != b"\x1f\x8b\x08" or header[3] not in (0, 8):
                     raise ValueError("cabecalho")
@@ -140,8 +159,6 @@ def _descompactar_estrito(src, dest):
             if src.suffix == ".gz":
                 if rest != struct.pack("<II", crc & 0xffffffff, size & 0xffffffff):
                     raise ValueError("cauda")
-            elif rest:
-                raise ValueError("cauda")
     except Exception as exc:
         raise ValueError("involucro:" + src.name) from exc
 
@@ -161,7 +178,7 @@ def _campos_manifesto(conn, destino, manifest, evidence):
     if len(dated) != 1:
         raise ValueError("manifesto:db_arquivo")
     db_name = dated[0]
-    compressed = [p.name for p in destino.iterdir() if p.is_file() and p.name in {db_name + ".gz", db_name + ".zst"}]
+    compressed = [p.name for p in destino.iterdir() if p.is_file() and p.name == db_name + ".gz"]
     if len(compressed) != 1:
         raise ValueError("manifesto:db_compactado")
     hashes = [r[0] for r in conn.execute("SELECT DISTINCT sha256 FROM capture")]
@@ -205,7 +222,7 @@ def _manifesto_fechado(conn, destino, manifest, evidence):
     from freoa_verifica import snapshot
     fields = _campos_manifesto(conn, destino, manifest, evidence)
     allowed = set(fields["arquivos_sha256"]) | {"MANIFEST.json", "MANIFEST.sha256", "SHA256SUMS"}
-    directories = {"blobs"} | {parent.as_posix() for name in allowed for parent in Path(name).parents
+    directories = {parent.as_posix() for name in allowed for parent in Path(name).parents
                                if parent.as_posix() != "."}
     for path in destino.rglob("*"):
         name = path.relative_to(destino).as_posix()
@@ -418,7 +435,8 @@ def _conferir_bytes_livres(path, conn):
 def limpar_espaco_livre(path):
     """Somente na fabricação da cópia: VACUUM conserva ponteiros de células antigas.
 
-    O gate nunca chama esta função; bytes recebidos são conferidos, não corrigidos.
+    Na conferência, somente a cópia regravada passa por esta função;
+    bytes recebidos são conferidos, não corrigidos.
     """
     conn = abrir(path)
     try:
@@ -442,8 +460,31 @@ def _temporario():
         shutil.rmtree(path)
 
 
+def _entradas_regulares(destino):
+    """Enumera sem seguir links ou junções, antes de ler evidências do pacote."""
+    entries = []
+    pending = list(destino.iterdir())
+    while pending:
+        path = pending.pop()
+        name = path.relative_to(destino).as_posix()
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+                or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))):
+            raise ValueError("arquivo_fora_do_recorte:" + name)
+        entries.append(path)
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(path.iterdir())
+    ancestors = {parent for path in entries if path.is_file() for parent in path.parents}
+    for path in entries:
+        if path.is_dir() and path not in ancestors:
+            raise ValueError("arquivo_fora_do_recorte:" + path.relative_to(destino).as_posix())
+    return entries
+
+
 def conferir_recorte(destino, origem_conn=None, *, manifest=None):
-    """Exige forma canônica R4.1–R4.8; só a completude depende da origem.
+    """Exige R4 e R6: banco idêntico à regravação lógica canônica e gzip estrito.
+
+    Nenhum byte físico do banco é livre; só a completude depende da origem.
 
     Bancos recebidos são imutáveis. Referência e descompressão ficam em temporário
     fora do home. Nada é corrigido ou normalizado no pacote conferido.
@@ -457,12 +498,15 @@ def conferir_recorte(destino, origem_conn=None, *, manifest=None):
         raise ValueError("manifesto_recorte")
     if type(manifest.get("decisoes")) is not int or manifest["decisoes"] != 0:
         raise ValueError("manifesto_decisoes")
+    if not isinstance(manifest.get("db_compactado"), str) or not manifest["db_compactado"].endswith(".gz"):
+        raise ValueError("involucro:" + str(manifest.get("db_compactado")))
     names = {manifest["db_arquivo"], "verifica.sqlite3", manifest["db_compactado"]}
     if len(names) != 3:
         raise ValueError("manifesto:db_arquivo")
+    entries = _entradas_regulares(destino)
     evidence = camara_evidencias.preparar(destino, manifest)
     allowed = names | {"MANIFEST.json", "MANIFEST.sha256", "SHA256SUMS"} | {"camara/" + n for n in evidence}
-    for path in destino.rglob("*"):
+    for path in entries:
         if path.is_file():
             name = path.relative_to(destino).as_posix()
             if name not in allowed and not name.startswith("blobs/"):
@@ -483,6 +527,7 @@ def conferir_recorte(destino, origem_conn=None, *, manifest=None):
                 _conferir_bytes_livres(path, conn)
                 _esquema_fechado(conn, reference, origem_conn)
                 _fechamento(conn)
+                _conferir_cabecalho(path)
                 digests.append(snapshot._sha256_file(path))
                 tables = classificar(conn)
                 hashes = {r[0] for r in conn.execute("SELECT sha256 FROM capture")} if "capture" in tables else set()
@@ -517,4 +562,11 @@ def conferir_recorte(destino, origem_conn=None, *, manifest=None):
         if len(set(digests)) != 1 or digests[0] != manifest.get("db_sha256"):
             raise ValueError("manifesto:db_sha256")
         with closing(abrir(snapshot._safe_file(destino, manifest["db_arquivo"]))) as conn:
+            try:
+                rewritten = temporary / "canonico.db"
+                snapshot.construir_banco_recorte(conn, rewritten, filtros(conn))
+                if snapshot._sha256_file(rewritten) != manifest["db_sha256"]:
+                    raise ValueError("forma_canonica:banco")
+            except (sqlite3.Error, UnicodeError, ValueError, OSError) as exc:
+                raise ValueError("forma_canonica:banco") from exc
             _manifesto_fechado(conn, destino, manifest, evidence)

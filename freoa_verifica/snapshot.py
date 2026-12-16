@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -162,6 +163,9 @@ def _cobertura(conn: sqlite3.Connection) -> dict[str, Any]:
     return out
 
 
+_em_api = importlib.import_module("freoa_verifica.store.migrations.022_caminho_vetado")._em_api
+
+
 def _parser_versions(conn: sqlite3.Connection) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
@@ -180,7 +184,24 @@ def _parser_versions(conn: sqlite3.Connection) -> dict[str, str]:
             out.setdefault(str(cid), str(pv))
     except sqlite3.Error:
         pass
-    return out
+    filtrado = _sem_recibo_vetado(conn, out)
+    return {} if filtrado is None else filtrado
+
+
+def _ref_vetada(url, final_url) -> bool:
+    return bool(_em_api(url) or _em_api(final_url))
+
+
+def _sem_recibo_vetado(conn: sqlite3.Connection, mapa: dict[str, str]) -> dict[str, str] | None:
+    """0106: o manifesto (saída pública) não expõe o ID de recibo em `/api/` do portal (regra `_em_api` da migração 022, URL
+    inicial ou final, calculada sobre o próprio banco; o recibo segue retido no pacote). Falha fechada: se não for possível
+    decidir, devolve `None` (o chamador omite o mapa inteiro)."""
+    try:
+        vetados = {str(r[0]) for r in conn.execute("SELECT id, url, final_url FROM capture").fetchall()
+                   if _em_api(r[1]) or _em_api(r[2])}
+    except sqlite3.Error:
+        return None
+    return {k: v for k, v in mapa.items() if k not in vetados}
 
 
 def _compress(src: Path, dest_stem: Path) -> Path:
@@ -306,6 +327,80 @@ def serializar_lacres(manifest_bytes: bytes, file_hashes: dict) -> tuple[bytes, 
     return (digest + "\n").encode("ascii"), ("\n".join(sums_lines) + "\n").encode("utf-8")
 
 
+def canonizar_banco_recorte(path: Path) -> None:
+    """Canoniza apenas o arquivo fabricado, fechado e sem WAL (0146, R6.2)."""
+    from freoa_verifica import snapshot_recorte
+
+    if Path(str(path) + "-wal").exists():
+        raise ValueError("forma_canonica:wal")
+    snapshot_recorte.limpar_espaco_livre(path)
+    with path.open("r+b") as stream:
+        for offset, value in ((24, 1), (92, 1), (40, 1), (96, 0)):
+            stream.seek(offset)
+            stream.write(value.to_bytes(4, "big"))
+    conn = snapshot_recorte.abrir(path)
+    try:
+        if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("forma_canonica:integrity_check")
+    finally:
+        conn.close()
+
+
+def construir_banco_recorte(conn, path: Path, filtros) -> dict[str, list[str]]:
+    """Única regravação lógica do recorte; nunca copia registros SQLite crus."""
+    out_conn = connect(path)
+    inventario = {}
+    try:
+        derivados.definir(out_conn, derivados.versao(conn))
+        # Só chaves admitidas pela referência; ausência de derived_version é legada.
+        keys = [r[0] for r in out_conn.execute("SELECT key FROM meta ORDER BY key")]
+        for key in keys:
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            if row is not None:
+                out_conn.execute("UPDATE meta SET value=? WHERE key=?", (row[0], key))
+        for version, applied in conn.execute("SELECT version,applied_at FROM schema_version ORDER BY version"):
+            if not isinstance(applied, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", applied):
+                raise ValueError("esquema:schema_version")
+            out_conn.execute("UPDATE schema_version SET applied_at=? WHERE version=?", (applied, version))
+        out_conn.commit()
+        for table in SNAPSHOT_TABLE_COLUMNS:
+            out_conn.execute(f"DELETE FROM {table}")  # noqa: S608 (inventário fechado)
+        out_conn.commit()
+        # A ordem por PK pode anteceder pais de provision; todas as FKs são
+        # verificadas no commit, depois de copiar o fechamento inteiro.
+        out_conn.execute("PRAGMA defer_foreign_keys=ON")
+        for table, wanted in SNAPSHOT_TABLE_COLUMNS.items():
+            if table not in filtros:
+                continue
+            info = conn.execute(f"PRAGMA table_info({table})").fetchall()
+            existing = {r[1] for r in info}
+            cols = [c for c in wanted if c in existing]
+            inventario[table] = cols
+            if not cols:
+                continue
+            keys = [r[1] for r in sorted(info, key=lambda r: r[5]) if r[5]]
+            order = ", ".join(keys) if keys else "rowid"
+            columns = ", ".join(cols)
+            rows = conn.execute(f"SELECT {columns} FROM {table} WHERE {filtros[table]} ORDER BY {order}")  # noqa: S608 (inventário fechado)
+            out_conn.executemany(
+                f"INSERT INTO {table}({columns}) VALUES ({','.join('?' for _ in cols)})",  # noqa: S608 (inventário fechado)
+                [tuple(row) for row in rows])
+        # Mesma proteção da main; não há recibos STJ no recorte de legislação.
+        importlib.import_module("freoa_verifica.store.migrations.022_caminho_vetado").marcar_recibos(out_conn)
+        rows = out_conn.execute(
+            "SELECT r.text, COALESCE(w.label,w.number), p.path FROM redaction r "
+            "JOIN provision p ON p.id=r.provision_id JOIN work w ON w.id=p.work_id ORDER BY r.id").fetchall()
+        out_conn.executemany("INSERT INTO fts_redaction(text,work_label,path) VALUES (?,?,?)",
+                             [tuple(row) for row in rows])
+        out_conn.commit()
+        out_conn.execute("VACUUM")
+    finally:
+        out_conn.close()
+    canonizar_banco_recorte(path)
+    return inventario
+
+
 def export_snapshot(
     conn: sqlite3.Connection,
     home: Path,
@@ -364,48 +459,54 @@ def export_snapshot(
     # Alias M5
     legacy_db = destino / "verifica.sqlite3"
 
-    out_conn = connect(export_db)
-    derivados.definir(out_conn, derivados.versao(conn))  # o banco exportado herda a versão da origem
-    out_conn.commit()
-    for t in SNAPSHOT_TABLE_COLUMNS:
+    if filtros is not None:
         try:
-            out_conn.execute(f"DELETE FROM {t}")
-        except sqlite3.Error:
-            pass
-    out_conn.commit()
+            inventario = construir_banco_recorte(conn, export_db, filtros)
+        except (sqlite3.Error, UnicodeError, ValueError, OSError) as exc:
+            shutil.rmtree(destino)
+            return {"status": "erro", "motivo": "recorte_violado:" + str(exc)}
+        out_conn = snapshot_recorte.abrir(export_db)
+    else:
+        out_conn = connect(export_db)
+        derivados.definir(out_conn, derivados.versao(conn))  # o banco exportado herda a versão da origem
+        out_conn.commit()
+        for t in SNAPSHOT_TABLE_COLUMNS:
+            try:
+                out_conn.execute(f"DELETE FROM {t}")
+            except sqlite3.Error:
+                pass
+        out_conn.commit()
 
-    inventario: dict[str, list[str]] = {}
-    for t, wanted_cols in SNAPSHOT_TABLE_COLUMNS.items():
-        if filtros is not None and t not in filtros:
-            continue
-        existing = {
-            r[1]: r[0]
-            for r in conn.execute(f"PRAGMA table_info({t})").fetchall()
-        }
-        cols = [c for c in wanted_cols if c in existing]
-        inventario[t] = cols
-        if not cols:
-            continue
-        col_list = ", ".join(cols)
-        where = " WHERE " + filtros[t] if filtros is not None else ""
-        rows = conn.execute(f"SELECT {col_list} FROM {t}{where}").fetchall()
-        if not rows:
-            continue
-        placeholders = ",".join(["?"] * len(cols))
-        out_conn.executemany(
-            f"INSERT OR IGNORE INTO {t}({col_list}) VALUES ({placeholders})",
-            [tuple(row) for row in rows],
-        )
-    from freoa_verifica.store.repo import rebuild_decision_index
+        inventario: dict[str, list[str]] = {}
+        for t, wanted_cols in SNAPSHOT_TABLE_COLUMNS.items():
+            if filtros is not None and t not in filtros:
+                continue
+            existing = {
+                r[1]: r[0]
+                for r in conn.execute(f"PRAGMA table_info({t})").fetchall()
+            }
+            cols = [c for c in wanted_cols if c in existing]
+            inventario[t] = cols
+            if not cols:
+                continue
+            col_list = ", ".join(cols)
+            where = " WHERE " + filtros[t] if filtros is not None else ""
+            rows = conn.execute(f"SELECT {col_list} FROM {t}{where}").fetchall()
+            if not rows:
+                continue
+            placeholders = ",".join(["?"] * len(cols))
+            out_conn.executemany(
+                f"INSERT OR IGNORE INTO {t}({col_list}) VALUES ({placeholders})",
+                [tuple(row) for row in rows],
+            )
+        from freoa_verifica.store.repo import rebuild_decision_index
 
-    if filtros is None:
+        # 0106: recalcular as marcas sobre os recibos copiados, inclusive no recorte.
+        from importlib import import_module
+        import_module("freoa_verifica.store.migrations.022_caminho_vetado").marcar_recibos(out_conn)
         _restore_stj_ementas(out_conn, home)
         rebuild_decision_index(out_conn)
-    else:
-        out_conn.execute("INSERT INTO fts_redaction(text, work_label, path) "
-                         "SELECT r.text, COALESCE(w.label,w.number), p.path FROM redaction r "
-                         "JOIN provision p ON p.id=r.provision_id JOIN work w ON w.id=p.work_id")
-    out_conn.commit()
+        out_conn.commit()
 
     dados_conn = out_conn if filtros is not None else conn
 
@@ -447,12 +548,10 @@ def export_snapshot(
     else:
         # Apenas referências: texto de extract + hash + URL
         for h in hashes:
-            row = dados_conn.execute(
+            row = next((r for r in dados_conn.execute(
                 "SELECT c.url, c.final_url, e.text_sha256, e.parser_version "
                 "FROM capture c LEFT JOIN extract e ON e.capture_id=c.id "
-                "WHERE c.sha256=? LIMIT 1",
-                (h,),
-            ).fetchone()
+                "WHERE c.sha256=?", (h,)) if not _ref_vetada(r[0], r[1])), None)  # 0106: nunca referência a recibo `/api/`
             if row is None:
                 continue
             blob_refs.append(
@@ -467,9 +566,6 @@ def export_snapshot(
             )
             blob_digests[h] = h
 
-    if filtros is not None:
-        out_conn.commit()
-        out_conn.execute("VACUUM")
     campos_acervo = acervo.manifest_fields(dados_conn)
     parser_versions = _parser_versions(dados_conn)
     cobertura = _cobertura(dados_conn)
@@ -478,11 +574,16 @@ def export_snapshot(
     decisoes = dados_conn.execute("SELECT COUNT(*) FROM decision").fetchone()[0]
     fontes = sorted(r[0] for r in dados_conn.execute("SELECT DISTINCT source_id FROM capture"))
     out_conn.close()
-    if filtros is not None:
-        snapshot_recorte.limpar_espaco_livre(export_db)
     shutil.copy2(export_db, legacy_db)
 
-    compressed = _compress(export_db, destino / db_name)
+    if filtros is not None:
+        compressed = destino / (db_name + ".gz")
+        with export_db.open("rb") as fin, gzip.open(compressed, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+        if not any(blob_dir.iterdir()):
+            blob_dir.rmdir()
+    else:
+        compressed = _compress(export_db, destino / db_name)
     db_sha256 = _sha256_file(export_db)
 
     from freoa_verifica import __version__
@@ -821,6 +922,10 @@ def _merge_attach(live_db: Path, snap_db: Path) -> list:
         if conn.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("snapshot_relacoes_invalidas")
         _conferir_vinculos_assistidos(conn, "main")
+        # 0106, item 3: a marca de recibo em caminho vetado não viaja no snapshot; é recalculada pela regra da migração 022
+        # sobre todo o acervo (inclusive o que acabou de entrar), então a decisão não volta a `verified` pela importação.
+        from importlib import import_module
+        import_module("freoa_verifica.store.migrations.022_caminho_vetado").marcar_recibos(conn)
         from freoa_verifica.rotulos import corrigir_rotulos
         corrigir_rotulos(conn)
         if substituir:
@@ -1409,4 +1514,30 @@ def snapshot_info(svc: Any, origem: str | Path | None = None) -> dict[str, Any]:
     manifest_path = origem / "MANIFEST.json"
     if not manifest_path.is_file():
         return {"status": "erro", "motivo": "manifesto_ausente"}
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if isinstance(manifest, dict) and isinstance(manifest.get("blob_refs"), list):
+        # 0106: pacote anterior pode trazer referência de recibo `/api/` (decidível pela própria URL da referência)
+        refs = manifest["blob_refs"]
+        bons = [r for r in refs if not (isinstance(r, dict) and _ref_vetada(r.get("url"), r.get("final_url")))]
+        ficam = {r.get("sha256") for r in bons if isinstance(r, dict)}
+        caiu = {r.get("sha256") for r in refs if r not in bons and isinstance(r, dict)} - ficam
+        manifest["blob_refs"] = bons
+        if isinstance(manifest.get("hashes_blobs"), list):
+            manifest["hashes_blobs"] = [h for h in manifest["hashes_blobs"] if h not in caiu]
+        if isinstance(manifest.get("blob_sha256"), dict):
+            manifest["blob_sha256"] = {k: v for k, v in manifest["blob_sha256"].items() if k not in caiu}
+    if isinstance(manifest, dict) and "parser_version_por_capture" in manifest:
+        # 0106: pacote de versão anterior pode trazer ID de recibo `/api/`; o filtro vale na leitura, pelo banco do pacote
+        try:
+            c = sqlite3.connect(_safe_file(origem, manifest.get("db_arquivo")).resolve().as_uri() + "?mode=ro", uri=True)
+            try:
+                filtrado = _sem_recibo_vetado(c, dict(manifest["parser_version_por_capture"]))
+                if filtrado is None:
+                    manifest.pop("parser_version_por_capture")
+                else:
+                    manifest["parser_version_por_capture"] = filtrado
+            finally:
+                c.close()
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            manifest.pop("parser_version_por_capture")
+    return manifest

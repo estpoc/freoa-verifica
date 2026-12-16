@@ -7,6 +7,7 @@ Sem rede: o transporte do portão é falso e o relógio também (nada dorme). A 
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -17,12 +18,15 @@ from freoa_verifica.connectors import stj as stj_mod
 from freoa_verifica.connectors.base import Unavailable
 from freoa_verifica.connectors.stj import StjConnector
 from freoa_verifica.connectors.stj_portal import (
-    HOST, LISTAGEM_INESPERADA, ROBOTS_VETA_API, RecursoPortal, recursos_da_pagina)
-from freoa_verifica.semente import SyncState
-from freoa_verifica.service import Verifica
-from freoa_verifica.store.db import apply_migrations
+    HOST, LISTAGEM_INESPERADA, OBTENCAO_EM_CAMINHO_VETADO, ROBOTS_VETA_API, RecursoPortal, recursos_da_pagina)
+from freoa_verifica.semente import SementeSync, SyncState
+from freoa_verifica.service import Verifica, _campos_do_registro
+from freoa_verifica.store import blobs, repo
+from freoa_verifica.store.db import apply_migrations, connect
+from freoa_verifica.transport import Response
 from tests import stj_portal_helper as ph
 from tests.fixture_util import load_fixture
+from tests.test_p5_precedentes_sumulas import _PKG, _fake_stj_fetch
 
 _CRIAR_PORTAO_REAL = stj_mod._criar_portao  # a fábrica de produção, antes do `conftest` trocá-la em cada teste
 PAGINA = f"https://{HOST}/dataset/{ph.CONJUNTO}"
@@ -909,3 +913,1531 @@ def test_ancora_sem_href_sem_cara_de_download_continua_item_pulado():
     html = _real_html().replace(
         "</ul>\n</section>", '<li class="resource-item" data-id="sem"><a>Mais informações</a></li></ul>\n</section>', 1)
     assert {"data_id": "sem", "motivo": "item_sem_download"} in _real(html.encode("utf-8")).pulados
+# ---- parte 2: marcação dos recibos em /api/ (decisão 0106, item 3) ----------------------------------------------------
+def _migracao():
+    return importlib.import_module("freoa_verifica.store.migrations.022_caminho_vetado")
+
+
+def _banco(tmp_path):
+    conn = connect(tmp_path / "v.sqlite3")
+    conn.execute("INSERT INTO source(id, authority, profile, hosts_json) VALUES ('stj', 'STJ', 'stj', '[]')")
+    return conn
+
+
+def _captura(conn, cid, url, final=None):
+    conn.execute("INSERT INTO capture(id, source_id, url, final_url, fetched_at, status, headers_json, redirects_json, "
+                 "sha256, size) VALUES (?, 'stj', ?, ?, '2026-12-01T00:00:00+00:00', 200, '{}', '[]', ?, 1)",
+                 (cid, url, final or url, cid.ljust(64, "0")))
+
+
+def _remigrar(conn):
+    """Reexecuta a 022 (idempotente) sem mexer em `schema_version`: o banco migrado nunca é rebaixado por este auxiliar."""
+    conn.commit()
+    _migracao().migrar(conn)
+    conn.commit()
+
+
+def _marcadas(conn):
+    return sorted(r[0] for r in conn.execute("SELECT capture_id FROM capture_marca WHERE marca=?", (OBTENCAO_EM_CAMINHO_VETADO,)))
+
+
+API = f"https://{HOST}/api/3/action/package_show?id=x"
+LIMPOS = {
+    "ok1": f"https://{HOST}/dataset/p/resource/r/download/20260101.json",
+    "ok2": f"https://{HOST}/dataset/api-de-teste/resource/r/download/a.json",  # "api" no nome, não no caminho
+    "dataset_api": f"https://{HOST}/dataset/api/resource/r/download/a.json",  # `api` dentro do caminho não é a API
+    "dataset_api2": f"https://{HOST}/dataset/p/api/x",
+    "dataset_api_cod": f"https://{HOST}/dataset/%2Fapi%2Fx",
+    "outro_host": "https://www.stj.jus.br/api/x",
+    "outra_fonte": "https://www.bcb.gov.br/api/search/x",
+}
+
+
+def test_migracao_marca_recibo_em_api_e_nao_toca_nos_outros(tmp_path):
+    conn = _banco(tmp_path)
+    _captura(conn, "a1", API)
+    _captura(conn, "a2", f"https://{HOST}/dataset/p", API)  # só a URL final em /api/
+    _captura(conn, "a3", f"HTTPS://{HOST.upper()}/API/3/action/x")
+    for cid, url in LIMPOS.items():
+        _captura(conn, cid, url)
+    conn.commit()
+    antes = [tuple(r) for r in conn.execute("SELECT * FROM capture ORDER BY id")]
+    _remigrar(conn)
+    assert _marcadas(conn) == ["a1", "a2", "a3"]
+    assert [tuple(r) for r in conn.execute("SELECT * FROM capture ORDER BY id")] == antes  # nada apagado nem alterado
+    primeira = [tuple(r) for r in conn.execute("SELECT * FROM capture_marca")]
+    assert len(primeira) == 3
+    _remigrar(conn)  # idempotente
+    assert [tuple(r) for r in conn.execute("SELECT * FROM capture_marca")] == primeira
+
+
+def test_banco_sem_recibo_em_api_fica_intacto(tmp_path):
+    conn = _banco(tmp_path)
+    for cid, url in LIMPOS.items():
+        _captura(conn, cid, url)
+    conn.commit()
+    antes = [tuple(r) for r in conn.execute("SELECT * FROM capture ORDER BY id")]
+    _remigrar(conn)
+    assert _marcadas(conn) == [] and [tuple(r) for r in conn.execute("SELECT * FROM capture ORDER BY id")] == antes
+    assert conn.execute("SELECT 1 FROM schema_version WHERE version=22").fetchone()
+
+
+def test_a_marca_da_migracao_e_a_do_conector():
+    assert _migracao()._MARCA == OBTENCAO_EM_CAMINHO_VETADO == "obtencao_em_caminho_vetado"
+
+
+def _acervo_stj(tmp_path, monkeypatch):
+    """Acervo local com o Tema 14 capturado pelo CSV de precedentes, como numa instalação antiga."""
+    monkeypatch.setattr(stj_mod, "connector_fetch", _fake_stj_fetch)
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    svc = Verifica(tmp_path)
+    monkeypatch.setattr(svc._get("stj"), "listar_recursos", lambda pkg, portao=None: _PKG["resources"])
+    SementeSync(svc, rate_delay=0, fontes=["stj"]).sync_stj()
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    return svc
+
+
+def _recibo_api(svc):
+    """Recibo dos mesmos bytes do primeiro recibo permitido, obtido pela URL da API."""
+    antigo = svc.conn.execute("SELECT * FROM capture WHERE url NOT LIKE '%/api/%'").fetchone()
+    corpo = blobs.get_blob(antigo["sha256"], home=svc.home)
+    legado = repo.save_capture(svc.conn, Response(API, API, 200, {"content-type": "text/csv"}, corpo, antigo["sha256"],
+                                                  antigo["fetched_at"], [], "text/csv"), "stj", home=svc.home)
+    svc.conn.execute("DELETE FROM capture_marca")  # home legado: recibo gravado antes da marca (a gravação nova já marca)
+    return legado
+
+
+def _legar(svc, decisao=None, exceto=""):
+    """Recibo de instalação anterior ao defeito 65: os mesmos bytes, obtidos (então) pela URL da API; o recibo é
+    imutável, então a decisão passa a apontar para ele. Marca pela migração 022. Devolve o id do recibo legado."""
+    legado = _recibo_api(svc)  # home legado: recibo gravado antes da marca
+    if decisao is None:
+        svc.conn.execute("UPDATE decision_document SET capture_id=?", (legado,))
+    else:
+        svc.conn.execute("UPDATE decision_document SET capture_id=? WHERE id!=? AND "
+                         "decision_id=(SELECT id FROM decision WHERE official_id=?)", (legado, exceto, decisao))
+    _remigrar(svc.conn)
+    return legado
+
+
+CITACAO = "Tema Repetitivo 14 do STJ"
+
+
+def test_verified_que_depende_de_recibo_em_api_cai_para_unknown_ate_a_recoleta(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        antes = svc.verificar_citacao(CITACAO)["identity"]
+        assert antes["status"] == "verified" and svc.obter_decisao("tema:14", tribunal="stj")["status"] == "encontrada"
+        legado = _legar(svc)
+        assert _marcadas(svc.conn) == [legado]
+        depois = svc.verificar_citacao(CITACAO)["identity"]
+        assert depois["status"] == "unknown" and depois["reason_code"] == "OBTENCAO_EM_CAMINHO_VETADO"
+        assert depois["evidence"] == [] and depois["cobertura"]["escopo"].startswith("acervo local")
+        r = svc.obter_decisao("tema:14", tribunal="stj")
+        assert r["status"] == "parte_indisponivel" and r["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO" and r["texto"] is None
+        assert svc.conn.execute("SELECT COUNT(*) FROM capture WHERE id=?", (legado,)).fetchone()[0] == 1  # nada apagado
+
+
+def _ambiente(svc, monkeypatch):
+    from fastapi.testclient import TestClient
+    from freoa_verifica import mcp_server as ms
+    from freoa_verifica.mcp_server import create_mcp
+    from freoa_verifica.rest import create_app
+
+    monkeypatch.setenv("FV_HOME", str(svc.home))
+    monkeypatch.delenv("FV_API_TOKEN", raising=False)
+    monkeypatch.setitem(ms._servicos, str(svc.home), svc)
+    app = create_app(home=str(svc.home), token=None)
+    return {"python": svc, "mcp": create_mcp(home=str(svc.home)),
+            "rest": TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1")}
+
+
+def _chamar(amb, adaptador, ferramenta, **args):
+    from tests.contrato import harness as h
+    chamar = {"python": h.chamar_python, "mcp": h.chamar_mcp, "rest": h.chamar_rest}[adaptador]
+    return chamar(amb[adaptador], ferramenta, args)
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_acervo_misto_busca_e_exata_entregam_so_o_permitido(tmp_path, monkeypatch, via):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legar(svc, "tema:14")  # só o Tema 14 fica vetado; o Tema 479 segue permitido
+        amb = _ambiente(svc, monkeypatch)
+        vetado = _chamar(amb, via, "pesquisar_jurisprudencia", q="desvio de função", tribunais=["stj"])
+        assert [i for i in vetado["itens"] if "desvio" in json.dumps(i, ensure_ascii=False).lower()] == []
+        ok = _chamar(amb, via, "pesquisar_jurisprudencia", q="Cancelado", tribunais=["stj"])
+        assert [i["classe_numero"] for i in ok["itens"]] == ["Tema Repetitivo 479"] and ok["itens"][0]["capture_id"]
+        exata = _chamar(amb, via, "pesquisar_jurisprudencia", q="Tema Repetitivo 14", tribunais=["stj"])
+        assert exata["status"] == "nao_confirmado_no_acervo" and exata.get("itens", []) == []
+        assert "OBTENCAO_EM_CAMINHO_VETADO" in exata["aviso"]
+        dec = _chamar(amb, via, "obter_decisao", id="tema:14", tribunal="stj")
+        assert dec["status"] == "parte_indisponivel" and dec["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO"
+        assert _chamar(amb, via, "obter_decisao", id="tema:479", tribunal="stj")["status"] == "encontrada"
+
+
+def test_acervo_misto_com_outro_documento_permitido_fica_ausente_ate_a_recoleta(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        svc.conn.execute(  # segundo documento (recibo permitido), mais antigo que o vetado
+            "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+            "SELECT 'DOC-PERMITIDO', decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, '2000-01-01 00:00:00' "
+            "FROM decision_document WHERE decision_id=(SELECT id FROM decision WHERE official_id='tema:14')")
+        legado = _legar(svc, "tema:14", "DOC-PERMITIDO")
+        assert svc.conn.execute("SELECT capture_id FROM decision_document WHERE id='DOC-PERMITIDO'").fetchone()[0] != legado
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"  # mista: ausente até a recoleta
+        r = svc.obter_decisao("tema:14", tribunal="stj")
+        assert r["status"] == "parte_indisponivel" and r["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO" and "numero" not in r
+
+
+def test_recoleta_permitida_dos_mesmos_bytes_refaz_o_vinculo_pela_semente(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        legado = _legar(svc)
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+
+        def recoleta(url, **kw):  # os MESMOS bytes, agora obtidos pelo caminho permitido, em outro instante
+            r = _fake_stj_fetch(url, **kw)
+            return Response(r.url, r.final_url, r.status, r.headers, r.body, r.sha256, "2026-12-11T15:00:00+00:00", [], r.mime)
+
+        monkeypatch.setattr(stj_mod, "connector_fetch", recoleta)
+        monkeypatch.delenv("FV_OFFLINE", raising=False)
+        SementeSync(svc, rate_delay=0, fontes=["stj"]).sync_stj()
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        ident = svc.verificar_citacao(CITACAO)["identity"]
+        assert ident["status"] == "verified" and ident["evidence"][0]["capture_id"] != legado
+        assert svc.obter_decisao("tema:14", tribunal="stj")["status"] == "encontrada"
+
+
+def test_recoleta_permitida_regrava_o_numero_e_o_numero_antigo_da_api_nao_confirma(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legar(svc)
+        svc.conn.execute("UPDATE decision SET number='13' WHERE official_id='tema:14'")  # número vindo de /api/
+        svc.conn.commit()
+
+        def recoleta(url, **kw):
+            r = _fake_stj_fetch(url, **kw)
+            return Response(r.url, r.final_url, r.status, r.headers, r.body, r.sha256, "2026-12-11T15:00:00+00:00", [], r.mime)
+
+        monkeypatch.setattr(stj_mod, "connector_fetch", recoleta)
+        monkeypatch.delenv("FV_OFFLINE", raising=False)
+        SementeSync(svc, rate_delay=0, fontes=["stj"]).sync_stj()
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] == "verified"
+        assert svc.verificar_citacao("Tema Repetitivo 13 do STJ")["identity"]["status"] == "unknown"
+
+
+def _mista_com_numero_antigo(svc):
+    """Tema 14 com um vínculo vetado, uma ementa permitida e o número 13 vindo de /api/."""
+    _legar(svc, "tema:14", exceto="x")
+    d = svc.conn.execute("SELECT id FROM decision WHERE official_id='tema:14'").fetchone()[0]
+    permitido = svc.conn.execute("SELECT id FROM capture WHERE id NOT IN (SELECT capture_id FROM capture_marca) "
+                                 "AND url NOT LIKE '%/api/%' LIMIT 1").fetchone()[0]
+    svc.conn.execute("INSERT INTO decision_document(id, decision_id, capture_id, kind, text, sha256, nivel_prova) "
+                     "VALUES ('DOC-PERM', ?, ?, 'ementa', 'ementa permitida', ?, 'ementa_capturada')",
+                     (d, permitido, hashlib.sha256(b'ementa permitida').hexdigest()))
+    svc.conn.execute("UPDATE decision SET number='13' WHERE id=?", (d,))
+    repo.rebuild_decision_index(svc.conn)
+    svc.conn.commit()
+    return d
+
+
+def test_decisao_mista_antes_da_recoleta_e_ausente_em_toda_saida_publica(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _mista_com_numero_antigo(svc)
+        ident = svc.verificar_citacao("Tema Repetitivo 13 do STJ")["identity"]
+        assert ident["status"] == "unknown" and ident["reason_code"] == "OBTENCAO_EM_CAMINHO_VETADO"
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+        r = svc.obter_decisao("tema:14", tribunal="stj", parte="inteiro_teor")
+        assert r["status"] == "parte_indisponivel" and r["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO"
+        assert not {"numero", "classe", "orgao", "relator"} & set(r)
+        assert svc.pesquisar_jurisprudencia("permitida", tribunais=["stj"])["itens"] == []
+        # online sem o índice local do conector: o motivo não vira NAO_CONFIRMADO_NO_ACERVO
+        monkeypatch.delenv("FV_OFFLINE", raising=False)
+        monkeypatch.setattr(svc._get("stj"), "resolve", lambda *a, **k: (_ for _ in ()).throw(Unavailable("stj_indice_local_ausente")))
+        assert svc.verificar_citacao("Tema Repetitivo 13 do STJ")["identity"]["reason_code"] == "OBTENCAO_EM_CAMINHO_VETADO"
+
+
+def test_cobertura_conferir_e_online_com_falha_de_proveniencia_ignoram_a_vetada(tmp_path, monkeypatch):
+    from freoa_verifica import bateria
+
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        d = _mista_com_numero_antigo(svc)
+        svc.conn.execute("UPDATE decision SET judgment_date='1901-01-01' WHERE id=?", (d,))
+        svc.conn.commit()
+        assert (svc._acervo_do_tribunal("stj")["recorte"] or {}).get("desde") != "1901-01-01"  # cobertura
+        achados = bateria.coletar(svc.conn, {"desde": "2000-01-01", "ate": None})["defeitos"]["datas_fora_do_recorte"]
+        assert d not in {a["id"] for a in achados}  # fv acervo conferir --json
+        monkeypatch.delenv("FV_OFFLINE", raising=False)  # online: a falha de proveniência não troca o motivo
+        monkeypatch.setattr(svc._get("stj"), "resolve",
+                            lambda *a, **k: (_ for _ in ()).throw(Unavailable("stj_proveniencia_indisponivel")))
+        assert svc.verificar_citacao("Tema Repetitivo 13 do STJ")["identity"]["reason_code"] == "OBTENCAO_EM_CAMINHO_VETADO"
+
+
+def test_conferir_em_acervo_pre_022_aberto_pela_abertura_real_nao_expoe_a_vetada(tmp_path, monkeypatch):
+    from freoa_verifica import bateria
+
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        d = _mista_com_numero_antigo(svc)
+        svc.conn.execute("UPDATE decision SET judgment_date='1901-01-01' WHERE id=?", (d,))
+        svc.conn.execute("DROP TABLE capture_marca")
+        svc.conn.execute("DELETE FROM schema_version WHERE version=22")
+        svc.conn.commit()
+        home = svc.home
+    conn = bateria.abrir_somente_leitura(home)
+    try:
+        achados = bateria.coletar(conn, {"desde": "2000-01-01", "ate": None})["defeitos"]["datas_fora_do_recorte"]
+    finally:
+        conn.close()
+    assert d not in {a["id"] for a in achados}
+
+
+def test_uf_da_vetada_nao_marca_a_permitida_de_mesmo_numero(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        d = _mista_com_numero_antigo(svc)
+        svc.conn.execute("UPDATE decision SET uf=NULL WHERE id=?", (d,))
+        svc.conn.execute("INSERT INTO decision(id, court, class, number, uf, kind, official_id, identity_status) "
+                         "SELECT 'DEC-OK', court, class, number, 'SP', kind, 'ok-13', 'confirmed' FROM decision WHERE id=?", (d,))
+        svc.conn.execute("INSERT INTO decision_document(id, decision_id, capture_id, kind, text, sha256, nivel_prova) "
+                         "SELECT 'DOC-OK', 'DEC-OK', capture_id, kind, text, sha256, nivel_prova FROM decision_document "
+                         "WHERE id='DOC-PERM'")
+        svc.conn.commit()
+        classe = svc.conn.execute("SELECT class FROM decision WHERE id=?", (d,)).fetchone()[0]
+        key = SimpleNamespace(court="stj", number="13", class_=classe, year=None, organ=None, uf="SP")
+        status, ev, _ = svc._decision_evidence_rows(key)
+        assert status == "encontrada" and "uf_citada_nao_conferida" not in ev
+
+
+def test_identificador_oficial_em_dois_tribunais_nao_lista_a_vetada_nos_candidatos(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        d = _mista_com_numero_antigo(svc)
+        svc.conn.execute("INSERT INTO decision(id, court, class, number, kind, official_id, identity_status) "
+                         "VALUES ('DEC-TJ', 'TJSP', 'Tema', '99', 'acordao', 'tema:14', 'confirmed')")
+        svc.conn.commit()
+        r = svc.obter_decisao("tema:14")
+        assert r["tribunal"] == "TJSP" and "13" not in json.dumps(r, default=str) and d not in json.dumps(r, default=str)
+
+
+def test_snapshot_exportado_de_home_migrado_nao_volta_a_verified_no_destino(tmp_path, monkeypatch):
+    from freoa_verifica.snapshot import export_snapshot, install_snapshot
+
+    (tmp_path / "origem").mkdir()
+    with _acervo_stj(tmp_path / "origem", monkeypatch) as origem:
+        _legar(origem)
+        pacote = tmp_path / "pacote"
+        assert export_snapshot(origem.conn, origem.home, pacote)["status"] == "ok"
+    with Verifica(tmp_path / "destino") as destino:
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        out = install_snapshot(destino, pacote, aceitar_nao_vinculado=True)
+        assert out["status"] == "ok", out
+        assert len(_marcadas(destino.conn)) == 1 and API in {r[0] for r in destino.conn.execute("SELECT url FROM capture")}
+        assert destino.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+
+
+def _deixar_so_o_inteiro_vetado(svc):
+    """Decisão do Tema 14 com ementa permitida e inteiro teor mais recente só com recibo em /api/ (marcado pela 022)."""
+    legado = _recibo_api(svc)  # home legado: recibo gravado antes da marca
+    texto = "Inteiro teor com termoexclusivoveto no corpo."
+    svc.conn.execute(
+        "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+        "SELECT 'DOC-INTEIRO-VETADO', decision_id, ?, extract_id, 'inteiro_teor', ?, ?, nivel_prova, '2999-01-01 00:00:00' "
+        "FROM decision_document WHERE decision_id=(SELECT id FROM decision WHERE official_id='tema:14') LIMIT 1",
+        (legado, texto, hashlib.sha256(texto.encode()).hexdigest()))
+    repo.rebuild_decision_index(svc.conn)  # antes da marca o texto estava indexado (instalação anterior à 022)
+    assert svc.conn.execute("SELECT COUNT(*) FROM fts_decision WHERE fts_decision MATCH 'termoexclusivoveto'").fetchone()[0] == 1
+    _remigrar(svc.conn)  # a migração marca o recibo e reindexa: o texto vetado sai do índice
+    return legado
+
+
+def _termos(amb, via, q):
+    r = _chamar(amb, via, "pesquisar_jurisprudencia", q=q, tribunais=["stj"])
+    return [i for i in r["itens"] if i.get("capture_id")]
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_busca_indexa_a_ementa_permitida_e_nao_o_inteiro_teor_vetado_nem_apos_snapshot(tmp_path, monkeypatch, via):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    from freoa_verifica.snapshot import export_snapshot, install_snapshot
+
+    (tmp_path / "origem").mkdir()
+    with _acervo_stj(tmp_path / "origem", monkeypatch) as origem:
+        _deixar_so_o_inteiro_vetado(origem)
+        pacote = tmp_path / "pacote"
+        assert export_snapshot(origem.conn, origem.home, pacote)["status"] == "ok"
+        amb = _ambiente(origem, monkeypatch)
+        assert _termos(amb, via, "desvio de função") == []
+        assert _termos(amb, via, "termoexclusivoveto") == []
+    with Verifica(tmp_path / "destino") as destino:
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        assert install_snapshot(destino, pacote, aceitar_nao_vinculado=True)["status"] == "ok"
+        amb = _ambiente(destino, monkeypatch)
+        assert _termos(amb, via, "desvio de função") == []
+        assert _termos(amb, via, "termoexclusivoveto") == []
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_dois_julgados_um_permitido_e_um_so_vetado_nao_contam_como_multiplos(tmp_path, monkeypatch, via):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        d = svc.conn.execute("SELECT * FROM decision WHERE official_id='tema:14'").fetchone()
+        cols = [k for k in d.keys() if k != "id"]
+        sel = ",".join("'tema:14-vetada'" if k == "official_id" else k for k in cols)
+        svc.conn.execute(f"INSERT INTO decision(id, {','.join(cols)}) SELECT 'DEC-VETADA', {sel} FROM decision WHERE id=?", (d["id"],))
+        svc.conn.execute("UPDATE decision SET authority_attrs_json=? WHERE id='DEC-VETADA'",
+                         (json.dumps({"attributes": {"species": "repetitivo"},
+                                      "situacao_precedente": {"valor": "vigente", "texto_oficial": "Vigente"}}),))
+        legado = _recibo_api(svc)  # home legado: recibo gravado antes da marca
+        svc.conn.execute(
+            "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+            "SELECT 'DOC-DEC-VETADA', 'DEC-VETADA', ?, extract_id, kind, text, sha256, nivel_prova, created_at "
+            "FROM decision_document WHERE decision_id=? LIMIT 1", (legado, d["id"]))
+        _remigrar(svc.conn)
+        amb = _ambiente(svc, monkeypatch)
+        exata = _chamar(amb, via, "pesquisar_jurisprudencia", q=CITACAO, tribunais=["stj"])
+        itens = exata["itens"]
+        assert exata["status"] == "encontrada" and len(itens) == 1  # não é "processo_confirmado" (múltiplos)
+        assert itens[0]["evidencia"]["capture_id"] and itens[0]["evidencia"]["capture_id"] != legado
+        vet = _chamar(amb, via, "obter_decisao", id="DEC-VETADA")
+        assert vet["status"] == "parte_indisponivel" and vet["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO" and "partes_disponiveis" not in vet
+        assert _chamar(amb, via, "obter_decisao", id=d["id"])["status"] == "encontrada"
+        assert svc.pesquisar_jurisprudencia(CITACAO, tribunais=["stj"])["itens"][0]["id"] == d["id"]
+
+
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        d = svc.conn.execute("SELECT id FROM decision WHERE official_id='tema:14'").fetchone()[0]
+        svc.conn.execute(
+            "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+            "SELECT 'DOC-INTEIRO-OK', decision_id, capture_id, extract_id, 'inteiro_teor', text, sha256, nivel_prova, created_at "
+            "FROM decision_document WHERE decision_id=? LIMIT 1", (d,))
+        svc.conn.execute("UPDATE decision SET authority_attrs_json=? WHERE id=?", (json.dumps(
+            {"attributes": {"species": "repetitivo"}, "situacao_precedente": {"valor": "vigente", "texto_oficial": "Vigente"}}), d))
+        antes = svc.obter_decisao("tema:14", tribunal="stj")
+        assert antes["situacao_precedente"]["valor"] == "vigente"
+        _legar(svc, "tema:14", "DOC-INTEIRO-OK")  # só a ementa fica vetada; o inteiro teor segue permitido
+        depois = svc.obter_decisao("tema:14", tribunal="stj", parte="inteiro_teor")  # mista: ausente, mesmo com o inteiro permitido
+        assert depois["status"] == "parte_indisponivel" and depois["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO"
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_obter_evidencia_de_recibo_marcado_nao_serve_o_texto(tmp_path, monkeypatch, via):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        permitido = svc.conn.execute("SELECT id FROM capture WHERE url NOT LIKE '%/api/%'").fetchone()[0]
+        legado = _legar(svc)
+        amb = _ambiente(svc, monkeypatch)
+        vet = _chamar(amb, via, "obter_evidencia", capture_id=legado, max_chars=300)
+        assert vet["status"] == "unavailable" and vet["motivo"] == "EVIDENCIA_AUSENTE"
+        assert "texto" not in vet and "trecho" not in vet and "conteudo" not in vet
+        ok = _chamar(amb, via, "obter_evidencia", capture_id=permitido, max_chars=300)
+        assert ok.get("status") != "unavailable" and ok.get("motivo") != "EVIDENCIA_AUSENTE"
+
+
+def _indexar_so_metadados(svc, official_id="OUTRO-1"):
+    """Entrada de outro conector indexada só por metadados: decisão e FTS, sem `decision_document`."""
+    d = svc.conn.execute("SELECT * FROM decision WHERE official_id='tema:14'").fetchone()
+    cols = [k for k in d.keys() if k != "id"]
+    sel = ",".join(f"'{official_id}'" if k == "official_id" else "'TCU'" if k == "court" else k for k in cols)
+    svc.conn.execute(f"INSERT INTO decision(id, {','.join(cols)}) SELECT 'DEC-OUTRO', {sel} FROM decision WHERE id=?", (d["id"],))
+    svc.conn.execute("INSERT INTO fts_decision(ementa, inteiro_teor, court, class, official_id) "
+                     "VALUES ('ementa somente de metadados zzmeta', '', 'TCU', 'Acordao', ?)", (official_id,))
+    svc.conn.commit()
+
+
+def _achados(svc, termo):
+    return svc.conn.execute("SELECT COUNT(*) FROM fts_decision WHERE fts_decision MATCH ?", (termo,)).fetchone()[0]
+
+
+def test_migracao_preserva_entrada_de_outro_conector_so_com_metadados_e_a_instalacao_refaz_o_indice_como_a_main(tmp_path, monkeypatch):
+    from freoa_verifica.snapshot import export_snapshot, install_snapshot
+
+    (tmp_path / "origem").mkdir()
+    with _acervo_stj(tmp_path / "origem", monkeypatch) as origem:
+        _deixar_so_o_inteiro_vetado(origem)
+        _indexar_so_metadados(origem)
+        assert _achados(origem, "zzmeta") == 1
+        origem.conn.execute("DELETE FROM capture_marca")  # home legado: a migração marca e reindexa só as decisões afetadas
+        _remigrar(origem.conn)
+        assert _achados(origem, "zzmeta") == 1 and _achados(origem, "termoexclusivoveto") == 0
+        pacote = tmp_path / "pacote"
+        assert export_snapshot(origem.conn, origem.home, pacote)["status"] == "ok"
+    with Verifica(tmp_path / "destino") as destino:
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        destino.conn.execute("INSERT INTO fts_decision(ementa, inteiro_teor, court, class, official_id) "
+                             "VALUES ('entrada local zzlocal', '', 'TCU', 'Acordao', 'LOCAL-1')")
+        destino.conn.commit()
+        assert install_snapshot(destino, pacote, aceitar_nao_vinculado=True)["status"] == "ok"
+        # a instalação refaz o índice por inteiro, como na main: a entrada textual sem documento não sobrevive, então
+        # uma consulta que a casaria não derruba a busca com EVIDENCIA_AUSENTE
+        assert _achados(destino, "zzlocal") == 0 and _achados(destino, "termoexclusivoveto") == 0
+        r = destino.pesquisar_jurisprudencia("zzlocal", tribunais=["tcu"])
+        assert "EVIDENCIA_AUSENTE" not in json.dumps(r, default=str) and r.get("itens", []) == []
+
+
+# ---- recibos mistos: ementa e inteiro teor em recibos diferentes -----------------------------------------------------------------
+M_EMENTA, M_INTEIRO = "marcaementa", "marcainteiro"
+TEXTO_OFICIAL = "TEXTOOFICIALVIGENTEMARCA"
+
+
+def _misto(svc, vetada):
+    """Tema 14 com ementa e inteiro teor em recibos diferentes: o de `vetada` ('ementa'|'inteiro_teor') é o de /api/.
+    Devolve (id do recibo vetado, id do permitido, run_id de uma verificação feita ANTES da marca)."""
+    d = svc.conn.execute("SELECT id FROM decision WHERE official_id='tema:14'").fetchone()[0]
+    modelo = svc.conn.execute("SELECT * FROM decision_document WHERE decision_id=? LIMIT 1", (d,)).fetchone()
+    permitido = modelo["capture_id"]
+    legado = _recibo_api(svc)  # home legado: recibo gravado antes da marca
+    svc.conn.execute("DELETE FROM decision_document WHERE decision_id=?", (d,))
+    for i, (kind, marca) in enumerate((("ementa", M_EMENTA), ("inteiro_teor", M_INTEIRO))):
+        texto = f"{marca} desvio de função do servidor"
+        svc.conn.execute(
+            "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (f"DOC-M{i}", d, legado if kind == vetada else permitido, modelo["extract_id"], kind, texto,
+             hashlib.sha256(texto.encode()).hexdigest(), modelo["nivel_prova"], f"2026-12-0{i + 1} 00:00:00"))
+    svc.conn.execute("UPDATE decision SET authority_attrs_json=? WHERE id=?", (json.dumps(
+        {"attributes": {"species": "repetitivo"},
+         "situacao_precedente": {"valor": "vigente", "texto_oficial": TEXTO_OFICIAL}}), d))
+    repo.rebuild_decision_index(svc.conn)
+    historico = svc.verificar_citacao(CITACAO)["run_id"]  # registro de antes da marca: a evidência pode ser o recibo legado
+    if vetada == "inteiro_teor" and svc.obter_registro(historico)["politica"] == "completo":  # `sem_conteudo` não guarda o recibo em claro
+        assert legado in json.dumps(svc.obter_registro(historico)["evidencias"])
+    _remigrar(svc.conn)  # marca o recibo em /api/ e reindexa só a decisão afetada
+    return legado, permitido, historico
+
+
+def _cnj(sequencial="0000001", ano="2024", orgao="0100"):
+    """Número CNJ inventado, com dígito verificador válido, de tribunal sem conector ao vivo (8.26)."""
+    return f"{sequencial}-{98 - int(f'{sequencial}{ano}826{orgao}00') % 97:02d}.{ano}.8.26.{orgao}"
+
+
+def _decisao_cnj(svc, legado, permitido, vetada, so_vetado=False):
+    """Segunda decisão do acervo, de número CNJ, com ementa e inteiro teor; o de `vetada` está no recibo de /api/.
+    Com `so_vetado`, os dois documentos ficam no recibo vetado. Devolve o número."""
+    cnj = _cnj()
+    d = svc.conn.execute("SELECT * FROM decision WHERE official_id='tema:14'").fetchone()
+    cols = [k for k in d.keys() if k not in ("id", "official_id", "number")]
+    svc.conn.execute(f"INSERT INTO decision(id, official_id, number, {','.join(cols)}) "
+                     f"VALUES ('DEC-CNJ', 'cnj-1', ?, {','.join('?' * len(cols))})", (cnj, *[d[k] for k in cols]))
+    modelo = svc.conn.execute("SELECT * FROM decision_document LIMIT 1").fetchone()
+    for i, kind in enumerate(("ementa", "inteiro_teor")):
+        texto = f"texto cnj permitido zzcnj{i}" if kind != vetada and not so_vetado else f"{M_EMENTA if i == 0 else M_INTEIRO} cnj"
+        svc.conn.execute(
+            "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (f"DOC-CNJ{i}", "DEC-CNJ", legado if kind == vetada or so_vetado else permitido, modelo["extract_id"], kind, texto,
+             hashlib.sha256(texto.encode()).hexdigest(), modelo["nivel_prova"], f"2026-12-0{i + 1} 00:00:00"))
+    svc.conn.execute("UPDATE decision SET authority_attrs_json=? WHERE id='DEC-CNJ'", (json.dumps(
+        {"attributes": {"species": "repetitivo"}, "situacao_precedente": {"valor": "vigente", "texto_oficial": TEXTO_OFICIAL}}),))
+    repo.rebuild_decision_index(svc.conn, ["DEC-CNJ"])
+    _remigrar(svc.conn)
+    return cnj
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_busca_por_cnj_de_decisao_so_com_recibo_vetado_nao_e_encontrada_nem_exata(tmp_path, monkeypatch, via):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        legado = _legar(svc, "tema:14")  # recibo marcado; o mesmo recibo serve de base da decisão de número CNJ
+        permitido = svc.conn.execute("SELECT id FROM capture WHERE url NOT LIKE '%/api/%'").fetchone()[0]
+        cnj = _decisao_cnj(svc, legado, permitido, "ementa", so_vetado=True)
+        amb = _ambiente(svc, monkeypatch)
+        r = _chamar(amb, via, "pesquisar_jurisprudencia", q=cnj)
+        assert r["status"] == "nao_confirmado_no_acervo" and r["itens"] == [] and r["resultados"] == []
+        assert "OBTENCAO_EM_CAMINHO_VETADO" in r["aviso"] and legado not in json.dumps(r, default=str)
+        svc.conn.execute("UPDATE decision_document SET capture_id=? WHERE id IN ('DOC-CNJ0', 'DOC-CNJ1')", (permitido,))  # recoleta
+        svc.conn.commit()
+        r = _chamar(amb, via, "pesquisar_jurisprudencia", q=cnj)
+        assert r["status"] == "encontrada" and [i["relacao"] for i in r["itens"]] == ["exato"]
+        assert r["itens"][0]["capture_id"] == permitido
+
+
+def test_diretorio_exportado_aberto_como_home_nao_serve_recibo_vetado(tmp_path, monkeypatch):
+    from freoa_verifica.snapshot import export_snapshot
+
+    (tmp_path / "origem").mkdir()
+    with _acervo_stj(tmp_path / "origem", monkeypatch) as origem:
+        legado = _legar(origem)
+        pacote = tmp_path / "pacote"
+        assert export_snapshot(origem.conn, origem.home, pacote)["status"] == "ok"
+    with Verifica(pacote) as aberto:  # o diretório exportado, aberto direto como home (sem instalação)
+        assert _marcadas(aberto.conn) == [legado]
+        r = aberto.obter_evidencia(legado, max_chars=300)
+        assert r["status"] == "unavailable" and r["motivo"] == "EVIDENCIA_AUSENTE" and "texto" not in r
+        assert aberto.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+
+
+def test_sync_comum_reindexa_o_mes_so_vetado_uma_vez_e_a_rodada_seguinte_nao_pede_de_novo(monkeypatch, tmp_path):
+    svc, baixados, sha, url, quando, corpo = _home_com_mes_antigo(monkeypatch, tmp_path)
+    antigo = "2026-12-05T00:00:00+00:00"  # a obtenção do índice é anterior e só tem recibo marcado
+    indice = sqlite3.connect(str(svc.home / "stj_fts.sqlite"))
+    indice.execute("UPDATE fts_stj SET payload=json_set(payload,'$._resource_fetched_at',?) "
+                   "WHERE json_extract(payload,'$._resource_sha256')=?", (antigo, sha))
+    indice.commit()
+    indice.close()
+    repo.save_capture(svc.conn, Response(API, API, 200, {"content-type": "application/json"}, corpo, sha, antigo, [],
+                                         "application/json"), "stj", home=svc.home)
+    svc.conn.commit()
+    baixados.clear()
+    Verifica(tmp_path / "home").sincronizar(fontes=["stj"])
+    assert baixados.count("20260731.json") == 1  # o mês escondido pelo filtro é baixado e reindexado
+    assert _instantes_do_indice(svc.home, sha) == [quando]
+    assert svc._get("stj").search("Ementa de", limite=50)  # volta a ser visível (nova obtenção, sem recibo marcado)
+    baixados.clear()
+    Verifica(tmp_path / "home").sincronizar(fontes=["stj"])
+    assert "20260731.json" not in baixados  # rodada seguinte: mês em dia, sem novo pedido ao portal
+
+
+def test_busca_textual_de_acordao_do_tcu_so_com_titulo_fica_igual_a_da_main(tmp_path):
+    """Acórdão com título e sem sumário: o título vai ao campo `inteiro_teor` do índice e o documento é `ementa` com o
+    mesmo texto. A saída é a da main (trecho do título); a regra de recibo vetado só age em decisão com recibo vetado."""
+    with Verifica(tmp_path) as svc:
+        svc.conn.execute("INSERT INTO source(id, authority, profile, hosts_json) VALUES ('tcu', 'TCU', 'tcu', '[]')")
+        url = "https://pesquisa.apps.tcu.gov.br/ficticio/1"
+        cap = repo.save_capture(svc.conn, Response(url, url, 200, {"content-type": "application/json"}, b"{}",
+                                                   hashlib.sha256(b"{}").hexdigest(), "2026-12-01T00:00:00+00:00", [],
+                                                   "application/json"), "tcu", home=svc.home)
+        did = repo.upsert_decision(svc.conn, court="TCU", kind="acordao_tcu", class_="Acordao", number="1/2020",
+                                   identity_status="confirmed", official_id="tcu:1/2020", authority_label="B")
+        titulo = "Acordao ficticio sobre zzlicitacaoficticia"
+        svc.conn.execute("INSERT INTO decision_document(id, decision_id, capture_id, kind, text, sha256, nivel_prova) "
+                         "VALUES ('DOC-TCU', ?, ?, 'ementa', ?, ?, 'ementa_capturada')",
+                         (did, cap, titulo, hashlib.sha256(titulo.encode()).hexdigest()))
+        repo.index_decision(svc.conn, ementa="", inteiro_teor=titulo, court="TCU",  # como grava a indexação de uma fonte ao vivo
+                            class_="Acordao", official_id="tcu:1/2020")
+        svc.conn.commit()
+        r = svc.pesquisar_jurisprudencia("zzlicitacaoficticia", tribunais=["tcu"])
+        item = [i for i in r["itens"] if i["classe_numero"] == "Acordao 1/2020"]
+        assert len(item) == 1 and item[0]["ementa"] is None
+        assert "zzlicitacaoficticia" in item[0]["trecho_inteiro_teor"] and item[0]["capture_id"] == cap
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_propriedade_decisao_mista_e_ausente_e_nenhum_campo_vetado_sai_por_nenhum_canal(tmp_path, monkeypatch, via, vetada):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    monkeypatch.setenv("FV_REGISTRO", "completo")  # o registro guarda as evidências em claro
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        legado, permitido, historico = _misto(svc, vetada)
+        cnj = _decisao_cnj(svc, legado, permitido, vetada)
+        amb = _ambiente(svc, monkeypatch)
+        marca_vetada, marca_ok = (M_EMENTA, M_INTEIRO) if vetada == "ementa" else (M_INTEIRO, M_EMENTA)
+        respostas = [
+            _chamar(amb, via, "pesquisar_jurisprudencia", q="desvio de função", tribunais=["stj"]),  # textual
+            _chamar(amb, via, "pesquisar_jurisprudencia", q=CITACAO, tribunais=["stj"]),  # exata
+            _chamar(amb, via, "obter_decisao", id="tema:14", tribunal="stj", parte="ementa"),
+            _chamar(amb, via, "obter_decisao", id="tema:14", tribunal="stj", parte="inteiro_teor"),
+            _chamar(amb, via, "obter_evidencia", capture_id=legado, max_chars=300),
+            _chamar(amb, via, "obter_evidencia", capture_id=permitido, max_chars=300),
+            _chamar(amb, via, "verificar_citacao", citacao=CITACAO),
+            _chamar(amb, via, "verificar_texto", texto=f"Conforme o {CITACAO}, a tese vale."),
+            _chamar(amb, via, "pesquisar_jurisprudencia", q=cnj, tribunais=["stj"]),  # busca por número CNJ
+            _chamar(amb, via, "obter_registro", run_id=historico),  # registro anterior à marca
+        ]
+        # a consulta por marca devolve a própria marca (eco do `q`): vale pelos itens, não pelo texto
+        assert _chamar(amb, via, "pesquisar_jurisprudencia", q=marca_vetada, tribunais=["stj"])["itens"] == []
+        assert _chamar(amb, via, "pesquisar_jurisprudencia", q=marca_ok, tribunais=["stj"])["itens"] == []  # mista: ausente
+        for i, r in enumerate(respostas):
+            dump = json.dumps(r, ensure_ascii=False, default=str)
+            if isinstance(r, dict) and r.get("capture_id") == legado:  # a recusa direta ecoa o id pedido, e só ele
+                assert set(r) <= {"status", "capture_id", "motivo", "metadados", "acervo_incompleto"} and r["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO"
+                dump = dump.replace(legado, "")
+            for proibido in (marca_vetada, TEXTO_OFICIAL, legado, "/api/3/action", '"valor": "vigente"'):
+                assert proibido not in dump, (i, proibido, dump[:600])
+        assert respostas[-2]["itens"] == [] and respostas[0]["itens"] == [] and respostas[1]["itens"] == []
+
+
+def _registro_por(svc, monkeypatch, via, run):
+    """`obter_registro` pelo adaptador; só os adaptadores MCP e REST dependem de `mcp` e `fastapi`."""
+    if via == "python":
+        return svc.obter_registro(run)
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    amb = _ambiente(svc, monkeypatch)
+    if via == "rest_post":
+        return amb["rest"].post(f"/v1/registros/{run}/conferencia", json={}).json()
+    return _chamar(amb, via, "obter_registro", run_id=run)
+
+
+def _sem_verified(r, registro, motivo="OBTENCAO_EM_CAMINHO_VETADO"):
+    assert r["politica"] == registro and r["invalidado_por"] == "0106"
+    assert r["integridade"]["confere"] is True  # o gravado segue conferindo; muda só a leitura
+    for d in ("identity", "text", "temporal", "support"):
+        assert r["estado"][d]["status"] != "verified", (d, r["estado"])
+    assert r["estado"]["identity"] == {"status": "unknown", "reason_code": motivo}
+    assert "DECISAO_CONFIRMADA_NA_CAPTURA" not in json.dumps(r)
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest", "rest_post"])
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_registro_anterior_a_marca_nao_publica_confirmacao_de_decisao_com_vinculo_vetado(tmp_path, monkeypatch, via, registro, vetada):
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legado, _permitido, historico = _misto(svc, vetada)  # com "ementa" o recibo do registro é o permitido: a decisão é a vetada
+        antes = svc.conn.execute("SELECT * FROM run WHERE id=?", (historico,)).fetchone()
+        _sem_verified(_registro_por(svc, monkeypatch, via, historico), registro)
+        assert tuple(svc.conn.execute("SELECT * FROM run WHERE id=?", (historico,)).fetchone()) == tuple(antes)  # registro imutável
+
+
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_registro_de_decisao_que_divide_o_recibo_com_decisao_vetada_tambem_sai_sem_verified(tmp_path, monkeypatch, registro):
+    """Limite declarado: o recibo permitido do Tema 479 é o mesmo da decisão vetada (Tema 14); não se individualiza."""
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "inteiro_teor")
+        run = svc.verificar_citacao("Tema Repetitivo 479 do STJ")["run_id"]
+        _sem_verified(svc.obter_registro(run), registro)
+
+
+def test_conferencia_do_veto_sem_hmac_nao_conclui_e_nao_publica_verified(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "inteiro_teor")
+        run = svc.conn.execute("SELECT id FROM run ORDER BY created_at DESC LIMIT 1").fetchone()[0]
+        campos = _campos_do_registro(svc.conn.execute("SELECT * FROM run WHERE id=?", (run,)).fetchone())
+        assert svc._registro_com_vinculo_vetado(campos, "sem_conteudo", lambda *a, **k: None) is None  # falha fechada
+
+
+@pytest.mark.parametrize("registro", ["sem_conteudo", "completo"])
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_troca_da_chave_no_meio_da_operacao_nao_afeta_o_registro(tmp_path, monkeypatch, registro, vetada):
+    """A chave é lida UMA vez por operação: outra chave válida depois da autenticação não vira `verified`."""
+    from freoa_verifica import registro as reg
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legado, _permitido, historico = _misto(svc, vetada)
+        real, leituras = reg.ler_chave_do_home, []
+
+        def troca_depois_da_primeira(home):
+            leituras.append(1)
+            return real(home) if len(leituras) == 1 else b"\x07" * 32  # outra chave válida de 32 bytes
+
+        monkeypatch.setattr(reg, "ler_chave_do_home", troca_depois_da_primeira)
+        r = svc.obter_registro(historico)
+        _sem_verified(r, registro)
+        assert len(leituras) == 1
+
+
+def _recoletar(svc, d, doc_id, kind, texto):
+    """Recoleta de um documento da decisão `d`: o vínculo antigo sai de `decision_document` e entra o de um recibo novo."""
+    url = f"https://exemplo.invalid/recoleta/{doc_id}"
+    corpo = texto.encode()
+    cap = repo.save_capture(svc.conn, Response(url, url, 200, {"content-type": "text/plain"}, corpo,
+                                               hashlib.sha256(corpo).hexdigest(), "2026-12-12T00:00:00+00:00", [],
+                                               "text/plain"), "stj", home=svc.home)
+    modelo = svc.conn.execute("SELECT * FROM decision_document WHERE id=?", (doc_id,)).fetchone()
+    svc.conn.execute("DELETE FROM decision_document WHERE id=?", (doc_id,))
+    svc.conn.execute(
+        "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)", (doc_id + "R", d, cap, modelo["extract_id"], kind, texto,
+                                      hashlib.sha256(texto.encode()).hexdigest(), modelo["nivel_prova"], "2026-12-13 00:00:00"))
+    svc.conn.commit()
+
+
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_registro_continua_sem_verified_apos_recoleta_parcial_e_so_volta_apos_a_integral(tmp_path, monkeypatch, registro):
+    """Recoleta só da parte permitida: o vínculo do recibo antigo some de `decision_document`, mas a decisão segue vetada
+    pelo outro vínculo; o histórico guarda o vínculo. Só a recoleta que substitui o ÚLTIMO vínculo vetado libera."""
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legado, permitido, historico = _misto(svc, "ementa")  # ementa no recibo vetado; inteiro teor no permitido (o do registro)
+        d = svc.conn.execute("SELECT decision_id FROM decision_document WHERE id='DOC-M0'").fetchone()[0]
+
+        _recoletar(svc, d, "DOC-M1", "inteiro_teor", "inteiro teor recoletado fora do caminho vetado")  # parcial: o recibo do registro sai
+        assert svc._decisao_vetada(d)
+        assert permitido not in [r[0] for r in svc.conn.execute("SELECT capture_id FROM decision_document WHERE decision_id=?", (d,))]
+        _sem_verified(svc.obter_registro(historico), registro)
+        _recoletar(svc, d, "DOC-M0", "ementa", "ementa recoletada fora do caminho vetado")  # integral: o último vínculo vetado sai
+        assert not svc._decisao_vetada(d)
+        assert "invalidado_por" not in svc.obter_registro(historico)
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_registro_sem_recibo_vetado_segue_igual_ao_gravado(tmp_path, monkeypatch, via, registro):
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        run = svc.verificar_citacao("Tema Repetitivo 479 do STJ")["run_id"]  # decisão sem vínculo vetado
+        r = _registro_por(svc, monkeypatch, via, run)
+        gravado = json.loads(svc.conn.execute("SELECT result_json FROM run WHERE id=?", (run,)).fetchone()[0])
+        assert "invalidado_por" not in r and r["integridade"]["confere"] is True
+        for d in ("identity", "text", "temporal", "support"):
+            assert r["estado"][d] == {"status": (gravado.get(d) or {}).get("status"),
+                                      "reason_code": (gravado.get(d) or {}).get("reason_code")}
+            assert r["estado"][d]["reason_code"] != "OBTENCAO_EM_CAMINHO_VETADO"
+
+
+def test_checkpoint_vale_com_recibo_permitido_mesmo_que_os_bytes_tenham_recibo_vetado(monkeypatch, tmp_path):
+    baixados: list[str] = []
+    pedidos: list = []
+    ph.instalar(monkeypatch, tmp_path / "portao", conteudo=_servidor(baixados), pedidos=pedidos)
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    svc = Verifica(tmp_path / "home")
+    antigo = svc._get("stj")
+    antigo.sync_state, antigo.resource_dir = SyncState(svc.conn), svc.home / "stj-resources"
+    antigo.sync(precedentes=False)
+    orgaos = len([p for p in stj_mod._ESPELHOS if p != stj_mod._PRECEDENTES])
+    # um mês antigo (fora dos 2 recentes): os mesmos bytes ganham um recibo em /api/ (histórico) e um recibo permitido
+    sha, url = svc.conn.execute(
+        "SELECT json_extract(payload_json,'$.sha256'), json_extract(payload_json,'$.url') FROM sync_state "
+        "WHERE fonte='stj_resource' AND json_extract(payload_json,'$.mes')='202607' LIMIT 1").fetchone()
+    corpo = (antigo.resource_dir / f"{sha}.json").read_bytes()
+    fonte = "stj"
+    svc.conn.execute("INSERT OR IGNORE INTO source(id, authority, profile, hosts_json) VALUES ('stj','STJ','stj','[]')")
+    for u in (API, url):
+        repo.save_capture(svc.conn, Response(u, u, 200, {"content-type": "application/json"}, corpo, sha,
+                                             "2026-12-11T12:00:00+00:00", [], "application/json"), fonte, home=svc.home)
+    _remigrar(svc.conn)
+    assert len(_marcadas(svc.conn)) == 1
+    svc.conn.commit()
+    baixados.clear()
+    pedidos.clear()
+    Verifica(tmp_path / "home").sincronizar(fontes=["stj"])
+    # o mês antigo NÃO volta à rede: só as 2 revalidações obrigatórias por órgão
+    assert sorted(n for n in baixados if n.endswith(".json")) == sorted(["20260930.json", "20260831.json"] * orgaos)
+    assert _paginas_de_espelhos(pedidos) == orgaos
+
+
+def test_migracao_reindexa_mais_de_999_decisoes_afetadas_em_lotes(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        d = svc.conn.execute("SELECT * FROM decision WHERE official_id='tema:14'").fetchone()
+        dd = svc.conn.execute("SELECT * FROM decision_document WHERE decision_id=? LIMIT 1", (d["id"],)).fetchone()
+        legado = _recibo_api(svc)  # home legado: recibo gravado antes da marca
+        dcols = [k for k in d.keys() if k not in ("id", "official_id")]
+        kcols = [k for k in dd.keys() if k not in ("id", "decision_id", "capture_id")]
+        ccols = [r[1] for r in svc.conn.execute("PRAGMA table_info(capture)")]
+        modelo_cap = dict(zip(ccols, svc.conn.execute(f"SELECT {','.join(ccols)} FROM capture WHERE id=?", (legado,)).fetchone()))
+        for i in range(1200):  # um recibo vetado por decisão: também passam de 999 as capturas recém-marcadas
+            vals = {**modelo_cap, "id": f"CAP-L{i}", "url": f"{API}&n={i}", "final_url": f"{API}&n={i}"}
+            svc.conn.execute(f"INSERT INTO capture({','.join(ccols)}) VALUES ({','.join('?' * len(ccols))})", [vals[c] for c in ccols])
+            svc.conn.execute(f"INSERT INTO decision(id, official_id, {','.join(dcols)}) VALUES (?,?,{','.join('?' * len(dcols))})",
+                             (f"DEC-L{i}", f"lote-{i}", *[d[k] for k in dcols]))
+            svc.conn.execute(
+                f"INSERT INTO decision_document(id, decision_id, capture_id, {','.join(kcols)}) VALUES (?,?,?,{','.join('?' * len(kcols))})",
+                (f"DOC-L{i}", f"DEC-L{i}", f"CAP-L{i}", *[dd[k] for k in kcols]))
+        repo.rebuild_decision_index(svc.conn)
+        assert svc.conn.execute("SELECT COUNT(*) FROM fts_decision WHERE official_id LIKE 'lote-%'").fetchone()[0] == 1200
+        svc.conn.commit()
+        svc.conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)  # o teto clássico de parâmetros
+        _remigrar(svc.conn)
+        assert svc.conn.execute("SELECT COUNT(*) FROM fts_decision WHERE official_id LIKE 'lote-%'").fetchone()[0] == 0
+        repo.rebuild_decision_index(svc.conn, [f"DEC-L{i}" for i in range(1200)])  # a API pública também faz lotes
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_documento_sem_recibo_junto_de_recibo_vetado_nao_sustenta_busca_cnj(tmp_path, monkeypatch, via):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        legado = _legar(svc, "tema:14")
+        permitido = svc.conn.execute("SELECT id FROM capture WHERE url NOT LIKE '%/api/%'").fetchone()[0]
+        cnj = _decisao_cnj(svc, legado, permitido, "ementa", so_vetado=True)
+        svc.conn.execute("INSERT INTO decision_document(id, decision_id, capture_id, kind, text, nivel_prova) "
+                         "VALUES ('DOC-SEM-RECIBO', 'DEC-CNJ', NULL, 'inteiro_teor', NULL, 'metadados')")
+        svc.conn.commit()
+        r = _chamar(_ambiente(svc, monkeypatch), via, "pesquisar_jurisprudencia", q=cnj)
+        assert r["status"] == "nao_confirmado_no_acervo" and r["itens"] == []
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+def test_gravacao_ordinaria_de_recibo_em_api_marca_na_hora_e_o_home_reaberto_nao_serve(
+        verifica_populada, _lsa_art254a, monkeypatch, via):
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    svc, rw, doc = verifica_populada
+    body, _, entry = _lsa_art254a
+    rw2 = svc.indexar_obra(source_id="planalto", work_key=rw.work_key, document=doc, body=body, url=API,
+                           fetched_at="2026-12-10T00:00:00+00:00", content_type="text/html; charset=windows-1252")
+    cid = rw2.capture_id
+    caminho = doc.provisions[0].path
+    assert svc.conn.execute("SELECT url FROM capture WHERE id=?", (cid,)).fetchone()[0] == API
+    svc.conn.commit()
+    home = svc.home
+    svc.close()
+    with Verifica(home=home) as aberto:  # home reaberto: nenhuma migração nem recálculo a refazer a marca
+        assert _marcadas(aberto.conn) == [cid]
+        r = _chamar(_ambiente(aberto, monkeypatch), via, "obter_evidencia", capture_id=cid, max_chars=300)
+        assert r["status"] == "unavailable" and r["motivo"] == "EVIDENCIA_AUSENTE" and "texto" not in r
+        d = _chamar(_ambiente(aberto, monkeypatch), via, "obter_dispositivo", work_id=rw2.work_id, caminho=caminho)
+        assert cid not in json.dumps(d, default=str) and d["status"] == "unavailable"  # nem o ID marcado nem o texto
+
+
+def test_semente_apos_falha_da_listagem_nao_devolve_a_permitido_o_que_veio_de_api(tmp_path, monkeypatch):
+    """Recibo legado de URL inicial `/api/` e URL final `/dataset/` (o índice guarda só a final): sem recoleta, nem a semente
+    refaz o vínculo, nem a busca do conector entrega o item, e a decisão segue `unknown`."""
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        conector = svc._get("stj")
+        assert conector.search("desvio de função", limite=5)  # antes: o índice entrega o item
+        antigo = svc.conn.execute("SELECT * FROM capture WHERE url NOT LIKE '%/api/%'").fetchone()
+        corpo = blobs.get_blob(antigo["sha256"], home=svc.home)
+        quando = "2026-12-05T00:00:00+00:00"  # a obtenção legada tem instante próprio; o índice aponta para ela
+        resp = Response(API, antigo["final_url"], 200, {"content-type": "text/csv"}, corpo, antigo["sha256"],
+                        quando, [], "text/csv")
+        legado = repo.save_capture(svc.conn, resp, "stj", home=svc.home)
+        indice = sqlite3.connect(str(svc.home / "stj_fts.sqlite"))
+        indice.execute("UPDATE fts_stj SET payload=json_set(payload,'$._resource_fetched_at',?) "
+                       "WHERE json_extract(payload,'$._resource_sha256')=?", (quando, antigo["sha256"]))
+        indice.commit()
+        indice.close()
+        svc.conn.execute("DELETE FROM capture_marca")
+        svc.conn.execute("UPDATE decision_document SET capture_id=?", (legado,))
+        _remigrar(svc.conn)
+        assert _marcadas(svc.conn) == [legado] and svc.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+
+        def listagem_falha(pkg, portao=None):
+            raise Unavailable(LISTAGEM_INESPERADA)
+
+        monkeypatch.setattr(conector, "listar_recursos", listagem_falha)
+        monkeypatch.delenv("FV_OFFLINE", raising=False)
+        SementeSync(svc, rate_delay=0, fontes=["stj"]).sync_stj()
+        monkeypatch.setenv("FV_OFFLINE", "1")
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+        assert svc.obter_decisao("tema:14", tribunal="stj")["status"] == "parte_indisponivel"
+        assert svc.conn.execute("SELECT COUNT(*) FROM capture WHERE sha256=?", (antigo["sha256"],)).fetchone()[0] == 2
+        # o índice não mostra entrada de obtenção por /api/: nem busca nem `resolve`
+        assert conector.search("desvio de função", limite=5) == [] and conector.resolve("tema:14") is None
+
+
+def _home_com_mes_antigo(monkeypatch, tmp_path):
+    """Home sincronizado uma vez; devolve (svc, baixados, sha, url permitida, instante do índice, corpo)."""
+    baixados: list[str] = []
+    ph.instalar(monkeypatch, tmp_path / "portao", conteudo=_servidor(baixados), pedidos=[])
+    monkeypatch.delenv("FV_OFFLINE", raising=False)
+    svc = Verifica(tmp_path / "home")
+    antigo = svc._get("stj")
+    antigo.sync_state, antigo.resource_dir = SyncState(svc.conn), svc.home / "stj-resources"
+    antigo.sync(precedentes=False)
+    payload = json.loads(svc.conn.execute(
+        "SELECT payload_json FROM sync_state WHERE fonte='stj_resource' AND json_extract(payload_json,'$.mes')='202607' LIMIT 1"
+    ).fetchone()[0])
+    sha, url = payload["sha256"], payload["url"]
+    indice = sqlite3.connect(str(svc.home / "stj_fts.sqlite"))
+    quando = indice.execute("SELECT json_extract(payload,'$._resource_fetched_at') FROM fts_stj "
+                            "WHERE json_extract(payload,'$._resource_sha256')=? LIMIT 1", (sha,)).fetchone()[0]
+    indice.close()
+    svc.conn.execute("INSERT OR IGNORE INTO source(id, authority, profile, hosts_json) VALUES ('stj','STJ','stj','[]')")
+    return svc, baixados, sha, url, quando, (antigo.resource_dir / f"{sha}.json").read_bytes()
+
+
+def _instantes_do_indice(home, sha):
+    indice = sqlite3.connect(str(home / "stj_fts.sqlite"))
+    try:
+        return [r[0] for r in indice.execute("SELECT json_extract(payload,'$._resource_fetched_at') FROM fts_stj "
+                                             "WHERE json_extract(payload,'$._resource_sha256')=?", (sha,))]
+    finally:
+        indice.close()
+
+
+def test_indice_que_aponta_para_obtencao_vetada_com_recibo_permitido_ja_gravado_e_reindexado(monkeypatch, tmp_path):
+    svc, baixados, sha, url, quando, corpo = _home_com_mes_antigo(monkeypatch, tmp_path)
+    resposta = lambda u, t: Response(u, u, 200, {"content-type": "application/json"}, corpo, sha, t,  # noqa: E731
+                                     [], "application/json")
+    repo.save_capture(svc.conn, resposta(API, quando), "stj", home=svc.home)  # obtenção vetada = a do índice
+    repo.save_capture(svc.conn, resposta(url, "2026-12-12T00:00:00+00:00"), "stj", home=svc.home)  # já há permitido
+    svc.conn.commit()
+    assert _instantes_do_indice(svc.home, sha) == [quando]
+    Verifica(tmp_path / "home").sincronizar(fontes=["stj"])
+    assert _instantes_do_indice(svc.home, sha) == ["2026-12-12T00:00:00+00:00"]  # reindexado para o recibo permitido
+
+
+def test_recibo_permitido_com_os_mesmos_bytes_e_instante_do_vetado_vale(monkeypatch, tmp_path):
+    svc, baixados, sha, url, quando, corpo = _home_com_mes_antigo(monkeypatch, tmp_path)
+    resposta = lambda u: Response(u, u, 200, {"content-type": "application/json"}, corpo, sha, quando,  # noqa: E731
+                                  [], "application/json")
+    repo.save_capture(svc.conn, resposta(API), "stj", home=svc.home)
+    repo.save_capture(svc.conn, resposta(url), "stj", home=svc.home)
+    svc.conn.commit()
+    antes = _instantes_do_indice(svc.home, sha)
+    Verifica(tmp_path / "home")._get("stj")  # abrir o conector não altera o índice
+    assert antes and _instantes_do_indice(svc.home, sha) == antes  # o veto é do recibo: o permitido sustenta o índice
+
+
+def test_saida_de_cnj_de_outro_tribunal_sem_recibo_marcado_fica_como_na_main(tmp_path, monkeypatch):
+    """Decisão confirmada do TJSP cujo único documento não tem texto nem captura, sem nenhuma marca: `encontrada`/`exato`."""
+    pytest.importorskip("mcp")
+    pytest.importorskip("fastapi")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        cnj = _cnj()
+        d = svc.conn.execute("SELECT * FROM decision WHERE official_id='tema:14'").fetchone()
+        cols = [k for k in d.keys() if k not in ("id", "official_id", "number", "court")]
+        svc.conn.execute(f"INSERT INTO decision(id, official_id, number, court, {','.join(cols)}) "
+                         f"VALUES ('DEC-TJSP', 'tjsp-1', ?, 'TJSP', {','.join('?' * len(cols))})", (cnj, *[d[k] for k in cols]))
+        svc.conn.execute("INSERT INTO decision_document(id, decision_id, capture_id, kind, text, nivel_prova) "
+                         "VALUES ('DOC-TJSP', 'DEC-TJSP', NULL, 'ementa', NULL, 'metadados')")
+        svc.conn.commit()
+        amb = _ambiente(svc, monkeypatch)
+        for via in ("python", "mcp", "rest"):
+            r = _chamar(amb, via, "pesquisar_jurisprudencia", q=cnj)
+            assert r["status"] == "encontrada" and [i["relacao"] for i in r["itens"]] == ["exato"], (via, r)
+
+
+def test_indice_ja_aberto_filtra_na_leitura_apos_marca_posterior(tmp_path, monkeypatch):
+    """Conector aberto antes da marca; 1º hit de obtenção vetada, 2º permitido: resolve, fetch, total, limite 1 e health."""
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        c = svc._get("stj")
+        antigo = svc.conn.execute("SELECT * FROM capture WHERE url NOT LIKE '%/api/%'").fetchone()
+        corpo = blobs.get_blob(antigo["sha256"], home=svc.home)
+        quando = "2026-12-05T00:00:00+00:00"
+        indice = sqlite3.connect(str(svc.home / "stj_fts.sqlite"))
+        indice.execute("UPDATE fts_stj SET payload=json_set(payload,'$._resource_fetched_at',?)", (quando,))
+        indice.execute("INSERT INTO fts_stj(key, title, ementa, organ, rapporteur, decision_date, class_name, payload) "
+                       "SELECT 'extra', title, ementa, organ, rapporteur, decision_date, class_name, "
+                       "json_set(payload,'$._resource_sha256',?, '$._resource_fetched_at','2026-12-12T00:00:00+00:00') "
+                       "FROM fts_stj LIMIT 1", ("a" * 64,))
+        indice.commit()
+        indice.close()
+        total = c.search("desvio de função", limite=5).total
+        assert total == 2 and c.resolve("tema:14") is not None
+        repo.save_capture(svc.conn, Response(API, antigo["final_url"], 200, {"content-type": "text/csv"}, corpo,
+                                             antigo["sha256"], quando, [], "text/csv"), "stj", home=svc.home)  # marca posterior
+        achados = c.search("desvio de função", limite=1)
+        assert [x.key for x in achados] == ["extra"] and achados.total == 1 < total  # sem falso zero e sem total vetado
+        assert c.resolve("tema:14") is None
+        with pytest.raises(Unavailable):
+            c.fetch(_candidato(antigo["sha256"], antigo["final_url"], quando))  # candidato obtido antes da marca
+
+
+# ---- sincronização: lista fechada de recursos ----------------------------------------------------------------------------
+def _nova_captura(svc, corpo=b"corpo-b", url=f"https://{HOST}/dataset/p/resource/z/download/b.csv", quando="2026-12-03T00:00:00+00:00"):
+    return repo.save_capture(svc.conn, Response(url, url, 200, {"content-type": "text/csv"}, corpo,
+                                                hashlib.sha256(corpo).hexdigest(), quando, [], "text/csv"), "stj", home=svc.home)
+
+
+def _linha_do_indice(home):
+    ix = sqlite3.connect(str(home / "stj_fts.sqlite"))
+    try:
+        p = json.loads(ix.execute("SELECT payload FROM fts_stj LIMIT 1").fetchone()[0])
+        return p["_resource_sha256"], p["_resource_url"]
+    finally:
+        ix.close()
+
+
+def test_indice_so_libera_linha_marcada_com_recibo_permitido_da_url_dela_e_a_regra_vale_sem_a_tabela_de_marcas(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        sha, url = _linha_do_indice(svc.home)
+        quando = "2026-12-06T00:00:00+00:00"
+        ix = sqlite3.connect(str(svc.home / "stj_fts.sqlite"))
+        ix.execute("UPDATE fts_stj SET payload=json_set(payload,'$._resource_fetched_at',?)", (quando,))
+        ix.commit()
+        ix.close()
+        corpo = blobs.get_blob(sha, home=svc.home)
+        grava = lambda u, f: repo.save_capture(svc.conn, Response(u, f, 200, {"content-type": "text/csv"}, corpo, sha, quando,  # noqa: E731
+                                                                   [], "text/csv"), "stj", home=svc.home)
+        c = svc._get("stj")
+        total = int(_probes(c.health())["documento"][1].removeprefix("fts="))
+        assert total >= 1
+        grava(f"https://{HOST}/%61pi/x", url)  # a regra da migração marca (decodifica `%61`), mesmo sem a tabela de marcas
+        svc.conn.execute("DROP TABLE capture_marca")
+        svc.conn.commit()
+        assert c._count() == 0 and _probes(c.health())["documento"][1] != f"fts={total}"  # health não conta a linha vetada
+        assert c.search("desvio de função", limite=5) == [] and c.resolve("tema:14") is None
+        grava(f"https://{HOST}/dataset/outro/x.csv", f"https://{HOST}/dataset/outro/x.csv")  # permitido, mas de OUTRA URL
+        svc.conn.commit()
+        assert c.search("desvio de função", limite=5) == [] and c.resolve("tema:14") is None
+        grava(f"https://{HOST}/dataset/p/resource/r/download/a.csv", url)  # permitido com a URL da linha: libera
+        svc.conn.commit()
+        assert c.search("desvio de função", limite=5) and c.resolve("tema:14") is not None
+        assert _probes(c.health())["documento"][1] == f"fts={total}"  # liberada: volta a contar
+
+
+def test_erro_de_proveniencia_no_documento_deixa_a_colecao_indisponivel_pela_fachada(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        sha, _ = _linha_do_indice(svc.home)
+        monkeypatch.delenv("FV_OFFLINE", raising=False)
+        conector = svc._get("stj")
+        original = conector.fetch
+
+        def fetch_sem_proveniencia(cand):
+            if cand.metadata.get("_resource_sha256"):
+                raise Unavailable("stj_proveniencia_indisponivel")
+            return original(cand)
+
+        monkeypatch.setattr(conector, "fetch", fetch_sem_proveniencia)
+        monkeypatch.setattr(conector, "sync", lambda **kw: (setattr(conector, "last_failures", []), 0)[1])  # coleta sem falha própria
+        svc.conn.execute("DELETE FROM sync_state WHERE fonte IN ('stj','stj_doc')")
+        svc.conn.commit()
+        svc.sincronizar(fontes=["stj"], semente=True)
+        estados = {r[0] for r in svc.conn.execute("SELECT status FROM sync_state WHERE fonte='stj'")}
+        assert estados and "capturado" not in estados, estados  # a coleção nunca fica capturada com erro de proveniência
+
+
+def _home_com_recibo_api(tmp_path, monkeypatch, _lsa_art254a):
+    from tests.conftest import LSA_KEY, WORK_DATE_LSA
+    from tests.fixture_util import guardar_data_da_captura
+
+    body, doc, entry = _lsa_art254a
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    guardar_data_da_captura(monkeypatch, entry["capturado_em"])
+    svc = Verifica(tmp_path / "home")
+    svc.indexar_obra(source_id="planalto", work_key=LSA_KEY, document=doc, body=body, url=API, fetched_at=entry.get("capturado_em"),
+                     work_date=WORK_DATE_LSA, label="Lei nº 6.404/1976", content_type="text/html; charset=windows-1252")
+    marcados = _marcadas(svc.conn)
+    assert marcados
+    return svc, marcados
+
+
+def test_manifesto_nao_expoe_o_id_de_recibo_marcado_na_exportacao_e_na_leitura_de_pacote_antigo(tmp_path, monkeypatch, _lsa_art254a):
+    from freoa_verifica.snapshot import export_snapshot, snapshot_info
+
+    svc, marcados = _home_com_recibo_api(tmp_path, monkeypatch, _lsa_art254a)
+    with svc:
+        pacote = tmp_path / "pacote"
+        assert export_snapshot(svc.conn, svc.home, pacote)["status"] == "ok"
+        assert not set(marcados) & set(snapshot_info(svc, pacote)["parser_version_por_capture"])
+        # pacote exportado antes desta versão: o mapa do manifesto traz o ID de /api/ (só o manifesto é reescrito, como a versão antiga)
+        arq = pacote / "MANIFEST.json"
+        manifesto = json.loads(arq.read_text(encoding="utf-8"))
+        manifesto["parser_version_por_capture"] = {marcados[0]: "v1", "CAP-OUTRO": "v2"}
+        arq.write_text(json.dumps(manifesto), encoding="utf-8")
+        info = svc.snapshot_info(str(pacote))
+        assert info["parser_version_por_capture"] == {"CAP-OUTRO": "v2"} and info["db_sha256"]
+        manifesto["blob_refs"] = [{"sha256": "a" * 64, "url": API, "final_url": API}, {"sha256": "b" * 64, "url": f"https://{HOST}/dataset/x", "final_url": None}]
+        manifesto["hashes_blobs"] = ["a" * 64, "b" * 64]
+        manifesto["blob_sha256"] = {h: h for h in manifesto["hashes_blobs"]}
+        arq.write_text(json.dumps(manifesto), encoding="utf-8")
+        info = svc.snapshot_info(str(pacote))
+        assert [r["sha256"] for r in info["blob_refs"]] == ["b" * 64] and info["hashes_blobs"] == ["b" * 64]
+        assert info["blob_sha256"] == {"b" * 64: "b" * 64}
+        # banco do pacote ilegível: falha fechada (mapa omitido), o resto do manifesto segue
+        (pacote / manifesto["db_arquivo"]).write_bytes(b"nao e um banco")
+        info = svc.snapshot_info(str(pacote))
+        assert "parser_version_por_capture" not in info and info["db_sha256"] == manifesto["db_sha256"]
+
+
+def test_exportacao_sem_referencia_nem_mapa_de_recibo_api_e_falha_fechada_ao_decidir(tmp_path, monkeypatch, _lsa_art254a):
+    from freoa_verifica import snapshot as snap
+
+    svc, _ = _home_com_recibo_api(tmp_path, monkeypatch, _lsa_art254a)
+    with svc:
+        monkeypatch.setattr(snap, "BLOB_SIZE_LIMIT", 0)  # força o modo `texto_somente` sem 1,5 GiB
+        assert svc.snapshot_export(tmp_path / "p1")["status"] == "ok"
+        m = json.loads((tmp_path / "p1" / "MANIFEST.json").read_text(encoding="utf-8"))
+        assert m["blobs_completos"] is False and m["blob_refs"] == [] and m["hashes_blobs"] == []
+
+        def falha(url):
+            raise sqlite3.DatabaseError("leitura das marcas")
+
+        monkeypatch.setattr(snap, "_em_api", falha)
+        monkeypatch.setattr(snap, "BLOB_SIZE_LIMIT", 1 << 40)
+        assert svc.snapshot_export(tmp_path / "p2")["status"] == "ok"
+        assert json.loads((tmp_path / "p2" / "MANIFEST.json").read_text(encoding="utf-8"))["parser_version_por_capture"] == {}
+
+
+def test_home_pre_022_em_somente_leitura_calcula_a_marca_em_memoria(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _legar(svc, "tema:14")
+        svc.conn.execute("DROP TABLE capture_marca")
+        svc.conn.execute("DELETE FROM schema_version WHERE version=22")
+        svc.conn.commit()
+        home = svc.home
+    monkeypatch.setenv("FV_READ_ONLY", "1")
+    with Verifica(home) as ro:
+        assert ro.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+        assert ro.obter_decisao("tema:14", tribunal="stj")["motivo"] == "OBTENCAO_EM_CAMINHO_VETADO"
+        assert ro.obter_decisao("tema:479", tribunal="stj")["status"] == "encontrada"
+
+
+def test_home_pre_022_em_somente_leitura_nao_acha_termo_exclusivo_do_texto_vetado(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _deixar_so_o_inteiro_vetado(svc)
+        svc.conn.execute("UPDATE fts_decision SET inteiro_teor=inteiro_teor||' termoexclusivoveto' WHERE official_id='tema:14'")
+        svc.conn.execute("DROP TABLE capture_marca")  # FTS antigo (com o texto vetado) e sem marcas: home anterior à 022
+        svc.conn.execute("DELETE FROM schema_version WHERE version=22")
+        svc.conn.commit()
+        home = svc.home
+    monkeypatch.setenv("FV_READ_ONLY", "1")
+    with Verifica(home) as ro:
+        r = ro.pesquisar_jurisprudencia("termoexclusivoveto", tribunais=["stj"])
+        assert not [i for i in r["itens"] if i.get("capture_id")]
+
+
+def test_decisao_so_vetada_nao_entra_na_cobertura_nem_na_ambiguidade_do_id(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        svc.conn.execute("UPDATE decision SET organ='ORGAOSOVETADOX' WHERE official_id='tema:14'")
+        _legar(svc, "tema:14")
+        exata = svc.pesquisar_jurisprudencia("Tema Repetitivo 14", tribunais=["stj"])
+        assert exata["status"] == "nao_confirmado_no_acervo" and "ORGAOSOVETADOX" not in json.dumps(exata, default=str)
+        d = svc.conn.execute("SELECT * FROM decision WHERE official_id='tema:14'").fetchone()
+        cols = [k for k in d.keys() if k not in ("id", "court")]
+        svc.conn.execute(f"INSERT INTO decision(id, court, {','.join(cols)}) VALUES ('DEC-OUT', 'TJSP', {','.join('?' * len(cols))})",
+                         [d[k] for k in cols])  # mesmo official_id em outro tribunal: este é o permitido
+        doc = svc.conn.execute("SELECT * FROM decision_document WHERE decision_id!=? AND capture_id IS NOT NULL "
+                               "AND capture_id NOT IN (SELECT capture_id FROM capture_marca) LIMIT 1", (d["id"],)).fetchone()
+        svc.conn.execute("INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova) "
+                         "VALUES ('DOC-OUT', 'DEC-OUT', ?, ?, ?, ?, ?, ?)",
+                         (doc["capture_id"], doc["extract_id"], doc["kind"], doc["text"], doc["sha256"], doc["nivel_prova"]))
+        svc.conn.commit()
+        r = svc.obter_decisao("tema:14")  # sem tribunal: o vetado não conta como colisão nem aparece
+        assert r["status"] == "encontrada" and r["tribunal"] == "TJSP"
+
+
+def test_registro_historico_com_a_tripla_marcada_nao_confere(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        legado, _, historico = _misto(svc, "inteiro_teor")
+        cap = svc.conn.execute("SELECT sha256, url FROM capture WHERE id=?", (legado,)).fetchone()
+        tripla = {"capture_id": legado, "sha256": cap["sha256"], "url": cap["url"]}
+        r = svc.obter_registro(historico, evidencias=[tripla])
+        assert r["confere_evidencias"] == [{"capture_id": legado, "confere": False, "motivo": "OBTENCAO_EM_CAMINHO_VETADO"}]
+
+
+def _versoes(conn):
+    return {r[0] for r in conn.execute("SELECT version FROM schema_version")}
+
+
+@pytest.mark.parametrize("registro", ["completo", "sem_conteudo"])
+def test_banco_que_recebeu_a_022_publicada_ganha_o_historico_pela_023_sem_apagar_versao(tmp_path, monkeypatch, registro):
+    """Banco na 021 -> 022 como publicada -> `apply_migrations` com o código novo: a 023 instala o historico, e a recoleta
+    parcial não devolve `verified` (nem na consulta atual, nem no registro anterior). `schema_version` nunca é editada."""
+    from freoa_verifica.store import db as db_mod
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    todas = db_mod._migration_files
+    with monkeypatch.context() as m:
+        m.setattr(db_mod, "_migration_files", lambda: [x for x in todas() if x[0] <= 22])  # só até a 022 publicada
+        svc = _acervo_stj(tmp_path, monkeypatch)
+    with svc:
+        assert max(_versoes(svc.conn)) == 22
+        assert not svc.conn.execute("SELECT 1 FROM sqlite_master WHERE name='decision_document_historico'").fetchone()
+        _legado, _permitido, historico = _misto(svc, "ementa")
+        apply_migrations(svc.conn)  # o código novo traz a 023
+        svc.conn.commit()
+        assert 23 in _versoes(svc.conn) and 22 in _versoes(svc.conn)
+        assert svc.conn.execute("SELECT 1 FROM sqlite_master WHERE name='decision_document_historico'").fetchone()
+        d = svc.conn.execute("SELECT decision_id FROM decision_document WHERE id='DOC-M0'").fetchone()[0]
+        _recoletar(svc, d, "DOC-M1", "inteiro_teor", "inteiro teor recoletado fora do caminho vetado")  # parcial
+        assert svc._decisao_vetada(d)
+        assert svc.verificar_citacao(CITACAO)["identity"]["status"] == "unknown"
+        _sem_verified(svc.obter_registro(historico), registro)
+
+
+def _par_historico(conn, d, c):
+    return conn.execute("SELECT COUNT(*) FROM decision_document_historico WHERE decision_id=? AND capture_id=?",
+                        (d, c)).fetchone()[0]
+
+
+def test_upsert_repetido_em_decision_document_nao_aborta_nem_perde_o_historico(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        c = svc.conn
+        linha = c.execute("SELECT * FROM decision_document LIMIT 1").fetchone()
+        cols = list(linha.keys())
+        sql = (f"INSERT INTO decision_document({','.join(cols)}) VALUES ({','.join('?' * len(cols))}) "
+               "ON CONFLICT(id) DO UPDATE SET text=excluded.text, capture_id=excluded.capture_id")
+        assert _par_historico(c, linha["decision_id"], linha["capture_id"]) == 1  # par atual já é histórico
+        c.execute(sql, tuple(linha))  # repete o par atual
+        c.execute(sql, tuple(linha))
+        outro = _recibo_api(svc)
+        novo = dict(linha, capture_id=outro)
+        c.execute(sql, tuple(novo.values()))  # par novo
+        c.execute(sql, tuple(linha))  # volta ao par que já é histórico
+        c.commit()
+        assert _par_historico(c, linha["decision_id"], linha["capture_id"]) == 1
+        assert _par_historico(c, linha["decision_id"], outro) == 1
+        assert c.execute("SELECT capture_id FROM decision_document WHERE id=?", (linha["id"],)).fetchone()[0] == linha["capture_id"]
+
+
+def test_indices_da_023(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        idx = {r[0]: r[1] for r in svc.conn.execute(
+            "SELECT name, tbl_name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_decision_document%'")}
+        assert idx["idx_decision_document_capture"] == "decision_document"
+        assert idx["idx_decision_document_historico_capture"] == "decision_document_historico"
+        plano = " ".join(str(tuple(r)) for r in svc.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT decision_id FROM decision_document_historico WHERE capture_id=?", ("x",)))
+        assert "idx_decision_document_historico_capture" in plano
+
+
+@pytest.mark.parametrize("registro", ["sem_conteudo", "completo"])
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_chave_que_muda_entre_o_compromisso_e_o_mac_da_gravacao_nao_publica_verified(tmp_path, monkeypatch, registro, vetada):
+    """A gravação lê a chave UMA vez: se o leitor devolvesse A e depois B, compromisso e MAC ainda usariam a mesma chave."""
+    from freoa_verifica import registro as reg
+    monkeypatch.setenv("FV_REGISTRO", registro)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        from freoa_verifica import service as service_mod
+        real, gravando, leituras = reg.chave_do_home, [], []
+
+        def a_depois_b(home, conn=None):  # só durante a gravação do registro: a 1ª leitura devolve a chave do home (A), as demais B
+            if not gravando:
+                return real(home, conn)
+            leituras.append(1)
+            return real(home, conn) if len(leituras) == 1 else b"\x07" * 32
+
+        gravar = service_mod.persistir_resultado
+
+        def gravar_com_troca(*a, **k):
+            gravando.append(1)
+            leituras.clear()
+            try:
+                return gravar(*a, **k)
+            finally:
+                gravando.clear()
+                assert len(leituras) <= 1  # a gravação lê a chave no máximo uma vez
+
+        monkeypatch.setattr(reg, "chave_do_home", a_depois_b)
+        monkeypatch.setattr(service_mod, "persistir_resultado", gravar_com_troca)
+        _legado, _permitido, historico = _misto(svc, vetada)
+        _sem_verified(svc.obter_registro(historico), registro)
+
+
+@pytest.mark.parametrize("vetada", ["ementa", "inteiro_teor"])
+def test_registro_antigo_com_chaves_diferentes_fica_indisponivel(tmp_path, monkeypatch, vetada):
+    """Registro gravado ANTES desta versão com o compromisso sob a chave A e o MAC sob B (troca de chave durante a gravação):
+    o compromisso não casa com nenhum recibo, e a falta de correspondência não prova ausência de veto."""
+    from freoa_verifica import registro as reg
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        real_hmac = reg.hmac_com_chave
+        monkeypatch.setattr(reg, "hmac_com_chave",
+                            lambda chave, campo, valor: real_hmac(b"\x09" * 32 if campo == "evidencia" else chave, campo, valor))
+        _legado, _permitido, historico = _misto(svc, vetada)
+        monkeypatch.setattr(reg, "hmac_com_chave", real_hmac)
+        r = svc.obter_registro(historico)
+        assert r["integridade"]["confere"] is True
+        _sem_verified(r, "sem_conteudo", "CONFERENCIA_DO_VETO_INDISPONIVEL")
+        assert r["conferencia_veto"] == "indisponivel"
+
+
+def _gravar_registro(svc, politica, evidencias, identity=("verified", "DECISAO_CONFIRMADA_NA_CAPTURA")):
+    """Grava, como a versão anterior gravava, um registro de decisão confirmada com as evidências dadas (sem passar pela
+    finalização, que agora recusa a confirmação sem tripla completa) e devolve o `run_id`."""
+    from freoa_verifica.registro import politica_atual
+    from freoa_verifica.verify import persistir_resultado
+    resultado = {
+        "identity": {"status": identity[0], "reason_code": identity[1], "evidence": evidencias},
+        "text": {"status": "not_assessed", "reason_code": "SEM_TRECHO", "evidence": []},
+        "temporal": {"status": "not_assessed", "reason_code": "NAO_APLICAVEL_A_DECISAO", "evidence": []},
+        "support": {"status": "not_assessed", "reason_code": "SUPPORT_NOT_ASSESSED", "evidence": []},
+    }
+    token = politica_atual.set(politica)
+    try:
+        return persistir_resultado(svc.conn, "Tema Repetitivo 14 do STJ", None, None, "literal", resultado)
+    finally:
+        politica_atual.reset(token)
+
+
+def _evidencia(svc, cid, url):
+    sha = svc.conn.execute("SELECT sha256 FROM capture WHERE id=?", (cid,)).fetchone()[0]
+    return {"capture_id": cid, "sha256": sha, "url": url}
+
+
+def _captura_com_redirecionamento(svc, nome):
+    corpo = nome.encode()
+    url, final = f"https://exemplo.invalid/{nome}", f"https://exemplo.invalid/{nome}/final"
+    return repo.save_capture(svc.conn, Response(url, final, 200, {"content-type": "text/plain"}, corpo,
+                                                hashlib.sha256(corpo).hexdigest(), "2026-12-12T00:00:00+00:00", [],
+                                                "text/plain"), "stj", home=svc.home), final
+
+
+def _captura_marcada_com(svc, nome, **campos):
+    """Captura nova marcada (recibo vetado), copiada de uma existente com os campos trocados (a linha antiga é imutável)."""
+    modelo = dict(svc.conn.execute("SELECT * FROM capture LIMIT 1").fetchone())
+    modelo.update(id=nome, fetched_at=f"2026-12-12T00:00:00+00:00#{nome}", **campos)
+    svc.conn.execute(f"INSERT INTO capture({','.join(modelo)}) VALUES ({','.join('?' * len(modelo))})", tuple(modelo.values()))
+    svc.conn.execute("INSERT INTO capture_marca(capture_id, marca) VALUES (?, 'api')", (nome,))
+    return nome
+
+
+def _estado_publico(svc, run):
+    r = svc.obter_registro(run)
+    assert r["integridade"]["confere"] is True  # o gravado segue conferindo; muda só a leitura
+    return r
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+def test_redirecionamento_permitido_com_marca_independente_segue_verified(tmp_path, monkeypatch, politica):
+    """A evidência pode ter a URL FINAL: captura com redirecionamento que não é vetada nem de decisão vetada não invalida."""
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")  # há marca (outra captura) no acervo
+        indep, final = _captura_com_redirecionamento(svc, "independente")
+        r = _estado_publico(svc, _gravar_registro(svc, politica, [_evidencia(svc, indep, final)]))
+        assert r["estado"]["identity"] == {"status": "verified", "reason_code": "DECISAO_CONFIRMADA_NA_CAPTURA"}
+        assert "invalidado_por" not in r and "conferencia_veto" not in r
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+@pytest.mark.parametrize("usa", ["final_url", "url"])
+def test_redirecionamento_de_captura_vetada_continua_invalidado(tmp_path, monkeypatch, politica, usa):
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        url, final = "https://exemplo.invalid/api/x", "https://exemplo.invalid/api/x/final"
+        vetada = _captura_marcada_com(svc, "CAP-REDIR", url=url, final_url=final)
+        r = _estado_publico(svc, _gravar_registro(svc, politica, [_evidencia(svc, vetada, final if usa == "final_url" else url)]))
+        assert r["invalidado_por"] == "0106" and "conferencia_veto" not in r
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "OBTENCAO_EM_CAMINHO_VETADO"}
+
+
+def _capturas_ruins(svc, campo, valor):
+    if valor != "CAST-FF":
+        _captura_marcada_com(svc, "CAP-RUIM", **{campo: valor})
+    else:  # TEXT com UTF-8 inválido (o driver estouraria ao ler a linha)
+        modelo = dict(svc.conn.execute("SELECT * FROM capture LIMIT 1").fetchone())
+        modelo.update(id="CAP-RUIM", fetched_at="2026-12-12T00:00:00+00:00#ruim")
+        cols = list(modelo)
+        marcas = ["CAST(x'ff' AS TEXT)" if c == "url" else "?" for c in cols]
+        svc.conn.execute(f"INSERT INTO capture({','.join(cols)}) VALUES ({','.join(marcas)})",
+                         tuple(v for c, v in modelo.items() if c != "url"))
+        svc.conn.execute("INSERT INTO capture_marca(capture_id, marca) VALUES ('CAP-RUIM', 'api')")
+
+
+@pytest.mark.parametrize("campo,valor", [("url", b"\xff\xfe"), ("sha256", b"\x00\x01"), ("url", "CAST-FF"), ("final_url", b"\x80")])
+def test_captura_com_campo_em_blob_ou_utf8_invalido_nao_estoura_e_nao_vira_verified(tmp_path, monkeypatch, campo, valor):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        permitida = svc.conn.execute("SELECT id FROM capture WHERE id NOT IN (SELECT capture_id FROM capture_marca) LIMIT 1").fetchone()[0]
+        run = _gravar_registro(svc, "sem_conteudo", [_evidencia(svc, permitida, "https://exemplo.invalid/x")])
+        _capturas_ruins(svc, campo, valor)
+        r = _estado_publico(svc, run)
+        assert r["conferencia_veto"] == "indisponivel" and r["invalidado_por"] == "0106"  # controlado, nunca verified
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "CONFERENCIA_DO_VETO_INDISPONIVEL"}
+
+
+def test_id_de_captura_com_utf8_invalido_torna_a_conferencia_indisponivel_sem_estourar(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        permitida = svc.conn.execute("SELECT id FROM capture WHERE id NOT IN (SELECT capture_id FROM capture_marca) LIMIT 1").fetchone()[0]
+        run = _gravar_registro(svc, "sem_conteudo", [_evidencia(svc, permitida, "https://exemplo.invalid/x")])
+        modelo = dict(svc.conn.execute("SELECT * FROM capture LIMIT 1").fetchone())
+        modelo.update(fetched_at="2026-12-12T00:00:00+00:00#idruim")
+        cols = list(modelo)
+        marcas = ["CAST(x'ff' AS TEXT)" if c == "id" else "?" for c in cols]
+        svc.conn.execute(f"INSERT INTO capture({','.join(cols)}) VALUES ({','.join(marcas)})",
+                         tuple(v for c, v in modelo.items() if c != "id"))
+        svc.conn.execute("INSERT INTO capture_marca(capture_id, marca) VALUES (CAST(x'ff' AS TEXT), 'api')")
+        r = _estado_publico(svc, run)  # não levanta sqlite3.OperationalError
+        assert r["conferencia_veto"] == "indisponivel"
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "CONFERENCIA_DO_VETO_INDISPONIVEL"}
+
+
+@pytest.mark.parametrize("mista", [False, True])
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+def test_registro_anterior_com_evidencia_de_url_vazia_nao_escapa_do_veto(tmp_path, monkeypatch, politica, mista):
+    """Captura com `url=''` e `final_url` em /api/: a gravação antiga descartava a tripla (sem compromisso) e a leitura via
+    'sem veto'. Em `completo` o `capture_id` vem de `result_json`; em `sem_conteudo` a confirmação sem compromisso, com
+    marca no acervo, deixa a conferência indisponível. Nunca `verified`."""
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        if mista:
+            _misto(svc, "inteiro_teor")
+        if mista:
+            # recibo NÃO marcado, vinculado à PRÓPRIA decisão testada (a que `_misto` deixa com outro vínculo vetado):
+            # só `_decisao_vetada` pode vetá-lo em `completo`
+            d = svc.conn.execute("SELECT id FROM decision WHERE official_id='tema:14'").fetchone()[0]
+            vazia = _captura_marcada_com(svc, "CAP-VAZIA", url="", final_url="https://exemplo.invalid/ok")
+            svc.conn.execute("DELETE FROM capture_marca WHERE capture_id='CAP-VAZIA'")
+            modelo = svc.conn.execute("SELECT extract_id, nivel_prova FROM decision_document WHERE decision_id=? LIMIT 1", (d,)).fetchone()
+            svc.conn.execute(
+                "INSERT INTO decision_document(id, decision_id, capture_id, extract_id, kind, text, sha256, nivel_prova, created_at) "
+                "VALUES ('DOC-VAZIA', ?, 'CAP-VAZIA', ?, 'ementa', 'x', ?, ?, '2026-12-05 00:00:00')",
+                (d, modelo["extract_id"], "b" * 64, modelo["nivel_prova"]))
+        else:
+            vazia = _captura_marcada_com(svc, "CAP-VAZIA", url="", final_url=API)
+        run = _gravar_registro(svc, politica, [{"capture_id": vazia, "sha256": "a" * 64, "url": ""}])
+        gravado = svc.conn.execute("SELECT evidencias_compromissos FROM run WHERE id=?", (run,)).fetchone()[0]
+        assert json.loads(gravado) == []  # a gravação antiga não deixa compromisso
+        r = _estado_publico(svc, run)
+        assert r["invalidado_por"] == "0106"
+        assert r["estado"]["identity"]["status"] == "unknown"
+        if politica == "sem_conteudo":
+            assert r["conferencia_veto"] == "indisponivel"
+            assert r["estado"]["identity"]["reason_code"] == "CONFERENCIA_DO_VETO_INDISPONIVEL"
+        else:
+            assert "conferencia_veto" not in r and r["estado"]["identity"]["reason_code"] == "OBTENCAO_EM_CAMINHO_VETADO"
+
+
+@pytest.mark.parametrize("campo", ["url", "sha256"])
+def test_gravacao_nao_confirma_decisao_sem_tripla_completa(tmp_path, monkeypatch, campo):
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    from freoa_verifica.registro import politica_atual
+    token = politica_atual.set("completo")  # a chamada direta a `_finalizar` não passa pela fachada que fixa a política
+    try:
+        _gravacao_sem_tripla(tmp_path, monkeypatch, campo)
+    finally:
+        politica_atual.reset(token)
+
+
+def _gravacao_sem_tripla(tmp_path, monkeypatch, campo):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        permitida = svc.conn.execute("SELECT id FROM capture LIMIT 1").fetchone()[0]
+        ev = _evidencia(svc, permitida, "https://exemplo.invalid/x")
+        ev[campo] = ""
+        out = {"identity": {"status": "verified", "reason_code": "DECISAO_CONFIRMADA_NA_CAPTURA", "evidence": [ev]},
+               "text": {"status": "not_assessed", "reason_code": "SEM_TRECHO", "evidence": []},
+               "temporal": {"status": "not_assessed", "reason_code": "NAO_APLICAVEL_A_DECISAO", "evidence": []},
+               "support": {"status": "not_assessed", "reason_code": "SUPPORT_NOT_ASSESSED", "evidence": []}}
+        final = svc._finalizar(out, None, "Tema Repetitivo 14 do STJ", None, None, "literal")
+        assert final["identity"] == {"status": "unknown", "reason_code": "SEM_EVIDENCIA_CAPTURADA",
+                                     "evidence": [ev]}
+        gravado = svc.obter_registro(final["run_id"])
+        assert gravado["politica"] == "completo"  # de fato `completo`, não o padrão `sem_conteudo`
+        assert gravado["estado"]["identity"]["status"] == "unknown"
+
+
+def _resposta(url, final, corpo=b"corpo", quando="2026-12-12T00:00:00+00:00"):
+    return Response(url, final, 200, {"content-type": "text/plain"}, corpo, hashlib.sha256(corpo).hexdigest(), quando, [],
+                    "text/plain")
+
+
+def test_save_capture_recusa_reutilizar_captura_com_final_url_divergente(tmp_path, monkeypatch):
+    """Mesmos bytes, mesma URL e mesmo instante, `final_url` diferentes: a chave de deduplicação não os distingue, então
+    a segunda obtenção é recusada (não absorvida pelo recibo da primeira); a mesma `final_url` continua reaproveitando."""
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        url = "https://exemplo.invalid/mesma"
+        a = repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/a"), "stj", home=svc.home)
+        assert repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/a"), "stj", home=svc.home) == a
+        with pytest.raises(repo.IdentityConflict):
+            repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/b"), "stj", home=svc.home)
+        linhas = svc.conn.execute("SELECT id, final_url FROM capture WHERE url=?", (url,)).fetchall()
+        assert [(r["id"], r["final_url"]) for r in linhas] == [(a, "https://exemplo.invalid/a")]
+
+
+def test_url_da_evidencia_vem_do_recibo_persistido(tmp_path, monkeypatch):
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        url = "https://exemplo.invalid/recibo"
+        a = repo.save_capture(svc.conn, _resposta(url, "https://exemplo.invalid/a"), "stj", home=svc.home)
+        corrente = _resposta(url, "https://exemplo.invalid/outra")
+        assert svc._url_do_recibo(a, corrente) == "https://exemplo.invalid/a"
+        assert svc._url_do_recibo("CAP-INEXISTENTE", corrente) == "https://exemplo.invalid/outra"
+
+
+def test_completo_com_decision_id_de_utf8_invalido_no_historico_fica_indisponivel(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")  # há marca no acervo
+        permitida, final = _captura_com_redirecionamento(svc, "sem-decisao")  # sem vínculo: só a linha ilegível
+        run = _gravar_registro(svc, "completo", [_evidencia(svc, permitida, final)])
+        svc.conn.execute("INSERT INTO decision_document_historico(decision_id, capture_id) VALUES (CAST(x'ff' AS TEXT), ?)",
+                         (permitida,))
+        r = _estado_publico(svc, run)  # não levanta sqlite3.OperationalError
+        assert r["conferencia_veto"] == "indisponivel"
+        assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "CONFERENCIA_DO_VETO_INDISPONIVEL"}
+
+
+@pytest.mark.parametrize("politica", ["sem_conteudo", "completo"])
+def test_reason_code_em_lista_no_registro_legado_nao_estoura(tmp_path, monkeypatch, politica):
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        permitida = svc.conn.execute("SELECT id FROM capture WHERE id NOT IN (SELECT capture_id FROM capture_marca) LIMIT 1").fetchone()[0]
+        run = _gravar_registro(svc, politica, [{"capture_id": permitida, "sha256": "", "url": ""}],
+                               identity=("verified", ["DECISAO_CONFIRMADA_NA_CAPTURA"]))
+        r = _estado_publico(svc, run)  # não levanta TypeError (lista não é hasheável)
+        assert r["estado"]["identity"]["status"] == "unknown"
+
+
+def test_capture_id_com_substituto_isolado_no_registro_legado_fica_indisponivel(tmp_path, monkeypatch):
+    """O registro legado autenticado pode trazer `capture_id` com substituto isolado (o JSON o escapa); a conferência
+    recebe os campos já lidos e não pode estourar com UnicodeEncodeError ao ligar o id como parâmetro."""
+    monkeypatch.setenv("FV_REGISTRO", "completo")
+    with _acervo_stj(tmp_path, monkeypatch) as svc:
+        _misto(svc, "ementa")
+        res = {"identity": {"status": "verified", "reason_code": "DECISAO_CONFIRMADA_NA_CAPTURA",
+                            "evidence": [{"capture_id": "CAP-\ud800", "sha256": "", "url": ""}]}}
+        campos = {"result": res, "evidencias_claro": [], "compromissos": [], "request": {}, "fundamento_claro": None}
+        assert svc._registro_com_vinculo_vetado(campos, "completo", lambda conn, campo, valor: "mac") is None
+        assert svc._recibo_vetado("CAP-\ud800") is True  # nunca confirma

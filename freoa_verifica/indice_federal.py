@@ -114,8 +114,12 @@ def _nucleo() -> set[str | tuple[str, str, int]]:
                 or type(ano) is not int or not 1 <= ano <= 9999
                 or type(conferir) is not bool or not isinstance(rotulo, str) or not rotulo.strip()):
             raise ValueError("identidade invalida no nucleo_titular")
-        if especie == "constituicao" and (numero is None or numero == "ADCT") and conferir:
-            continue  # Contrato real: CF/ADCT aguardam resolução, não recebem URN fictícia.
+        if especie == "constituicao" and (numero is None or numero == "ADCT"):
+            if not conferir:
+                if ano != 1988:
+                    raise ValueError("constituicao_nao_conferida")
+                identidades.add((especie, str(numero), ano))
+            continue
         if type(numero) is not int or numero <= 0:
             raise ValueError("numero invalido no nucleo_titular")
         if not conferir:
@@ -166,6 +170,18 @@ def semear_nucleo(conn: sqlite3.Connection, resolvedor: ResolvedorNucleo) -> Res
         if conn.execute("SELECT 1 FROM indice_federal WHERE especie=? AND numero=? AND ano=?",
                         (especie, str(numero), ano)).fetchone() is not None:
             presentes += 1
+            continue
+        if especie == "constituicao" and ano == 1988 and numero in (None, "ADCT"):
+            from freoa_verifica.connectors.planalto import KNOWN_URLS
+
+            # Chave LOCAL no campo histórico urn: não é URN nem identidade da fonte.
+            # Data vazia: a epígrafe capturada declara o ano, não o dia/mês.
+            conn.execute(
+                "INSERT INTO indice_federal (urn, especie, numero, ano, data, url_planalto, prioridade) "
+                "VALUES (?, ?, ?, ?, '', ?, 0)",
+                (f"nucleo:constituicao:{numero}:1988", especie, str(numero), ano, KNOWN_URLS["CF:1988"][0]),
+            )
+            semeados += 1
             continue
         try:
             candidato = resolvedor.resolve({"tipo": especie, "numero": numero, "ano": ano})

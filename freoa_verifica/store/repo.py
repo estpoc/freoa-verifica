@@ -197,6 +197,11 @@ def save_capture(
         raise IdentityConflict(
             f"captura {digest} já registrada sob fonte {row['source_id']}"
         )
+    if row["id"] != capture_id and row["final_url"] != resp.final_url:
+        # A chave de deduplicação (sha256, url, fetched_at) não inclui `final_url`: a mesma tripla com outro destino
+        # final é outra obtenção, que não pode ser gravada sob a chave nem absorvida pelo recibo anterior.
+        conn.rollback()
+        raise IdentityConflict(f"captura {digest} já registrada com URL final divergente")
     if row["id"] != capture_id and (procedencia == "navegador_automatizado"
                                      or row["modalidade_acesso"] == "navegador_automatizado"):
         recebido = {"final_url": resp.final_url, "status": resp.status,
@@ -223,6 +228,9 @@ def save_capture(
         if any(row[c] != v for c, v in recebido.items()):
             conn.rollback()
             raise IdentityConflict(f"captura {digest} já registrada com recibo divergente")
+    from importlib import import_module
+    import_module("freoa_verifica.store.migrations.022_caminho_vetado").marcar_captura(
+        conn, row["id"], row["url"], row["final_url"])  # 0106: a gravação aplica a mesma regra da migração, na hora
     if commit:
         conn.commit()
     return row["id"]
@@ -549,41 +557,86 @@ def search_decisions(
     return [dict(row) for row in rows]
 
 
+# 0106, item 3: documento cujo recibo foi marcado (`capture_marca`, migração 022) não serve de evidência nem de texto.
+DOCUMENTO_PERMITIDO = ("(SELECT * FROM decision_document WHERE capture_id IS NULL "
+                       "OR capture_id NOT IN (SELECT capture_id FROM capture_marca))")
+# Decisão com QUALQUER vínculo vetado é ausente da busca e da leitura por número (vale também no home pré-022 somente leitura,
+# onde `capture_marca` é temporária); o índice leva, POR PARTE, o documento permitido mais recente (`rebuild_decision_index`).
+NAO_VETADO = ("NOT EXISTS (SELECT 1 FROM decision_document x JOIN capture_marca m ON m.capture_id=x.capture_id "
+              "WHERE x.decision_id=d.id)")
+
+
+def marcas_em_memoria(conn: sqlite3.Connection) -> None:
+    """Home anterior à migração 022 aberto só para leitura: a marca é calculada em memória pela regra da migração."""
+    if conn.execute("SELECT 1 FROM (SELECT name FROM sqlite_master UNION ALL SELECT name FROM sqlite_temp_master) "
+                    "WHERE name='capture_marca'").fetchone():
+        return
+    from importlib import import_module
+    mig = import_module("freoa_verifica.store.migrations.022_caminho_vetado")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("CREATE TEMP TABLE capture_marca (capture_id TEXT NOT NULL, marca TEXT NOT NULL, "
+                 "marcado_em TEXT, PRIMARY KEY (capture_id, marca))")
+    conn.executemany("INSERT INTO temp.capture_marca(capture_id, marca) VALUES (?, ?)", [
+        (r[0], mig._MARCA) for r in conn.execute(
+            "SELECT id, url, final_url FROM capture WHERE LOWER(url) LIKE '%stj.jus.br%' "
+            "OR LOWER(final_url) LIKE '%stj.jus.br%'").fetchall() if mig._em_api(r[1]) or mig._em_api(r[2])])
+
+
 def decisions_by_number(conn: sqlite3.Connection, court: str, number: str) -> list[dict[str, Any]]:
     """Decisões confirmadas do tribunal com o número (sem pontos), no formato de search_local_decisions."""
     rows = conn.execute("""
         SELECT d.court, d.class, d.official_id, d.id AS decision_id, d.organ, d.rapporteur, d.kind,
                d.number, d.judgment_date, d.publication_date, dd.capture_id, dd.sha256,
                dd.nivel_prova, c.url AS url_oficial,
-               (SELECT text FROM decision_document WHERE decision_id=d.id AND kind='ementa'
+               (SELECT text FROM @DD@ WHERE decision_id=d.id AND kind='ementa'
                 ORDER BY created_at DESC, id DESC LIMIT 1) AS ementa,
-               (SELECT text FROM decision_document WHERE decision_id=d.id AND kind='inteiro_teor'
+               (SELECT text FROM @DD@ WHERE decision_id=d.id AND kind='inteiro_teor'
                 ORDER BY created_at DESC, id DESC LIMIT 1) AS inteiro_teor,
-               (SELECT capture_id FROM decision_document
+               (SELECT capture_id FROM @DD@
                 WHERE decision_id=d.id AND kind='inteiro_teor'
                 ORDER BY created_at DESC, id DESC LIMIT 1) AS full_capture_id
         FROM decision d
         LEFT JOIN decision_document dd ON dd.id=(
-            SELECT id FROM decision_document
+            SELECT id FROM @DD@
             WHERE decision_id=d.id
               AND (kind='inteiro_teor' OR (kind='ementa' AND COALESCE(text,'')!=''))
             ORDER BY CASE WHEN kind='ementa' THEN 0 ELSE 1 END, created_at DESC, id DESC LIMIT 1)
         LEFT JOIN capture c ON c.id=dd.capture_id
         WHERE d.court=? AND d.identity_status='confirmed'
-          AND UPPER(REPLACE(REPLACE(d.number,'.',''),' ',''))=?
+          AND UPPER(REPLACE(REPLACE(d.number,'.',''),' ',''))=? AND @NV@
         ORDER BY d.judgment_date DESC, d.id
-    """, (court.upper(), number.replace(".", "").replace(" ", "").upper())).fetchall()
+    """.replace("@NV@", NAO_VETADO).replace("@DD@", DOCUMENTO_PERMITIDO), (court.upper(), number.replace(".", "").replace(" ", "").upper())).fetchall()
     return [dict(row) for row in rows]
 
 
-def rebuild_decision_index(conn: sqlite3.Connection) -> None:
-    """Reconstitui o índice derivado dos documentos, uma entrada por decisão."""
-    conn.execute("DELETE FROM fts_decision")
+def rebuild_decision_index(conn: sqlite3.Connection, decision_ids: list[str] | None = None) -> None:
+    """Reconstitui o índice derivado dos documentos (uma entrada por decisão, texto do documento permitido mais recente de
+    cada parte). Sem `decision_ids` é o rebuild total (como na main); com ele, só as decisões indicadas (lotes de 500
+    parâmetros) e a entrada de outro conector indexada só por metadados fica como está."""
+    if decision_ids is None:
+        _reindexar_decisoes(conn, None)
+        return
+    for i in range(0, len(decision_ids), 500):
+        _reindexar_decisoes(conn, list(decision_ids[i:i + 500]))
+
+
+def _reindexar_decisoes(conn: sqlite3.Connection, ids: list[str] | None) -> None:
+    alvo = "EXISTS (SELECT 1 FROM decision_document x WHERE x.decision_id=d.id)"
+    params: list[Any] = []
+    if ids is not None:
+        alvo += " AND d.id IN (" + ",".join("?" for _ in ids) + ")"
+        params = list(ids)
+    if ids is None:  # rebuild TOTAL: a semântica da main (índice inteiro refeito dos documentos)
+        conn.execute("DELETE FROM fts_decision")
+    else:  # seletivo (migração 022): só as decisões afetadas; entrada de outro conector só por metadados fica
+        conn.execute(
+            "DELETE FROM fts_decision WHERE rowid IN (SELECT f.rowid FROM fts_decision f JOIN decision d "  # noqa: S608
+            "ON d.court=f.court AND d.official_id=f.official_id WHERE " + alvo + ")", params)
     conn.execute("""
         WITH latest AS (
             SELECT dd.*, ROW_NUMBER() OVER (
                 PARTITION BY decision_id, kind ORDER BY created_at DESC, id DESC
-            ) AS rn FROM decision_document dd
+            ) AS rn FROM @DD@ dd
         ), texts AS (
             SELECT decision_id,
                 MAX(CASE WHEN kind='ementa' THEN text END) AS ementa,
@@ -594,8 +647,8 @@ def rebuild_decision_index(conn: sqlite3.Connection) -> None:
         SELECT COALESCE(t.ementa,''), COALESCE(t.inteiro_teor,''),
                d.court, COALESCE(d.class,''), d.official_id
         FROM decision d JOIN texts t ON t.decision_id=d.id
-        WHERE COALESCE(NULLIF(t.ementa,''),t.inteiro_teor,'') != ''
-    """)
+        WHERE COALESCE(NULLIF(t.ementa,''),t.inteiro_teor,'') != '' AND @ALVO@
+    """.replace("@DD@", DOCUMENTO_PERMITIDO).replace("@ALVO@", alvo), params)
 
 
 def search_local_decisions(
@@ -628,23 +681,23 @@ def search_local_decisions(
                bm25(fts_decision, 5.0, 1.0, 0.0, 0.0, 0.0) AS score, d.id AS decision_id,
                d.organ, d.rapporteur, d.number, d.judgment_date, d.publication_date,
                d.authority_attrs_json, d.kind, dd.capture_id, dd.sha256, dd.nivel_prova, c.url AS url_oficial,
-               (SELECT capture_id FROM decision_document
+               (SELECT capture_id FROM @DD@
                 WHERE decision_id=d.id AND kind='inteiro_teor'
                 ORDER BY created_at DESC, id DESC LIMIT 1) AS full_capture_id
         FROM fts_decision
         LEFT JOIN decision d ON d.court=fts_decision.court
                             AND d.official_id=fts_decision.official_id
         LEFT JOIN decision_document dd ON dd.id=(
-            SELECT id FROM decision_document
+            SELECT id FROM @DD@
             WHERE decision_id=d.id
               AND (kind='inteiro_teor' OR (kind='ementa' AND COALESCE(text,'')!=''))
             ORDER BY CASE WHEN kind='ementa' THEN 0 ELSE 1 END,
                      created_at DESC, id DESC LIMIT 1)
         LEFT JOIN capture c ON c.id=dd.capture_id
-        WHERE {' AND '.join(clauses)}
+        WHERE {' AND '.join(clauses)} AND {NAO_VETADO}
         ORDER BY score, {authority}, {date} DESC, d.id, fts_decision.rowid
         LIMIT ? OFFSET ?
-    """, params).fetchall()
+    """.replace("@DD@", DOCUMENTO_PERMITIDO), params).fetchall()
     return [dict(row) for row in rows]
 
 

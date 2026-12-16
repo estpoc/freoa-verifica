@@ -723,6 +723,13 @@ class SementeSync:
         except Exception as exc:  # noqa: BLE001
             self._mark_indisponivel("bcb", chave, f"{type(exc).__name__}:{exc}"[:200])
 
+    def _vinculo_vetado(self, chave) -> bool:
+        """O documento mais recente de alguma parte da decisão STJ aponta para recibo marcado (migração 022)?"""
+        return self.svc.conn.execute(
+            "SELECT 1 FROM decision d JOIN decision_document dd ON dd.decision_id=d.id "
+            "JOIN capture_marca m ON m.capture_id=dd.capture_id WHERE d.court='STJ' AND d.official_id=? LIMIT 1",
+            (str(chave),)).fetchone() is not None
+
     @_com_guarda
     def sync_stj(self) -> None:
         if not self._want("stj"):
@@ -753,33 +760,30 @@ class SementeSync:
                     self.state.set("stj", chave, "capturado", payload={"inseridos_fts": n})
             except Exception as exc:
                 self._mark_indisponivel("stj", chave, str(exc)[:200], getattr(exc, "categoria", None))
-                self._index_stj_from_fts(conn_obj, max_items=None)
+                try:
+                    self._index_stj_from_fts(conn_obj, max_items=None)
+                except Unavailable as exc2:  # proveniência indisponível: a coleção segue marcada indisponível
+                    self._mark_indisponivel("stj", chave, str(exc2)[:200], getattr(exc2, "categoria", None))
 
     def _index_stj_from_fts(self, conn_obj: Any, *, max_items: int | None) -> None:
-        import sqlite3
-
         path = conn_obj.db_path
         if not Path(path).is_file():
             return
-        db = sqlite3.connect(str(path))
-        db.row_factory = sqlite3.Row
-        try:
+        with conn_obj._ler_indice() as (db, livre):  # 0106: só entrada de obtenção não vetada; erro de proveniência propaga
             rows = db.execute(
-                "SELECT key, title, ementa, organ, rapporteur, decision_date, class_name, payload "
-                "FROM fts_stj LIMIT ?",
+                "SELECT key, title, ementa, organ, rapporteur, decision_date, class_name, payload "  # noqa: S608
+                "FROM fts_stj WHERE " + livre + " LIMIT ?",
                 (max_items if max_items is not None else -1,),
             ).fetchall()
-        except sqlite3.Error:
-            db.close()
-            return
         for row in rows:
             chave = f"stj:{row['key']}"
             # Checkpoint ligado à versão do conteúdo (campos do item, sem o hash do recurso): versão nova reprocessa.
             conteudo = {k: v for k, v in json.loads(row["payload"] or "{}").items() if not k.startswith("_")}
             versao = hashlib.sha256(json.dumps(conteudo, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
             saved = self.state.get("stj_doc", chave)
-            if self.state.done("stj_doc", chave) and json.loads(saved["payload_json"] or "{}").get("versao") == versao:
-                continue
+            if (self.state.done("stj_doc", chave) and json.loads(saved["payload_json"] or "{}").get("versao") == versao
+                    and not self._vinculo_vetado(row["key"])):
+                continue  # com recibo vetado (0106) o vínculo é refeito, para trocar o recibo depois da recoleta
             try:
                 from freoa_verifica.connectors.base import Candidate
 
@@ -806,7 +810,8 @@ class SementeSync:
                     self._mark_indisponivel("stj_doc", chave, "sem_evidencia_capturada")
             except Exception as exc:  # noqa: BLE001
                 self._mark_indisponivel("stj_doc", chave, str(exc)[:200], getattr(exc, "categoria", None))
-        db.close()
+                if isinstance(exc, Unavailable) and getattr(exc, "reason", None) == "stj_proveniencia_indisponivel":
+                    raise  # 0106: erro de proveniência chega ao tratador da coleção (nunca `capturado`)
 
     @_com_guarda
     def sync_tcu(self) -> None:

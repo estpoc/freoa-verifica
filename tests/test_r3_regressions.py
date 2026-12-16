@@ -24,7 +24,9 @@ def clean(value):
     return value
 
 
-NORMAS = [k for k in load_meta() if k.startswith("planalto_") or k.endswith("consolid_docx") or k == "bcb_res_cmn_4966"]
+# Registro de captura (`metadados_captura`) descreve um documento; não é norma.
+NORMAS = [k for k, e in load_meta().items() if e.get("categoria") != "metadados_captura"
+          and (k.startswith("planalto_") or k.endswith("consolid_docx") or k == "bcb_res_cmn_4966")]
 
 
 @pytest.mark.parametrize("fixture", NORMAS)
@@ -40,7 +42,9 @@ def test_estabilidade_fixture_normativa(fixture, tmp_path, monkeypatch):
     from freoa_verifica.identity import declared_identity
     actual_key, actual_date = declared_identity(document)
     assert actual_key is not None
-    actual_date = actual_date or f"{actual_key.year:04}-01-01"
+    # A Constituição se identifica por espécie e ano, sem data de ato: não se fabrica data para ela.
+    if actual_key.kind != "constituicao":
+        actual_date = actual_date or f"{actual_key.year:04}-01-01"
     with Verifica(tmp_path) as svc:
         # Planalto: cp1252 sem declaração nos bytes; a indexação exige a decisão de interpretação (0066).
         ctype = None if fixture.endswith("docx") or fixture.startswith("bcb") else "text/html; charset=windows-1252"
