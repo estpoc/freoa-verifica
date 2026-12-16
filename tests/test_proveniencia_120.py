@@ -85,7 +85,9 @@ def test_unknown_refused_or_explicit_persistent(verifica_populada, tmp_path, pac
 def test_official_binding_persists(verifica_populada, tmp_path, monkeypatch):
     source, _, _ = verifica_populada
     export = tmp_path / "snap.tar.gz"
-    source.snapshot_export(export)
+    directory = tmp_path / "official"
+    snapshot.export_snapshot(source.conn, source.home, directory, recorte="legislacao")
+    snapshot.pack_snapshot(directory, export)
     digest = pin(monkeypatch, export)
     with Verifica(tmp_path / "target") as target:
         result = target.snapshot_install(export)
@@ -126,10 +128,13 @@ def test_remote_digest_checked_before_extract(monkeypatch, tmp_path):
 
 
 def test_pinned_legacy_rebuild_before_publish(tmp_path, monkeypatch):
-    from tests.test_c6_derivados import _home_legado, _snapshot_v102
+    from tests.test_c6_derivados import _home_legado
     legacy = _home_legado(tmp_path)
     try:
-        directory, _ = _snapshot_v102(tmp_path, legacy)
+        # Esquema atual, derivados antigos e chave ausente: o estado legado
+        # continua alcançável sem inventar um pacote fora da forma canônica.
+        directory = tmp_path / "legado-canonico"
+        snapshot.export_snapshot(legacy.conn, legacy.home, directory, recorte="legislacao")
     finally:
         legacy.close()
     archive = tmp_path / "legacy.tar.gz"

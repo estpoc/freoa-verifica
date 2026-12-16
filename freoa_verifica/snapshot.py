@@ -294,14 +294,37 @@ def _temporary_staging(**kwargs):
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def serializar_manifesto(manifest: dict) -> bytes:
+    """Bytes canônicos já usados pelo exportador, inclusive no Windows."""
+    return json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
+
+
+def serializar_lacres(manifest_bytes: bytes, file_hashes: dict) -> tuple[bytes, bytes]:
+    digest = hashlib.sha256(manifest_bytes).hexdigest()
+    sums = {**file_hashes, "MANIFEST.json": digest}
+    sums_lines = [f"{h}  {name}" for name, h in sorted(sums.items())]
+    return (digest + "\n").encode("ascii"), ("\n".join(sums_lines) + "\n").encode("utf-8")
+
+
 def export_snapshot(
     conn: sqlite3.Connection,
     home: Path,
     destino: str | Path,
     *,
+    recorte: str = "completo",
     atribuicoes: dict[str, str] | None = None,
     staging_dir: str | Path | None = None,
 ) -> dict[str, Any]:
+    from freoa_verifica import snapshot_recorte
+
+    if recorte not in ("completo", "legislacao"):
+        return {"status": "erro", "motivo": "recorte_invalido"}
+    filtros = None
+    if recorte == "legislacao":
+        try:
+            filtros = snapshot_recorte.filtros(conn)
+        except ValueError as exc:
+            return {"status": "erro", "motivo": str(exc)}
     from freoa_verifica.connectors.camara_descoberta import validar_acervo
     from freoa_verifica.connectors.base import Unavailable
     try:
@@ -320,7 +343,7 @@ def export_snapshot(
             return {"status":"erro", "motivo":"destino_existente"}
         with _temporary_staging(prefix="fv-export-", home=home, staging_dir=staging_dir) as temporary:
             directory = Path(temporary)
-            result = export_snapshot(conn, home, directory, atribuicoes=atribuicoes)
+            result = export_snapshot(conn, home, directory, atribuicoes=atribuicoes, recorte=recorte)
             if result["status"] != "ok":
                 return result
             digest = pack_snapshot(directory, destino)
@@ -353,6 +376,8 @@ def export_snapshot(
 
     inventario: dict[str, list[str]] = {}
     for t, wanted_cols in SNAPSHOT_TABLE_COLUMNS.items():
+        if filtros is not None and t not in filtros:
+            continue
         existing = {
             r[1]: r[0]
             for r in conn.execute(f"PRAGMA table_info({t})").fetchall()
@@ -362,7 +387,8 @@ def export_snapshot(
         if not cols:
             continue
         col_list = ", ".join(cols)
-        rows = conn.execute(f"SELECT {col_list} FROM {t}").fetchall()
+        where = " WHERE " + filtros[t] if filtros is not None else ""
+        rows = conn.execute(f"SELECT {col_list} FROM {t}{where}").fetchall()
         if not rows:
             continue
         placeholders = ",".join(["?"] * len(cols))
@@ -372,18 +398,25 @@ def export_snapshot(
         )
     from freoa_verifica.store.repo import rebuild_decision_index
 
-    _restore_stj_ementas(out_conn, home)
-    rebuild_decision_index(out_conn)
+    if filtros is None:
+        _restore_stj_ementas(out_conn, home)
+        rebuild_decision_index(out_conn)
+    else:
+        out_conn.execute("INSERT INTO fts_redaction(text, work_label, path) "
+                         "SELECT r.text, COALESCE(w.label,w.number), p.path FROM redaction r "
+                         "JOIN provision p ON p.id=r.provision_id JOIN work w ON w.id=p.work_id")
     out_conn.commit()
+
+    dados_conn = out_conn if filtros is not None else conn
 
     # Blobs: se total > 1,5 GB, só texto extraído + hash + URL
     hashes = [
-        r[0] for r in conn.execute("SELECT DISTINCT sha256 FROM capture").fetchall()
+        r[0] for r in dados_conn.execute("SELECT DISTINCT sha256 FROM capture").fetchall()
     ]
     total_size = 0
     sizes: dict[str, int] = {}
     for h in hashes:
-        row = conn.execute(
+        row = dados_conn.execute(
             "SELECT size FROM capture WHERE sha256=? LIMIT 1", (h,)
         ).fetchone()
         sz = int(row[0]) if row and row[0] is not None else 0
@@ -414,7 +447,7 @@ def export_snapshot(
     else:
         # Apenas referências: texto de extract + hash + URL
         for h in hashes:
-            row = conn.execute(
+            row = dados_conn.execute(
                 "SELECT c.url, c.final_url, e.text_sha256, e.parser_version "
                 "FROM capture c LEFT JOIN extract e ON e.capture_id=c.id "
                 "WHERE c.sha256=? LIMIT 1",
@@ -434,7 +467,19 @@ def export_snapshot(
             )
             blob_digests[h] = h
 
+    if filtros is not None:
+        out_conn.commit()
+        out_conn.execute("VACUUM")
+    campos_acervo = acervo.manifest_fields(dados_conn)
+    parser_versions = _parser_versions(dados_conn)
+    cobertura = _cobertura(dados_conn)
+    capturas = dados_conn.execute("SELECT COUNT(*) FROM capture").fetchone()[0] if filtros is not None else len(blob_digests)
+    obras = dados_conn.execute("SELECT COUNT(*) FROM work").fetchone()[0]
+    decisoes = dados_conn.execute("SELECT COUNT(*) FROM decision").fetchone()[0]
+    fontes = sorted(r[0] for r in dados_conn.execute("SELECT DISTINCT source_id FROM capture"))
     out_conn.close()
+    if filtros is not None:
+        snapshot_recorte.limpar_espaco_livre(export_db)
     shutil.copy2(export_db, legacy_db)
 
     compressed = _compress(export_db, destino / db_name)
@@ -471,15 +516,17 @@ def export_snapshot(
     file_hashes.update(camara_hashes)
 
     manifest = {
+        "recorte": recorte,
+        **({"fontes_incluidas": fontes} if filtros is not None else {}),
         "formato": "freoa-verifica-snapshot-1",
         "gerado_em": _now(),
         "versao_pacote": __version__,
         "esquema": esquema,
         "esquema_minimo": max(esquema) if esquema else 0,
-        "capturas": len(blob_digests),
-        "obras": conn.execute("SELECT COUNT(*) FROM work").fetchone()[0],
-        "decisoes": conn.execute("SELECT COUNT(*) FROM decision").fetchone()[0],
-        **{k: v for k, v in acervo.manifest_fields(conn).items() if k not in ("obras", "decisoes", "db_sha256")},
+        "capturas": capturas,
+        "obras": obras,
+        "decisoes": decisoes,
+        **{k: v for k, v in campos_acervo.items() if k not in ("obras", "decisoes", "db_sha256")},
         "hashes_blobs": sorted(blob_digests.keys()),
         "blob_sha256": blob_digests,
         "blobs_completos": blobs_completos,
@@ -489,32 +536,39 @@ def export_snapshot(
         "db_compactado": compressed.name,
         "tabelas": list(SNAPSHOT_TABLE_COLUMNS.keys()),
         "inventario_colunas": inventario,
-        "parser_version_por_capture": _parser_versions(conn),
-        "cobertura_por_fonte": _cobertura(conn),
+        "parser_version_por_capture": parser_versions,
+        "cobertura_por_fonte": cobertura,
         "atribuicoes": atrib,
         **({"camara_evidencias": camara_entrada} if camara_entrada else {}),
         "licenca_metadados": "CC-BY-4.0",
         "autenticidade": AUTHENTICITY_NOTE,
         "arquivos_sha256": file_hashes,
     }
-    manifest_json = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
     manifest_path = destino / "MANIFEST.json"
     # Escrita binária evita conversão CRLF no Windows (hash divergiria).
-    manifest_bytes = manifest_json.encode("utf-8")
+    manifest_bytes = serializar_manifesto(manifest)
     manifest_path.write_bytes(manifest_bytes)
     digest = hashlib.sha256(manifest_bytes).hexdigest()
-    (destino / "MANIFEST.sha256").write_bytes((digest + "\n").encode("ascii"))
+    manifest_seal, sums = serializar_lacres(manifest_bytes, file_hashes)
+    (destino / "MANIFEST.sha256").write_bytes(manifest_seal)
     file_hashes["MANIFEST.json"] = digest
 
     # SHA256SUMS
-    sums_lines = [f"{h}  {name}" for name, h in sorted(file_hashes.items())]
-    (destino / "SHA256SUMS").write_bytes(("\n".join(sums_lines) + "\n").encode("utf-8"))
+    (destino / "SHA256SUMS").write_bytes(sums)
+
+    if filtros is not None:
+        try:
+            snapshot_recorte.conferir_recorte(destino, conn)
+        except Exception as exc:  # noqa: BLE001
+            shutil.rmtree(destino)
+            return {"status": "erro", "motivo": "recorte_violado:" + str(exc)}
 
     return {
         "status": "ok",
+        "recorte": recorte,
         "destino": str(destino),
         "manifest_sha256": digest,
-        "capturas": len(blob_digests),
+        "capturas": capturas,
         "db_sha256": db_sha256,
         "db_arquivo": db_name,
         "db_compactado": compressed.name,
@@ -1074,6 +1128,17 @@ def _vinculo_acumulado(home: Path, novo: dict[str, Any], *, banco_tinha_dados: b
     return {**novo, "vinculado": False, "vinculo_motivo": motivo}
 
 
+def _exigir_recorte_oficial(origem: Path, manifest: dict) -> dict | None:
+    """Gate somente leitura, preso ao vínculo do pacote, antes do staging (0146)."""
+    from freoa_verifica.snapshot_recorte import conferir_recorte
+
+    try:
+        conferir_recorte(origem, manifest=manifest)
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "erro", "motivo": "snapshot_oficial_fora_do_recorte", "detalhe": str(exc)}
+    return None
+
+
 def _install_from_dir(svc: Any, origem: Path, *, vinculo: dict | None = None) -> dict[str, Any]:
     origem = Path(origem)
     banco_tinha_dados = any(svc.conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone()
@@ -1124,6 +1189,11 @@ def _install_from_dir(svc: Any, origem: Path, *, vinculo: dict | None = None) ->
     expected_db = manifest.get("db_sha256")
     if expected_db and db_sha != expected_db:
         return {"status": "erro", "motivo": "db_integridade"}
+
+    if vinculo and vinculo.get("vinculado") is True:
+        recusa = _exigir_recorte_oficial(origem, manifest)
+        if recusa:
+            return recusa
 
     # Mesmo volume do destino para que cada troca use rename atomico.
     staging = _new_staging(prefix="fv-snap-", home=svc.home)
@@ -1257,6 +1327,10 @@ def _install_from_dir(svc: Any, origem: Path, *, vinculo: dict | None = None) ->
         manifest["snapshot_derived_version"] = manifest.get("snapshot_derived_version") or manifest.get("derived_version")
         manifest["derived_version"] = acervo.derived_version(svc.conn)
         acervo.save_installed(svc.home, manifest)
+        local_manifest = svc.home / acervo.MANIFESTO_LOCAL
+        installed = json.loads(local_manifest.read_text(encoding="utf-8"))
+        installed["recorte"] = manifest.get("recorte")
+        local_manifest.write_bytes(json.dumps(installed, ensure_ascii=False, sort_keys=True).encode("utf-8"))
         return {
             "status": "ok",
             "backup": str(backup_db) if backup_db.exists() else None,
@@ -1314,7 +1388,12 @@ def _install_from_dir(svc: Any, origem: Path, *, vinculo: dict | None = None) ->
 
 def snapshot_info(svc: Any, origem: str | Path | None = None) -> dict[str, Any]:
     if origem is None:
+        try:
+            installed = json.loads((svc.home / acervo.MANIFESTO_LOCAL).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            installed = {}
         return {
+            "recorte": installed.get("recorte"),
             "home": str(svc.home),
             "instalado": (svc.home / acervo.MANIFESTO_LOCAL).is_file(),
             "vinculado": acervo.installed_provenance(svc.home).get("vinculado", False),
