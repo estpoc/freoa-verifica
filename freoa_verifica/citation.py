@@ -104,11 +104,9 @@ def validate_cnj_dv(number: str) -> bool:
         return False
     nnnnnnn, dd, aaaa, j, tr, oooo = m.groups()
     # NNNNNNNAAAAJTROOOO + DD deve ser ≡ 1 (mod 97)
-    # Equivalente: DV = 98 - (NNNNNNNAAAAJTROOOO * 100 mod 97)
+    # Equivalente: DV = 98 - (NNNNNNNAAAAJTROOOO * 100 mod 97), de 02 a 98 (resto zero dá 98)
     base = int(nnnnnnn + aaaa + j + tr + oooo)
     expected = 98 - ((base * 100) % 97)
-    if expected == 98:
-        expected = 1
     return int(dd) == expected
 
 

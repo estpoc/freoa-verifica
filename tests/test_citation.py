@@ -189,13 +189,22 @@ def test_cnj_valido():
     nnnnnnn, aaaa, j, tr, oooo = "0000001", "2018", "8", "26", "0100"
     base = int(nnnnnnn + aaaa + j + tr + oooo)
     dv = 98 - ((base * 100) % 97)
-    if dv == 98:
-        dv = 1
     num = f"{nnnnnnn}-{dv:02d}.{aaaa}.{j}.{tr}.{oooo}"
     assert validate_cnj_dv(num)
     c = parse_one(num)
     assert c and c.kind == "processo" and c.confidence == "exata"
     assert "cnj_dv_invalido" not in c.flags
+
+
+def test_cnj_resto_zero_tem_dv_98():
+    """Resto zero: o DV é 98 (Res. CNJ 65/2008, 98 - resto). 01 é congruente a 98 (mod 97), mas nunca sai do cálculo."""
+    num = "0000043-98.2018.8.26.0100"
+    assert int(num.replace("-98", "").replace(".", "") + "98") % 97 == 1
+    assert validate_cnj_dv(num)
+    c = parse_one(num)
+    assert c and c.kind == "processo" and c.confidence == "exata"
+    assert "cnj_dv_invalido" not in c.flags
+    assert not validate_cnj_dv("0000043-01.2018.8.26.0100")
 
 
 def test_cnj_invalido():
