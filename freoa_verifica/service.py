@@ -4409,9 +4409,9 @@ class Verifica:
         `verified` sem compromisso deixam a conferência indisponível: a ausência de correspondência não prova ausência de veto.
         Sem dimensão `verified` só vale o sinal do veto (nada a rebaixar). Se nenhum veto foi comprovado, a conferência de uma
         identidade `verified` com código de confirmação de decisão (`DECISAO_CONFIRMADA_NA_CAPTURA` e
-        `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`) fica indisponível quando texto, vigência ou suporte têm estado diferente de
-        `not_assessed`, inclusive ausente ou ilegível. Para `DECISAO_CONFIRMADA_NA_CAPTURA`, exige-se ainda exatamente um
-        compromisso distinto; código que não é texto também a deixa indisponível. O veto comprovado prevalece. A varredura das demais capturas
+        `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO`) exige a forma canônica: estados, motivos, chaves e coerência do texto com
+        o compromisso do trecho. Para `DECISAO_CONFIRMADA_NA_CAPTURA`, exige-se ainda exatamente um compromisso distinto;
+        código que não é texto também a deixa indisponível. O veto comprovado prevalece. A varredura das demais capturas
         usa um cursor, decodifica cada linha isoladamente (linha ilegível não candidata é pulada) e para ao provar o último
         compromisso. Em `completo`, confirmação de decisão sem recibo recuperável e existente na própria identidade (lista
         vazia, `capture_id` vazio ou inexistente) também fica indisponível.
@@ -4420,8 +4420,8 @@ class Verifica:
         `cadeia_alteracoes`), e a lista gravada é a mesma. Num registro forjado pelo persistidor (identidade `verified` com
         tripla incompleta de recibo vetado), a evidência permitida numa dessas posições, numa dimensão `not_assessed` ou
         como segunda evidência da identidade pode preservar, byte a byte, `request_json`, `result_json` e a lista de
-        compromissos de um registro legítimo, que fica `verified`. A conferência recusa os formatos descritos acima; outros
-        campos do registro podem diferir sem alterar o desfecho. Nas confirmações ordinárias de decisão, `DECISAO_CONFIRMADA_NA_CAPTURA`
+        compromissos de um registro legítimo, que fica `verified`. O valor de `algo_versions` e os valores dos hashes da
+        requisição não são validados. Nas confirmações ordinárias de decisão, `DECISAO_CONFIRMADA_NA_CAPTURA`
         traz uma evidência na identidade e `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO` traz uma por julgado quando produzido pela listagem de julgados (decisão 0112; DataJud e STF também produzem o código de processo, com uma só evidência), com a
         tripla completa em cada uma (a finalização exige lista não vazia e tripla completa em TODAS as evidências antes de
         gravar, senão `SEM_EVIDENCIA_CAPTURADA`); por isso, com o código de processo, a conferência não presume uma só evidência. Em `completo`, o veto provado tem
@@ -4520,15 +4520,10 @@ class Verifica:
             return None
         if not algum_verified:
             return False  # nada a rebaixar: o sinal do veto (acima) é o único efeito
-        # Formatos que o fluxo ordinário não produz e que o próprio registro distingue: a confirmação de decisão (STF, DataJud,
-        # TCU, CVM, STJ; todas por `_decisao_para_verificacao`) deixa texto, vigência e suporte `not_assessed`, e
-        # `DECISAO_CONFIRMADA_NA_CAPTURA` traz uma só evidência (um compromisso). Fora disso a atribuição dos compromissos às
-        # dimensões se perdeu e não se prova de qual recibo veio a identidade. Vale só com a identidade `verified`.
+        # Depois do veto provado, exige a forma que o produtor grava; só então procura os recibos permitidos.
         if _confirma_decisao(res):
-            if any(_status_da_dimensao(res, d) != "not_assessed" for d in ("text", "temporal", "support")):
-                return None  # estado diferente de `not_assessed`, ausente ou ilegível
-            codigo = res["identity"].get("reason_code")
-            if not isinstance(codigo, str) or (codigo == "DECISAO_CONFIRMADA_NA_CAPTURA" and len(pendentes) != 1):
+            vazio = hmac_entrada(self.conn, "trecho", "")
+            if not _forma_canonica_decisao(res, campos.get("request"), vazio, len(pendentes)):
                 return None
         # Nenhum compromisso casou com recibo vetado: ainda é preciso PROVAR que cada um casa com recibo não vetado.
         # Compromisso sem correspondência (URL final ou chave divergentes, recibo ausente) deixa a conferência indisponível.
@@ -5942,6 +5937,40 @@ _OBRIGATORIAS_DO_REGISTRO = ("id", "created_at", "request_hash", "request_json")
 
 
 _CONFIRMACOES_DE_DECISAO = frozenset({"DECISAO_CONFIRMADA_NA_CAPTURA", "PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO"})
+
+# Espelha `_decisao_para_verificacao`, após a projeção de `sem_conteudo`.
+_FORMA_CANONICA_DECISAO = {
+    codigo: {
+        com_trecho: {
+            "identity": {"status": "verified", "reason_code": codigo},
+            "text": {"status": "not_assessed", "reason_code": motivo},
+            "temporal": {"status": "not_assessed", "reason_code": "NAO_APLICAVEL_A_DECISAO"},
+            "support": {"status": "not_assessed", "reason_code": "SUPPORT_NOT_ASSESSED"},
+        }
+        for com_trecho, motivo in ((False, "SEM_TRECHO"), (True, "CONFRONTO_DE_DECISAO_NAO_REALIZADO"))
+    }
+    for codigo in _CONFIRMACOES_DE_DECISAO
+}
+
+
+def _forma_canonica_decisao(res, request, hmac_vazio, compromissos) -> bool:
+    if not isinstance(res, dict) or res.get("registro") != "sem_conteudo":
+        return False
+    if res.keys() - {"registro", "identity", "text", "temporal", "support", "algo_versions"}:
+        return False
+    if not isinstance(request, dict) or "trecho_sha256" not in request or not isinstance(hmac_vazio, str):
+        return False
+    trecho = request["trecho_sha256"]
+    if trecho is not None and not isinstance(trecho, str):
+        return False
+    identidade = res.get("identity")
+    codigo = identidade.get("reason_code") if isinstance(identidade, dict) else None
+    if not isinstance(codigo, str) or codigo not in _CONFIRMACOES_DE_DECISAO:
+        return False
+    if compromissos < 1 or (codigo == "DECISAO_CONFIRMADA_NA_CAPTURA" and compromissos != 1):
+        return False
+    esperado = _FORMA_CANONICA_DECISAO[codigo][trecho is not None and trecho != hmac_vazio]
+    return all(isinstance(res.get(d), dict) and res[d] == forma for d, forma in esperado.items())
 
 
 def _status_da_dimensao(res: dict[str, Any], dimensao: str) -> Any:
