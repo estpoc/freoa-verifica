@@ -4,14 +4,14 @@
     "numero": null,
     "ano": 1988,
     "rotulo": "Constituição Federal de 1988",
-    "conferir": true
+    "conferir": false
   },
   {
     "especie": "constituicao",
     "numero": "ADCT",
     "ano": 1988,
     "rotulo": "ADCT (Ato das Disposições Constitucionais Transitórias)",
-    "conferir": true
+    "conferir": false
   },
   {
     "especie": "lei",

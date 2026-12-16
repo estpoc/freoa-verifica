@@ -913,6 +913,82 @@ def _importar_sonda_normas_leg(recibo: Path, corpo: Path, chave: str, fixtures: 
     return reg
 
 
+def _importar_navegador_0148(recibo: Path, corpo: Path, chave: str, fixtures: Path) -> RegistroCaptura:
+    """Exceção fechada da 0148: importação não habilita captura do legado."""
+    from freoa_verifica.assistida import automatizada
+    from freoa_verifica.connectors.planalto import KNOWN_URLS
+
+    # Recibo local UTF-8, sem tradução de quebras: preserva exatamente o hash.
+    with recibo.open("r", encoding="utf-8", newline="") as arquivo:
+        texto_recibo = arquivo.read()
+    raw = texto_recibo.encode("utf-8")
+    meta = json.loads(texto_recibo)
+    campos = {"formato", "url", "versao", "commit", "iniciado_em", "unavailable", "capturado_em",
+              "url_final", "status", "content_type", "cabecalhos", "sha256", "bytes", "arquivo",
+              "navegador_automatizado"}
+    if set(meta) != campos:
+        raise ValueError("campos_recibo_divergentes")
+    if meta["url"] != KNOWN_URLS["CF:1988"][0]:
+        raise ValueError("url_fora_da_lista_0148")
+    nome = meta["arquivo"]
+    if not isinstance(nome, str) or Path(nome).name != nome:
+        raise ValueError("corpo_fora_do_recibo")
+    body_path = _confinado(recibo.parent, nome)
+    if corpo.resolve() != body_path.resolve():
+        raise ValueError("corpo_fora_do_recibo")
+    if body_path.stat().st_size > 5 * 1024**2:
+        raise ValueError("corpo_excedido")
+    body = body_path.read_bytes()
+    if (meta["url_final"] != meta["url"] or type(meta["status"]) is not int or meta["status"] != 200
+            or meta["content_type"] != "text/html" or meta["unavailable"] is not False
+            or type(meta["bytes"]) is not int or meta["bytes"] != len(body)
+            or meta["sha256"] != hashlib.sha256(body).hexdigest()):
+        raise ValueError("recibo_corpo_divergente")
+    nav = meta["navegador_automatizado"]
+    automatizada.conferir_recibo(nav, meta["url"])
+    robots = nav.get("robots")
+    if (nav.get("sha256") != meta["sha256"] or nav.get("status") != 200
+            or not isinstance(robots, dict) or robots.get("url") != "https://www.planalto.gov.br/robots.txt"
+            or type(robots.get("status")) is not int or robots["status"] not in {200, 404}):
+        raise ValueError("recibo_navegador_divergente")
+    automatizada.conferir_recibo(robots, robots["url"])
+    for cab in (meta["cabecalhos"], nav.get("cabecalhos"), robots.get("cabecalhos")):
+        if not isinstance(cab, dict) or any(str(k).lower() in {"set-cookie", "set-cookie2"} for k in cab):
+            raise ValueError("cabecalho_proibido")
+    if datetime.fromisoformat(meta["capturado_em"]).tzinfo is None:
+        raise ValueError("instante_sem_fuso")
+    reg = RegistroCaptura(
+        conector="planalto", versao=meta["versao"], url=meta["url"], metodo="GET", parametros=None,
+        user_agent=nav["user_agent"], capturado_em=meta["capturado_em"], url_final=meta["url_final"],
+        status=200, content_type="text/html", cabecalhos=meta["cabecalhos"], sha256=meta["sha256"],
+        bytes=len(body), arquivo=nome, corpo=body, importacao_offline={
+            "recibo_original": meta, "recibo_sha256": hashlib.sha256(raw).hexdigest(), "origem": None})
+    dados, _ = _ler_manifesto(fixtures / "FIXTURES.json")
+    if chave in dados or f"{chave}__captura" in dados:
+        entry = dados.get(chave, {})
+        record = dados.get(f"{chave}__captura", {})
+        saved = fixtures / "planalto" / f"{chave}.captura.json"
+        saved_body = fixtures / "planalto" / f"{chave}{Path(nome).suffix}"
+        saved_text = ""
+        if saved.is_file():
+            with saved.open("r", encoding="utf-8", newline="") as arquivo:
+                saved_text = arquivo.read()
+        saved_raw = saved_text.encode("utf-8")
+        if (entry.get("categoria") != "captura_real" or entry.get("sha256") != reg.sha256
+                or entry.get("bytes") != len(body) or entry.get("importacao_offline") != reg.importacao_offline
+                or entry.get("file") != saved_body.relative_to(fixtures).as_posix()
+                or record.get("categoria") != "metadados_captura" or record.get("descreve") != chave
+                or record.get("file") != saved.relative_to(fixtures).as_posix()
+                or record.get("sha256") != hashlib.sha256(saved_raw).hexdigest()
+                or record.get("bytes") != len(saved_raw) or not saved_raw
+                or json.loads(saved_text) != reg.meta() or not saved_body.is_file()
+                or saved_body.read_bytes() != body):
+            raise ValueError("fixture_existente_divergente")
+        return reg
+    registrar_fixture(reg, chave, fixtures)
+    return reg
+
+
 def importar_fixture_offline(recibo: Path, corpo: Path, chave: str, fixtures: Path,
                              origem_recibo: Path | None = None) -> RegistroCaptura:
     """Promove par do instrumento sem rede; recibo original comprometido e preservado.
@@ -932,6 +1008,10 @@ def importar_fixture_offline(recibo: Path, corpo: Path, chave: str, fixtures: Pa
         previa = json.loads(Path(recibo).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         previa = None
+    if isinstance(previa, dict) and previa.get("formato") == "navegador_0098_avulsa":
+        if origem_recibo is not None:
+            raise ValueError("vinculo_invalido")
+        return _importar_navegador_0148(Path(recibo), Path(corpo), chave, Path(fixtures))
     if isinstance(previa, dict) and previa.get("fonte_sonda") == "normas_leg":
         if origem_recibo is not None:
             raise ValueError("vinculo_invalido")

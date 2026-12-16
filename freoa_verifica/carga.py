@@ -31,7 +31,13 @@ class RelatorioCarga:
 
 
 def _chave(item):
+    if _constitucional(item):
+        return WorkKey("federal", "constituicao", "1988", 1988)
     return WorkKey("federal", item.especie, item.numero, item.ano)
+
+
+def _constitucional(item):
+    return item.especie == "constituicao" and item.ano == 1988 and item.numero in {"None", "ADCT"}
 
 
 def _offline(svc):
@@ -51,7 +57,7 @@ def _capturar(svc, item):
     except Unavailable as exc:
         raise SourceUnavailable(exc.reason, [{"fonte": "planalto", "motivo": exc.reason,
                                                **exc.classificacao()}]) from exc
-    return svc._capture_work(_chave(item), requested_work_date=item.data, fonte="planalto", rota_0098=True)
+    return svc._capture_work(_chave(item), requested_work_date=item.data or None, fonte="planalto", rota_0098=True)
 
 
 def _home(conn):
@@ -75,8 +81,9 @@ def _conferir(conn, home, item, capture_id):
     if not pd or pd["candidato_ao_vivo"] or pd["quarantined"]:
         return "captura_nao_canonica"
     work = conn.execute("SELECT * FROM work WHERE id=?", (pd["work_id"],)).fetchone()
+    chave = _chave(item)
     if (not work or (work["authority"], work["kind"], work["number"], work["year"]) !=
-            ("federal", item.especie, item.numero, item.ano)):
+            (chave.authority, chave.kind, chave.number, chave.year)):
         return "identidade_do_item_divergente"
     if not 200 <= cap["status"] < 300 or not cap["fetched_at"]:
         return "captura_nao_autentica"
@@ -85,8 +92,13 @@ def _conferir(conn, home, item, capture_id):
             repo.conferir_recibo_navegador(cap)
         blobs.authenticate_blob(cap["sha256"], home=home)
         doc = document_from_dict(json.loads(pd["model_json"]))
-        if validate_identity(_chave(item), doc, item.data) != _chave(item):
+        if validate_identity(chave, doc, item.data or None) != chave:
             return "identidade_do_item_divergente"
+        if _constitucional(item) and item.numero == "ADCT":
+            cabecalho = "ATO DAS DISPOSIÇÕES CONSTITUCIONAIS TRANSITÓRIAS"
+            if not any(p.path.startswith("adct/") and p.scope == "adct" and cabecalho in p.headings
+                       and any(r.text.strip() for r in p.redactions) for p in doc.provisions):
+                return "adct_ausente_na_captura"
     except (ValueError, TypeError, KeyError, OSError, blobs.BlobCorruption):
         return "captura_nao_autentica"
     _, perdas, _ = repo.avaliar_monotonia(conn, work["id"])
@@ -115,7 +127,8 @@ def cobertura(conn):
     home = _home(conn)
     validos = {i.urn for i in itens if i.capture_id and i.capturado_em
                and _conferir(conn, home, i, i.capture_id) is None}
-    nucleo = sum(any(i.urn in validos and _pertence(i, e) for i in itens) for e in entradas)
+    nucleo = sum(any(i.urn in validos and _pertence(i, e) for i in itens)
+                 for e in entradas if isinstance(e, str) or not e["conferir"])
     leis = [i for i in itens if 1 <= i.prioridade <= 4]
     total_leis = len(leis)
     capturados_leis = sum(i.urn in validos for i in leis)
@@ -195,15 +208,20 @@ def carregar(svc, conn, orcamento, fase, ate=None, *, limite=None, dormir=time.s
     # Recupera todos os commits anteriores antes de consultar orçamento, retenções ou limite.
     recuperados = set()
     for item in fila:
+        chave = _chave(item)
         caps = conn.execute(
             "SELECT c.id FROM capture c JOIN parsed_document pd ON pd.capture_id=c.id "
             "JOIN work w ON w.id=pd.work_id WHERE c.source_id='planalto' AND w.authority='federal' "
             "AND w.kind=? AND w.number=? AND w.year=? ORDER BY c.fetched_at DESC, c.id DESC",
-            (item.especie, item.numero, item.ano),
+            (chave.kind, chave.number, chave.year),
         ).fetchall()
         for cap in caps:
             if _conferir(conn, svc.home, item, cap[0]) is None:
                 capturados += _marcar(conn, item, cap[0])
+                recuperados.add(item.urn)
+                break
+            if _conferir(conn, svc.home, item, cap[0]) == "adct_ausente_na_captura":
+                _reter(conn, item, "adct_ausente_na_captura", agora)
                 recuperados.add(item.urn)
                 break
     c = cobertura(conn)
@@ -273,6 +291,17 @@ def carregar(svc, conn, orcamento, fase, ate=None, *, limite=None, dormir=time.s
             marcados = _marcar(conn, item, rw.capture_id)
             capturados += marcados
             leis_capturadas += marcados if fase == "leis" else 0
+        if _constitucional(item) and rw is not None and not isinstance(rw, list):
+            # Uma captura da obra atende os dois escopos, mesmo se o ADCT faltar.
+            for outro in fila:
+                if outro.urn == item.urn or outro.urn in recuperados or not _constitucional(outro):
+                    continue
+                falha = _conferir(conn, svc.home, outro, getattr(rw, "capture_id", None))
+                if falha:
+                    _reter(conn, outro, falha, agora)
+                else:
+                    capturados += _marcar(conn, outro, rw.capture_id)
+                recuperados.add(outro.urn)
     c = cobertura(conn)
     parte = c["nucleo" if fase == "nucleo" else "carga2"]
     if fase == "leis" and "fracao" not in parte:
