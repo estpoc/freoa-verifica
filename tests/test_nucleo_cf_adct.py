@@ -125,10 +125,15 @@ def test_adct_sem_prova_retido(ambiente, real, monkeypatch, tmp_path, defeito):
     # Derivado sintético independente em tmp_path; não altera fixture oficial.
     texto = "<html><h1>CONSTITUIÇÃO DA REPÚBLICA FEDERATIVA DO BRASIL DE 1988</h1><p>Art. 1º Texto sintético.</p>"
     if defeito == "dispositivo":
-        texto += f"<h1>{CABECALHO}</h1>"
+        texto += f"<p>{CABECALHO}</p><p>Art. 1º</p>"
     body = (texto + "</html>").encode()
     (tmp_path / "sem-adct.html").write_bytes(body)
     doc = parse_planalto(body)
+    if defeito == "dispositivo":
+        dispositivo = doc.provision("adct/art1")
+        assert dispositivo.scope == "adct"
+        assert CABECALHO in dispositivo.headings
+        assert not any(r.text.strip() for r in dispositivo.redactions)
     semear(ambiente)
     chamadas = []
     def capturar(*args, **kwargs):
@@ -139,6 +144,42 @@ def test_adct_sem_prova_retido(ambiente, real, monkeypatch, tmp_path, defeito):
     assert (r.capturados, r.retidos, r.pendentes) == (1, 1, 0)
     assert r.retencoes[0]["motivo"] == "adct_ausente_na_captura"
     assert len(chamadas) == 1
+
+
+@pytest.mark.parametrize("defeito", ["cabecalho", "caminho", "escopo", "redacoes", "texto_vazio", "texto_branco"])
+def test_adct_requisitos_independentes_no_modelo_persistido(ambiente, real, monkeypatch, tmp_path, defeito):
+    _, _, meta = real
+    # Sintético: parser real seguido de corrupção isolada do modelo, para provar
+    # cada trava independentemente das correlações que o parser normalmente cria.
+    body = ("<html><h1>CONSTITUIÇÃO DA REPÚBLICA FEDERATIVA DO BRASIL DE 1988</h1>"
+            f"<p>Art. 1º Texto da CF.</p><p>{CABECALHO}</p>"
+            "<p>Art. 1º Texto do ADCT.</p></html>").encode()
+    (tmp_path / "adct-sintetico.html").write_bytes(body)
+    doc = parse_planalto(body)
+    dispositivo = doc.provision("adct/art1")
+    assert dispositivo.scope == "adct"
+    assert CABECALHO in dispositivo.headings
+    assert dispositivo.current_text() == "Texto do ADCT."
+    if defeito == "cabecalho":
+        dispositivo.headings = []
+    elif defeito == "caminho":
+        dispositivo.path = "art2"
+    elif defeito == "escopo":
+        dispositivo.scope = "principal"
+    elif defeito == "redacoes":
+        dispositivo.redactions = []
+    else:
+        for redacao in dispositivo.redactions:
+            redacao.text = "" if defeito == "texto_vazio" else " \t\n "
+    semear(ambiente)
+    monkeypatch.setattr(ambiente, "_capture_work", lambda *a, **kw: persistir(ambiente, body, doc, meta))
+    r = executar(ambiente)
+    assert (r.capturados, r.retidos, r.pendentes) == (1, 1, 0)
+    assert r.retencoes[0]["motivo"] == "adct_ausente_na_captura"
+    itens = {i.numero: i for i in carga._itens(ambiente.conn)}
+    assert itens["None"].capture_id is not None
+    assert itens["ADCT"].capture_id is None
+    assert carga.cobertura(ambiente.conn)["nucleo"] == {"capturados": 1, "total": 2, "fracao": 0.5}
 
 
 @pytest.mark.parametrize("motivo", ["http_403", "http_429", "DESAFIO_NAVEGADOR"])

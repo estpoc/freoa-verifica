@@ -196,14 +196,21 @@ def test_indexacao_posterior_atualiza_sinal_sem_apagar_ausente(conn, nucleo):
     )] == [("1", 0, "revogada"), ("2", 0, "nao_informada")]
 
 
-def test_arquivo_real_48_candidatos_e_dois_pendentes(conn):
+def test_arquivo_real_50_semeados_com_48_resolucoes_e_sem_pendentes(conn):
     r = Resolvedor()
     resumo = indice.semear_nucleo(conn, r)
     assert resumo.total_nucleo == 50
-    assert resumo.semeados == len(r.chamadas) == 48
-    assert len(resumo.pendentes_conferir) == 2
-    assert resumo.falhas == () and not resumo.completo
-    assert len(indice.proximos(conn, 100)) == 48
+    assert resumo.semeados == 50
+    assert len(r.chamadas) == 48
+    assert all(c["tipo"] != "constituicao" for c in r.chamadas)
+    assert resumo.pendentes_conferir == ()
+    assert resumo.falhas == () and resumo.completo
+    fila = indice.proximos(conn, 100)
+    assert len(fila) == 50
+    constitucionais = [i for i in fila if i.especie == "constituicao"]
+    assert {i.numero for i in constitucionais} == {"None", "ADCT"}
+    assert all(not i.urn.startswith("urn:") and not i.data for i in constitucionais)
+    assert all(i.capture_id is None and i.capturado_em is None for i in fila)
 
 
 @pytest.mark.parametrize("invalido", [{}, [entrada(), entrada(2, ano=True)], [entrada(), None]])
