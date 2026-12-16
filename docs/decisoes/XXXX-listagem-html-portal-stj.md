@@ -159,6 +159,8 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
      e da recusa canônica. A validação das demais colunas permanece obrigatória; MAC incorreto continua recusado
      antes da conferência. Dimensão não objeto é exposta sem status nem motivo; requisição ilegível, como objeto
      vazio, sem presumir ausência de trecho. O resultado original é conservado para a conferência da forma.
+     Esse adiamento exige tipo SQLite textual nas duas colunas JSON originais: BLOB, mesmo contendo JSON
+     decodificável, permanece `ESTRUTURA_INVALIDA`, antes da montagem do MAC e sem normalização de tipo.
    - A recoleta permitida que substitui o último vínculo vetado libera a decisão para uma nova verificação. O registro apoiado
      diretamente em recibo marcado segue invalidado. Se o recibo do registro era permitido e o veto vinha de outro vínculo, a
      confirmação histórica pode voltar após a recoleta completa.

@@ -135,6 +135,29 @@ def test_forma_canonica_estrutura_invalida_autenticada(tmp_path, monkeypatch, vi
         t._sem_verified(out, "sem_conteudo", VETADO if veto else INDISPONIVEL)
 
 
+@pytest.mark.parametrize("via", ["python", "rest", "mcp"])
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("coluna", ["request_json", "result_json"])
+@pytest.mark.parametrize("codificacao", ["utf-8", "utf-16", "utf-32", "invalida"])
+def test_forma_canonica_blob_preserva_rejeicao_estrutural(tmp_path, monkeypatch, via, codigo, coluna, codificacao):
+    """JSON decodificável em BLOB não autoriza normalizar o tipo SQLite antes do MAC."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        _nomeada(svc, "marcada", vetada=True)
+        run = _gravar_resultado(svc, "sem_conteudo", _resultado([_simples(svc, "permitida")], codigo))
+        original = svc.conn.execute(f"SELECT {coluna} FROM run WHERE id=?", (run,)).fetchone()[0]
+        blob = b"\xff" if codificacao == "invalida" else original.encode(codificacao)
+        svc.conn.execute("DROP TRIGGER run_no_update")
+        svc.conn.execute(f"UPDATE run SET {coluna}=? WHERE id=?", (blob, run))
+        svc.conn.commit()
+        assert svc.conn.execute(f"SELECT typeof({coluna}) FROM run WHERE id=?", (run,)).fetchone()[0] == "blob"
+        out = t._registro_por(svc, monkeypatch, via, run)
+        assert out["estado"] is None
+        assert out["integridade"] == {
+            "algoritmo": "hmac-sha256", "confere": False, "motivo": "ESTRUTURA_INVALIDA",
+        }
+
+
 @pytest.mark.parametrize("controle", ["sem_marca", "completo", "outra_identidade", "mac_incorreto"])
 @pytest.mark.parametrize("campo", ["request_json", "text", "temporal", "support"])
 def test_forma_canonica_estrutura_invalida_preserva_limites(tmp_path, monkeypatch, controle, campo):

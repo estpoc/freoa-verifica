@@ -5993,6 +5993,8 @@ def _confirma_decisao(res: dict[str, Any]) -> bool:
 
 def _campos_da_confirmacao_para_veto(row) -> dict[str, Any] | None:
     """Adia só a validação da forma canônica; o MAC continua calculado sobre a linha original."""
+    if any(not isinstance(row[coluna], str) for coluna in ("request_json", "result_json")):
+        return None  # valida o tipo SQLite original das duas colunas substituídas na cópia
     ok, res = _json_tipado(row["result_json"], dict, {})
     ok_req, req = _json_tipado(row["request_json"], dict, {})
     req = req if ok_req else {}
@@ -6000,8 +6002,6 @@ def _campos_da_confirmacao_para_veto(row) -> dict[str, Any] | None:
         return None
     if res.get("registro") != "sem_conteudo" and req.get("registro") != "sem_conteudo":
         return None
-    if not isinstance(row["request_json"], str):
-        return None  # tipos SQLite inválidos não entram no documento do MAC
     # A cópia permite validar as demais colunas sem apagar a forma original que a regra deve recusar.
     copia = dict(row)
     copia["request_json"] = "{}"
