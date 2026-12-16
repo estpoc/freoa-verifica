@@ -6,7 +6,7 @@ Data: 16/12/2026 · Versão: 1.4.0 · Emenda aditiva à 0045, item 1 (chaves de 
 
 - 15/12/2026, no CI: `portal.stf.jus.br` respondeu HTTP 403 ao cliente identificado em `/processos/`.
 - 16/12/2026, execução local: mesma resposta.
-- `<data da V2>`: a verificação V2 repetiu o resultado `http_403` / `recusa_identificado`. Evidência: JSON da V2 (`<caminho do JSON da V2>`; o supervisor completa na numeração).
+- V2 diurna (a partir de 17/12/2026): **pendente**. Esta decisão não registra resultado de V2; o supervisor acrescenta a data e o JSON da V2 na numeração, se ela repetir `http_403` / `recusa_identificado`.
 
 Pela 0097, a ferramenta não contorna a recusa.
 

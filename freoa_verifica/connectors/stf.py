@@ -333,7 +333,7 @@ class StfConnector(Connector):
         "inteiro_teor": True,
         "atualizacao": "sob demanda",
         "nota": "busca textual livre → unavailable(stf_busca_textual_sob_waf)",
-        "recusa_observada": "15 e 16/12/2026 e <data da V2>: portal.stf.jus.br respondeu HTTP 403 ao cliente identificado em /processos/; consulta ao vivo pode sair unavailable(http_403); acervo local não afetado",
+        "recusa_observada": "15 e 16/12/2026: portal.stf.jus.br respondeu HTTP 403 ao cliente identificado em /processos/; consulta ao vivo pode sair unavailable(http_403); acervo local não afetado",
     }
 
     def health(self) -> HealthReport:

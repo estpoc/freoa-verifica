@@ -65,10 +65,11 @@ def test_todas_as_operacoes_levantam_com_orientacao(monkeypatch, operacao):
     assert ei.value.reason == "http_403" and ei.value.evidencia["orientacao"]
 
 
-def test_uma_requisicao_mesmo_ua_e_hosts(monkeypatch):
+@pytest.mark.parametrize("operacao", sorted(OPERACOES))
+def test_uma_requisicao_mesmo_ua_e_hosts(monkeypatch, operacao):
     chamadas = _fetch_que_levanta(monkeypatch, _403())
     with pytest.raises(Unavailable):
-        StfConnector().resolve({"classe": "ADI", "numero": 7000})
+        OPERACOES[operacao](StfConnector())
     assert len(chamadas) == 1
     _, kw = chamadas[0]
     assert kw["user_agent"] == UA_POR_CONECTOR["stf"]
@@ -128,8 +129,17 @@ def test_coverage_e_listar_fontes(monkeypatch, tmp_path):
     cov = StfConnector.coverage
     assert "recusa_observada" in cov and "HTTP 403" in cov["recusa_observada"]
     assert cov["nota"] == "busca textual livre → unavailable(stf_busca_textual_sob_waf)"
-    assert set(cov) == {"colecoes", "periodo", "busca_textual", "ementa", "inteiro_teor", "atualizacao", "nota",
-                        "recusa_observada"}
+    assert cov == {
+        "colecoes": ["processos", "decisoes", "repercussao_geral", "sumulas", "sumulas_vinculantes"],
+        "periodo": "acervo portal",
+        "busca_textual": False,
+        "ementa": True,
+        "inteiro_teor": True,
+        "atualizacao": "sob demanda",
+        "nota": "busca textual livre → unavailable(stf_busca_textual_sob_waf)",
+        "recusa_observada": "15 e 16/12/2026: portal.stf.jus.br respondeu HTTP 403 ao cliente identificado em /processos/; "
+        "consulta ao vivo pode sair unavailable(http_403); acervo local não afetado",
+    }
     assert indicacao("stf", "resolve", {"em": "2026-12-16T00:00:00+00:00"}) is None
     with Verifica(tmp_path) as svc:
         stf = next(f for f in svc.listar_fontes()["fontes"] if f["id"] == "stf")
