@@ -154,6 +154,11 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
        `registro`, `identity`, `text`, `temporal`, `support`, `algo_versions`; `registro` é `sem_conteudo`.
      A constante vizinha de `_CONFIRMACOES_DE_DECISAO` espelha `_decisao_para_verificacao`, com teste de ligação ao produtor.
      `completo`, acervo sem marca e identidade que não é confirmação de decisão conservam suas regras.
+     Nessa confirmação em `sem_conteudo`, requisição JSON ilegível ou não objeto e dimensão não objeto não
+     encerram a leitura como `ESTRUTURA_INVALIDA`: a autenticação usa a linha original, seguida da busca do veto
+     e da recusa canônica. A validação das demais colunas permanece obrigatória; MAC incorreto continua recusado
+     antes da conferência. Dimensão não objeto é exposta sem status nem motivo; requisição ilegível, como objeto
+     vazio, sem presumir ausência de trecho. O resultado original é conservado para a conferência da forma.
    - A recoleta permitida que substitui o último vínculo vetado libera a decisão para uma nova verificação. O registro apoiado
      diretamente em recibo marcado segue invalidado. Se o recibo do registro era permitido e o veto vinha de outro vínculo, a
      confirmação histórica pode voltar após a recoleta completa.

@@ -5291,8 +5291,10 @@ class Verifica:
 
         # Tipo SQLite e estrutura de TODAS as colunas lidas, antes de qualquer serialização ou acesso: o que não é
         # texto (ou nulo) ou é JSON inválido vira resposta controlada de integridade inválida, sem montar o documento do
-        # MAC a partir de conteúdo não confiável.
+        # MAC a partir de conteúdo não confiável. A confirmação sem conteúdo adia apenas sua forma canônica para o veto.
         campos = _campos_do_registro(row)
+        if campos is None and self.conn.execute("SELECT 1 FROM capture_marca LIMIT 1").fetchone() is not None:
+            campos = _campos_da_confirmacao_para_veto(row)
         if campos is None:
             return invalido(run_id, "ESTRUTURA_INVALIDA")
         confere_mac: bool | None = None
@@ -5320,8 +5322,8 @@ class Verifica:
 
         estado = {
             d: {
-                "status": (res_json.get(d) or {}).get("status"),
-                "reason_code": (res_json.get(d) or {}).get("reason_code"),
+                "status": _status_da_dimensao(res_json, d),
+                "reason_code": res_json[d].get("reason_code") if isinstance(res_json.get(d), dict) else None,
             }
             for d in ("identity", "text", "temporal", "support")
         }
@@ -5987,6 +5989,29 @@ def _confirma_decisao(res: dict[str, Any]) -> bool:
     # `reason_code` ilegível (lista, objeto) num registro legado autenticado: não dá para descartar a confirmação,
     # então conta como confirmação (em `sem_conteudo` a conferência fica indisponível; nunca exceção).
     return not isinstance(codigo, str) or codigo in _CONFIRMACOES_DE_DECISAO
+
+
+def _campos_da_confirmacao_para_veto(row) -> dict[str, Any] | None:
+    """Adia só a validação da forma canônica; o MAC continua calculado sobre a linha original."""
+    ok, res = _json_tipado(row["result_json"], dict, {})
+    ok_req, req = _json_tipado(row["request_json"], dict, {})
+    req = req if ok_req else {}
+    if not ok or row["evidencias_claro"] is not None or not _confirma_decisao(res):
+        return None
+    if res.get("registro") != "sem_conteudo" and req.get("registro") != "sem_conteudo":
+        return None
+    if not isinstance(row["request_json"], str):
+        return None  # tipos SQLite inválidos não entram no documento do MAC
+    # A cópia permite validar as demais colunas sem apagar a forma original que a regra deve recusar.
+    copia = dict(row)
+    copia["request_json"] = "{}"
+    copia["result_json"] = json.dumps({
+        **res, **{d: {} for d in ("text", "temporal", "support") if not isinstance(res.get(d), dict)},
+    }, ensure_ascii=False)
+    campos = _campos_do_registro(copia)
+    if campos is not None:
+        campos.update(result=res, request=req)
+    return campos
 
 
 def _capture_ids_do_resultado(res: dict[str, Any]) -> tuple[set[str], bool]:

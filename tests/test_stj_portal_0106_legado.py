@@ -112,6 +112,68 @@ def test_forma_canonica_linha_autenticada(tmp_path, monkeypatch, veto, caso):
         t._sem_verified(out, "sem_conteudo", VETADO if veto else INDISPONIVEL)
 
 
+@pytest.mark.parametrize("via", ["python", "rest", "mcp"])
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("veto", [False, True])
+@pytest.mark.parametrize("campo,valor", [
+    ("request_json", v) for v in ("{", "null", "[]", "7", '"texto"', "")
+] + [(d, v) for d in ("text", "temporal", "support") for v in (None, [], [1], 7, "texto")])
+def test_forma_canonica_estrutura_invalida_autenticada(tmp_path, monkeypatch, via, codigo, veto, campo, valor):
+    """A validação estrutural não pode ocultar o veto nem substituir sua indisponibilidade por erro de MAC."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        ev = _nomeada(svc, "marcada", vetada=True)
+        run = _gravar_resultado(svc, "sem_conteudo", _resultado([ev if veto else _simples(svc, "permitida")], codigo))
+        if campo == "request_json":
+            _reescrever_com_mac(svc, run, campo, valor)
+        else:
+            res = json.loads(svc.conn.execute("SELECT result_json FROM run WHERE id=?", (run,)).fetchone()[0])
+            res[campo] = valor
+            _reescrever_com_mac(svc, run, "result_json", json.dumps(res))
+        out = t._registro_por(svc, monkeypatch, via, run)
+        assert out["integridade"]["confere"] is True
+        t._sem_verified(out, "sem_conteudo", VETADO if veto else INDISPONIVEL)
+
+
+@pytest.mark.parametrize("controle", ["sem_marca", "completo", "outra_identidade", "mac_incorreto"])
+@pytest.mark.parametrize("campo", ["request_json", "text", "temporal", "support"])
+def test_forma_canonica_estrutura_invalida_preserva_limites(tmp_path, monkeypatch, controle, campo):
+    politica = "completo" if controle == "completo" else "sem_conteudo"
+    monkeypatch.setenv("FV_REGISTRO", politica)
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        if controle != "sem_marca":
+            _nomeada(svc, "marcada", vetada=True)
+        codigo = "IDENTIDADE_CONFERE" if controle == "outra_identidade" else DECISAO
+        run = _gravar_resultado(svc, politica, _resultado([_simples(svc, "permitida")], codigo))
+        if campo == "request_json":
+            _reescrever_com_mac(svc, run, campo, "{")
+        else:
+            res = json.loads(svc.conn.execute("SELECT result_json FROM run WHERE id=?", (run,)).fetchone()[0])
+            res[campo] = [1]
+            _reescrever_com_mac(svc, run, "result_json", json.dumps(res))
+        if controle == "mac_incorreto":
+            svc.conn.execute("DROP TRIGGER run_no_update")
+            svc.conn.execute("UPDATE run SET registro_mac=? WHERE id=?", ("incorreto", run))
+        out = svc.obter_registro(run)
+        assert out["estado"] is None
+        assert out["integridade"] == {
+            "algoritmo": "hmac-sha256", "confere": False,
+            "motivo": "MAC_NAO_CONFERE" if controle == "mac_incorreto" else "ESTRUTURA_INVALIDA",
+        }
+
+
+@pytest.mark.parametrize("veto", [False, True])
+def test_forma_canonica_dimensao_invalida_e_politica_so_na_requisicao(tmp_path, monkeypatch, veto):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        ev = _nomeada(svc, "marcada", vetada=True)
+        run = _gravar_resultado(svc, "sem_conteudo", _resultado([ev if veto else _simples(svc, "permitida")]))
+        res = json.loads(svc.conn.execute("SELECT result_json FROM run WHERE id=?", (run,)).fetchone()[0])
+        res.update(registro=None, text=[1])
+        _reescrever_com_mac(svc, run, "result_json", json.dumps(res))
+        t._sem_verified(svc.obter_registro(run), "sem_conteudo", VETADO if veto else INDISPONIVEL)
+
+
 def test_forma_canonica_hmac_vazio_indisponivel(tmp_path, monkeypatch):
     monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
     with t._acervo_stj(tmp_path, monkeypatch) as svc:
