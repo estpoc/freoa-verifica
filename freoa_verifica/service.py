@@ -2939,6 +2939,9 @@ class Verifica:
         cite = parse_one(citacao)
         if _path is not None:
             cite = next((c for c in extract(citacao) if c.path == _path), None)
+        if _cite is not None and cite is not None and cite.work is not None and (
+                cite.work != _cite.work or (cite.path != _cite.path and not self._requer_conferencia(_cite))):
+            raise _ReferenciaDivergente("extração isolada diverge da referência interna")
         if cite and cite.work is None and (cite.decision is not None or cite.kind == "processo") and _cite is None:
             return self._verificar_decisao_avulsa(cite, citacao, trecho, data, modo, proposicao)
         if cite and cite.work is not None:
@@ -3408,6 +3411,15 @@ class Verifica:
                 token_ref = _REFERENCIA_DE_TEXTO.set(cite)
                 try:
                     verif = self.verificar_citacao(cite.raw, trecho=trecho, data=data, modo="literal")
+                except _ReferenciaDivergente:
+                    verif = self._finalizar({
+                        "identity": {"status": "unknown", "reason_code": "REFERENCIA_DIVERGENTE", "evidence": []},
+                        "text": {"status": "not_assessed", "reason_code": "REFERENCIA_DIVERGENTE", "evidence": []},
+                        "temporal": {"status": "not_assessed", "reason_code": "REFERENCIA_DIVERGENTE", "evidence": []},
+                        "support": {"status": "not_assessed", "reason_code": "SUPPORT_NOT_ASSESSED"},
+                        "proposicao": None, "run_id": None, "citation": None,
+                        **({"conferencia": self._bloco_conferencia(cite)} if self._requer_conferencia(cite) else {}),
+                    }, None, cite.raw, trecho, data, "literal", em_texto=True)
                 finally:
                     _REFERENCIA_DE_TEXTO.reset(token_ref)
                 identity = verif.get("identity", {})
@@ -6173,6 +6185,10 @@ def _recibo_da_recusa(self, nome: str, out: dict[str, Any], entrada: dict[str, A
 
 # Referência da citação extraída por `verificar_texto` para a chamada aninhada de `verificar_citacao` (issue #76):
 # fora da assinatura pública, de uso único e conferida pelo método privado contra a própria entrada.
+class _ReferenciaDivergente(ValueError):
+    """Extração isolada incompatível com a referência interna (decisão 0147)."""
+
+
 _REFERENCIA_DE_TEXTO: ContextVar[Citation | None] = ContextVar("fv_referencia_de_texto", default=None)
 
 

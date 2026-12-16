@@ -548,6 +548,9 @@ def _dispositivo_que_o_texto_nao_escreveu(cite: Citation, citacoes_no_trecho: in
     artigos_escritos = len(_ARTIGO_ESCRITO.findall(cite.raw))
     if artigos_escritos > 1 or (citacoes_no_trecho > 1 and len(partes) > 1):
         return CITACAO_COMPOSTA
+    antes_do_artigo = re.match(r"\s*([a-z])\s+d[oa]\s+art(?:igo)?\.?\s*(?=\d)", cite.raw, re.I)
+    if 'sem_ano' in cite.flags and antes_do_artigo and cite.path.endswith('.ali-' + antes_do_artigo[1].lower()):
+        return 'residuo_de_dispositivo'
     return None
 
 
