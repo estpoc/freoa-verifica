@@ -217,12 +217,12 @@ def test_c12_recibo_obtencao_compromete_versao_e_evidencias(acervo, politica, mo
     import json
     from freoa_verifica import registro
     if politica == "sem_conteudo":
-        original = registro.hmac_entrada
-        def hash_com_numero(conn, campo, valor, **kwargs):
-            digest = original(conn, campo, valor, **kwargs)
+        original = registro.hmac_com_chave  # todo HMAC passa por aqui (a chave é lida uma vez por gravação)
+        def hash_com_numero(chave, campo, valor):
+            digest = original(chave, campo, valor)
             # Contraexemplo causal do falso alarme da CI: dígitos também ocorrem em HMAC.
             return "6404" + digest[4:] if campo == "citacao" else digest
-        monkeypatch.setattr(registro, "hmac_entrada", hash_com_numero)
+        monkeypatch.setattr(registro, "hmac_com_chave", hash_com_numero)
     acervo.registro = politica
     out = acervo.obter_dispositivo("art. 289 da Lei 6404/1976", data="2025-01-01", versao="publicacao_original")
     evidence = [{k: out["evidencia"][k] for k in ("capture_id", "sha256", "url")}]

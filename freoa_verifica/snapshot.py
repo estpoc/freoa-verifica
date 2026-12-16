@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -162,6 +163,9 @@ def _cobertura(conn: sqlite3.Connection) -> dict[str, Any]:
     return out
 
 
+_em_api = importlib.import_module("freoa_verifica.store.migrations.022_caminho_vetado")._em_api
+
+
 def _parser_versions(conn: sqlite3.Connection) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
@@ -180,7 +184,24 @@ def _parser_versions(conn: sqlite3.Connection) -> dict[str, str]:
             out.setdefault(str(cid), str(pv))
     except sqlite3.Error:
         pass
-    return out
+    filtrado = _sem_recibo_vetado(conn, out)
+    return {} if filtrado is None else filtrado
+
+
+def _ref_vetada(url, final_url) -> bool:
+    return bool(_em_api(url) or _em_api(final_url))
+
+
+def _sem_recibo_vetado(conn: sqlite3.Connection, mapa: dict[str, str]) -> dict[str, str] | None:
+    """0106: o manifesto (saída pública) não expõe o ID de recibo em `/api/` do portal (regra `_em_api` da migração 022, URL
+    inicial ou final, calculada sobre o próprio banco; o recibo segue retido no pacote). Falha fechada: se não for possível
+    decidir, devolve `None` (o chamador omite o mapa inteiro)."""
+    try:
+        vetados = {str(r[0]) for r in conn.execute("SELECT id, url, final_url FROM capture").fetchall()
+                   if _em_api(r[1]) or _em_api(r[2])}
+    except sqlite3.Error:
+        return None
+    return {k: v for k, v in mapa.items() if k not in vetados}
 
 
 def _compress(src: Path, dest_stem: Path) -> Path:
@@ -372,6 +393,10 @@ def export_snapshot(
         )
     from freoa_verifica.store.repo import rebuild_decision_index
 
+    # 0106, item 3: o banco exportado nasce em 022 com `capture_marca` vazia; a marca é recalculada sobre os recibos copiados
+    # (e o índice refeito sem o texto vetado), para que abrir o diretório exportado como home não sirva recibo vetado.
+    from importlib import import_module
+    import_module("freoa_verifica.store.migrations.022_caminho_vetado").marcar_recibos(out_conn)
     _restore_stj_ementas(out_conn, home)
     rebuild_decision_index(out_conn)
     out_conn.commit()
@@ -414,12 +439,10 @@ def export_snapshot(
     else:
         # Apenas referências: texto de extract + hash + URL
         for h in hashes:
-            row = conn.execute(
+            row = next((r for r in conn.execute(
                 "SELECT c.url, c.final_url, e.text_sha256, e.parser_version "
                 "FROM capture c LEFT JOIN extract e ON e.capture_id=c.id "
-                "WHERE c.sha256=? LIMIT 1",
-                (h,),
-            ).fetchone()
+                "WHERE c.sha256=?", (h,)) if not _ref_vetada(r[0], r[1])), None)  # 0106: nunca referência a recibo `/api/`
             if row is None:
                 continue
             blob_refs.append(
@@ -767,6 +790,10 @@ def _merge_attach(live_db: Path, snap_db: Path) -> list:
         if conn.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("snapshot_relacoes_invalidas")
         _conferir_vinculos_assistidos(conn, "main")
+        # 0106, item 3: a marca de recibo em caminho vetado não viaja no snapshot; é recalculada pela regra da migração 022
+        # sobre todo o acervo (inclusive o que acabou de entrar), então a decisão não volta a `verified` pela importação.
+        from importlib import import_module
+        import_module("freoa_verifica.store.migrations.022_caminho_vetado").marcar_recibos(conn)
         from freoa_verifica.rotulos import corrigir_rotulos
         corrigir_rotulos(conn)
         if substituir:
@@ -1330,4 +1357,30 @@ def snapshot_info(svc: Any, origem: str | Path | None = None) -> dict[str, Any]:
     manifest_path = origem / "MANIFEST.json"
     if not manifest_path.is_file():
         return {"status": "erro", "motivo": "manifesto_ausente"}
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if isinstance(manifest, dict) and isinstance(manifest.get("blob_refs"), list):
+        # 0106: pacote anterior pode trazer referência de recibo `/api/` (decidível pela própria URL da referência)
+        refs = manifest["blob_refs"]
+        bons = [r for r in refs if not (isinstance(r, dict) and _ref_vetada(r.get("url"), r.get("final_url")))]
+        ficam = {r.get("sha256") for r in bons if isinstance(r, dict)}
+        caiu = {r.get("sha256") for r in refs if r not in bons and isinstance(r, dict)} - ficam
+        manifest["blob_refs"] = bons
+        if isinstance(manifest.get("hashes_blobs"), list):
+            manifest["hashes_blobs"] = [h for h in manifest["hashes_blobs"] if h not in caiu]
+        if isinstance(manifest.get("blob_sha256"), dict):
+            manifest["blob_sha256"] = {k: v for k, v in manifest["blob_sha256"].items() if k not in caiu}
+    if isinstance(manifest, dict) and "parser_version_por_capture" in manifest:
+        # 0106: pacote de versão anterior pode trazer ID de recibo `/api/`; o filtro vale na leitura, pelo banco do pacote
+        try:
+            c = sqlite3.connect(_safe_file(origem, manifest.get("db_arquivo")).resolve().as_uri() + "?mode=ro", uri=True)
+            try:
+                filtrado = _sem_recibo_vetado(c, dict(manifest["parser_version_por_capture"]))
+                if filtrado is None:
+                    manifest.pop("parser_version_por_capture")
+                else:
+                    manifest["parser_version_por_capture"] = filtrado
+            finally:
+                c.close()
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            manifest.pop("parser_version_por_capture")
+    return manifest
