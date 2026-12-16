@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import importlib
 import csv
 import io
 import json
 import hashlib
 import re
 import sqlite3
+import stat as stat_mod
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,8 +31,9 @@ from freoa_verifica.connectors.base import (
 from freoa_verifica.authority import normalize_species
 from freoa_verifica.connectors.guarda import BLOQUEIAM_A_FONTE
 from freoa_verifica.connectors.httputil import connector_fetch
-from freoa_verifica.connectors.stj_portal import listar_recursos, novo_portao, recusar_api, url_do_conjunto
+from freoa_verifica.connectors.stj_portal import ROBOTS_VETA_API, listar_recursos, novo_portao, recusar_api, url_do_conjunto
 from freoa_verifica.identidade_http import UA_POR_CONECTOR
+from freoa_verifica.temporal import data_iso_valida
 from freoa_verifica.texto_resposta import texto_do_response
 from freoa_verifica.transport import Response
 
@@ -134,6 +137,7 @@ _ESPELHOS = (
 _INTEGRAS = "integras-de-decisoes-terminativas-e-acordaos-do-diario-da-justica"
 _PRECEDENTES = "precedentes-qualificados"
 
+_em_api_migracao = importlib.import_module("freoa_verifica.store.migrations.022_caminho_vetado")._em_api
 _JSON_MIMES = frozenset(
     {
         "application/json",
@@ -156,6 +160,11 @@ _SQL_PAGINA_PREFIXO = (
     "\n                FROM fts_stj WHERE "
 )
 _SQL_PAGINA_SUFIXO = " LIMIT ?\n                "
+
+
+def _classe_do_item(item: dict) -> str:
+    """Classe do documento, pelo MESMO critério do parser e da listagem: `siglaClasse` e, na falta, `descricaoClasse`."""
+    return str(item.get("siglaClasse") or "").strip() or str(item.get("descricaoClasse") or "").strip()
 
 
 @register
@@ -341,11 +350,9 @@ class StjConnector(Connector):
         if not self.db_path.is_file():
             raise Unavailable("stj_indice_local_ausente")
         limite = int(filtros.get("limite") or 10)
-        conn = sqlite3.connect(str(self.db_path))
-        try:
-            conn.row_factory = sqlite3.Row
+        with self._ler_indice() as (conn, livre):
             conn.create_function("fv_dia", 1, _dia_iso, deterministic=True)
-            where, params = "fts_stj MATCH ?", [_fts_query(q)]
+            where, params = "fts_stj MATCH ? AND " + livre, [_fts_query(q)]
             for dia, op in ((filtros.get("desde"), ">="), (filtros.get("ate"), "<=")):
                 if dia:
                     where += f" AND fv_dia(decision_date) {op} ?"
@@ -356,12 +363,7 @@ class StjConnector(Connector):
             if n == 0:
                 return CandidateList([], total=0, total_exato=True)
             sql = _SQL_PAGINA_PREFIXO + where + _SQL_PAGINA_SUFIXO  # noqa: S608 (where: fragmentos constantes e placeholders)
-            rows = conn.execute(
-                sql,
-                (*params, limite),
-            ).fetchall()
-        finally:
-            conn.close()
+            rows = conn.execute(sql, (*params, limite)).fetchall()
         out: list[Candidate] = []
         for row in rows:
             meta = json.loads(row["payload"]) if row["payload"] else {}
@@ -377,60 +379,139 @@ class StjConnector(Connector):
             )
         return CandidateList(out, total=n, total_exato=True)  # COUNT do índice local
 
-    def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
-        if isinstance(key, dict) and key.get('classe') and key.get('numero'):
-            if not self.db_path.is_file():
-                raise Unavailable('stj_indice_local_ausente')
-            conn = sqlite3.connect(str(self.db_path))
+    def _indice_existe(self) -> bool:
+        """Índice local presente? Ausência efetiva (`FileNotFoundError`) é `False`; componente do caminho que não é diretório (ENOTDIR) não é ausência; falha de acesso
+        (EIO, ELOOP, permissão) ou tipo inesperado (diretório no lugar do arquivo) é indisponibilidade controlada.
+        O Windows responde `FileNotFoundError` (e não ENOTDIR) quando um componente do caminho é arquivo comum: nesse caso sobe-se
+        até o primeiro ancestral existente, que precisa ser diretório (senão o índice não está ausente, está ilegível). Link
+        simbólico quebrado, no próprio índice ou num ancestral, também é ilegível (não se prova que o índice não esteja do outro
+        lado dele)."""
+        try:
+            st = self.db_path.stat()
+        except FileNotFoundError:
+            return self._ausencia_provada()
+        except OSError as exc:
+            raise Unavailable('stj_indice_ilegivel') from exc
+        if not stat_mod.S_ISREG(st.st_mode):
+            raise Unavailable('stj_indice_ilegivel')
+        return True
+
+    def _ausencia_provada(self) -> bool:
+        """`False` (índice ausente) se nem o índice existe como link e o primeiro ancestral existente é um diretório;
+        `Unavailable` se não é, se não se pôde examiná-lo ou se não há ancestral existente. A sequência `Path.parents` é finita e
+        termina na âncora do caminho ou em `.`."""
+        for nivel in (self.db_path, *self.db_path.parents):
             try:
-                rows = conn.execute('SELECT payload FROM fts_stj').fetchall()
+                st = nivel.stat()
+            except FileNotFoundError:
+                try:
+                    nivel.lstat()
+                except FileNotFoundError:
+                    continue  # nem o link existe: sobe mais um nível
+                except OSError as exc:
+                    raise Unavailable('stj_indice_ilegivel') from exc
+                raise Unavailable('stj_indice_ilegivel')  # link simbólico quebrado
+            except OSError as exc:
+                raise Unavailable('stj_indice_ilegivel') from exc
+            if nivel == self.db_path or not stat_mod.S_ISDIR(st.st_mode):  # o índice surgiu entre as duas leituras: não se afirma ausência
+                raise Unavailable('stj_indice_ilegivel')
+            return False
+        raise Unavailable('stj_indice_ilegivel')
+
+    def _espelhos(self, key: dict) -> tuple[list[str], int, bool, list[tuple[str, str, str]]]:
+        """Índice local, sem rede: (acertos permitidos da classe completa e do número, espelhos ocultos por veto,
+        UF divergente)."""
+        if not self._indice_existe():
+            raise Unavailable('stj_indice_local_ausente')
+        try:
+            with self._ler_indice() as (conn, livre):
+                # Os espelhos de obtenção vetada (0106) saem do candidato e dos acertos, mas contam como multiplicidade
+                # conhecida: a listagem que os ocultou não é completa e não prova a unicidade (0112).
+                rows = conn.execute('SELECT payload, (' + livre + ') AS livre FROM fts_stj').fetchall()  # noqa: S608
                 hits = []
+                ocultos = 0
                 uf_divergente = False
+                ocultos_dados: list[tuple[str, str, str]] = []  # (id, UF, data ISO) só para a colisão datada, nunca exposto
                 for row in rows:
                     item = json.loads(row[0])
-                    cls = classe_chave(str(item.get('siglaClasse') or ''))
-                    num = re.sub(r'\D','',str(item.get('numeroProcesso') or ''))
-                    requested = re.sub(r'\D','',str(key['numero']))
+                    if not isinstance(item, dict):
+                        raise ValueError('payload')
+                    if not (classe_chave(_classe_do_item(item)) == classe_chave(str(key['classe']))
+                            and re.sub(r'\D', '', str(item.get('numeroProcesso') or '')) == re.sub(r'\D', '', str(key['numero']))):
+                        continue
+                    if not row[1]:
+                        ocultos += 1
+                        ocultos_dados.append((str(item.get('id') or item.get('numeroDocumento')),
+                                              str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper(),
+                                              data_iso_valida(item.get('dataDecisao')) or ''))
+                        continue
                     uf = str(item.get('siglaUF') or item.get('siglaUf') or item.get('uf') or '').upper()
                     # A listagem conta todos os espelhos da classe e do número (o número é nacional): UF divergente
                     # é conflito de dado, não prova de unicidade. O candidato só sai se o espelho é único e a UF
                     # citada não diverge (UF ausente no espelho não exclui).
-                    if cls == classe_chave(str(key['classe'])) and num == requested:
-                        hits.append(str(item.get('id') or item.get('numeroDocumento')))
-                        if key.get('uf') and uf and uf != str(key['uf']).upper():
-                            uf_divergente = True
-                # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
-                # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
-                if listagem is not None:
-                    listagem.update(acertos=list(hits), completa=True)
-                if len(hits) != 1 or uf_divergente:
-                    return None
-                key = hits[0]
-            finally:
-                conn.close()
+                    hits.append(str(item.get('id') or item.get('numeroDocumento')))
+                    if key.get('uf') and uf and uf != str(key['uf']).upper():
+                        uf_divergente = True
+        except (sqlite3.Error, ValueError, TypeError, AttributeError) as exc:
+            # índice presente que não se consegue ler: indisponibilidade controlada (distinta do arquivo ausente)
+            raise Unavailable('stj_indice_ilegivel') from exc
+        return hits, ocultos, uf_divergente, ocultos_dados
+
+    def conferir_indice(self, key: dict) -> dict:
+        """Listagem do índice local pela classe e o número (offline): `acertos`, `ocultos` e `completa`."""
+        hits, ocultos, _, _ = self._espelhos(key)
+        return {'acertos': list(hits), 'ocultos': ocultos, 'completa': not ocultos}
+
+    def colide_oculto(self, key: dict, data: str, ignorar: Any = None) -> bool:
+        """Offline: algum espelho oculto por veto (0106) da classe e do número, de UF compatível e de mesma data ou sem data
+        (não distinguível), que não seja o documento `ignorar`? Só o indicador: nada do espelho oculto sai daqui."""
+        _, _, _, ocultos = self._espelhos(key)
+        uf = str(key.get('uf') or '').upper()
+        ignorados = {str(i) for i in ([ignorar] if isinstance(ignorar, str) else (ignorar or ()))}
+        return any(i not in ignorados and (not uf or not u or u == uf) and (not d or d == data) for i, u, d in ocultos)
+
+    def resolve(self, key: Any, listagem: dict | None = None) -> Candidate | None:
+        if isinstance(key, dict) and key.get('classe') and key.get('numero'):
+            hits, ocultos, uf_divergente, _ = self._espelhos(key)
+            # Todas as correspondências da classe completa e do número vão na `listagem` da chamada: o serviço
+            # indexa todas quando há mais de uma, e só a correspondência única prova a unicidade.
+            if listagem is not None:
+                # `documento`: identificador documental do único acerto, fixado ANTES da resolução individual
+                listagem.update(acertos=list(hits), ocultos=ocultos, completa=not ocultos,
+                                documento=hits[0] if len(hits) == 1 else None)
+            if len(hits) != 1 or uf_divergente:
+                return None
+            key = {'documento': hits[0]}
+        if isinstance(key, dict) and key.get('documento'):
+            documento = str(key['documento'])  # acerto documental da listagem: só a chave do índice, nunca `numeroRegistro`
+            key = documento
         elif isinstance(key, dict):
+            documento = None
             key = key.get("numeroRegistro") or key.get("key")
+        else:
+            documento = None
         if not key:
             return None
-        if not self.db_path.is_file():
+        if not self._indice_existe():
             return Candidate(
                 source_id=self.id,
                 key=str(key),
                 title=str(key),
                 metadata={"reuse_policy": "CC BY — atribuição ao STJ Dados Abertos"},
             )
-        conn = sqlite3.connect(str(self.db_path))
         try:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT key, title, ementa, payload FROM fts_stj WHERE key = ? OR json_extract(payload,'$.numeroRegistro') = ?",
-                (str(key), str(key)),
-            ).fetchone()
-        finally:
-            conn.close()
-        if not row:
-            return None
-        meta = json.loads(row["payload"]) if row["payload"] else {}
+            with self._ler_indice() as (conn, livre):
+                row = conn.execute(
+                    "SELECT key, title, ementa, payload FROM fts_stj WHERE "  # noqa: S608
+                    + ("key = ?" if documento else "(key = ? OR json_extract(payload,'$.numeroRegistro') = ?)")
+                    + " AND " + livre, (str(key),) if documento else (str(key), str(key))).fetchone()
+            if not row:
+                return None
+            meta = json.loads(row["payload"]) if row["payload"] else {}
+            if not isinstance(meta, dict):
+                raise ValueError("payload")
+        except (sqlite3.Error, ValueError, TypeError) as exc:
+            raise Unavailable("stj_indice_ilegivel") from exc
         meta["reuse_policy"] = "CC BY — atribuição ao STJ Dados Abertos"
         return Candidate(
             source_id=self.id,
@@ -448,6 +529,7 @@ class StjConnector(Connector):
                 raise Unavailable("stj_hash_recurso_invalido")
             url = meta["_resource_url"]
             recusar_api(url)  # 0106: URL vetada do índice nunca vira recibo, nem pelo cache nem pelo disco
+            self._conferir_obtencao(digest, meta.get("_resource_fetched_at"), url)  # candidato anterior à marca, antes do cache
             ult = self._last_resource
             if (ult is not None and ult.sha256 == digest and ult.url == url
                     and ult.fetched_at == meta["_resource_fetched_at"]):  # obtenção = SHA + URL + instante
@@ -531,7 +613,7 @@ class StjConnector(Connector):
             publication_date=item.get("dataPublicacao"),
             rapporteur=item.get("ministroRelator"),
             organ=item.get("nomeOrgaoJulgador"),
-            class_name=item.get("siglaClasse") or item.get("descricaoClasse"),
+            class_name=_classe_do_item(item) or None,
             metadata={
                 "reuse_policy": "CC BY — atribuição ao STJ Dados Abertos",
                 "proceeding": item.get("numeroRegistro") or item.get("numeroProcesso"),
@@ -628,8 +710,8 @@ class StjConnector(Connector):
                     saved_ok = bool(saved and saved["status"] == "capturado"
                                     and self._bytes_ok(saved_info.get("sha256")))
                     if (saved_ok and not forcar and _meta_confere(saved_info.get("meta", {}), meta_recurso)
-                            and saved_info.get("url") in (None, url)):
-                        continue  # checkpoint preservado: URL, hash e bytes conferem
+                            and saved_info.get("url") in (None, url) and self._visivel(saved_info)):
+                        continue  # checkpoint preservado: URL, hash e bytes conferem e o índice mostra o recurso
                     novo_ok, novo_rev, tentativa = agora.isoformat(), agora.isoformat(), agora.isoformat()
                     try:
                         resp = None
@@ -641,7 +723,8 @@ class StjConnector(Connector):
                                     continue
                                 cached_body = self._bytes_ok(info.get("sha256"))
                                 receipt = self.sync_state.conn.execute(
-                                    "SELECT fetched_at FROM capture WHERE sha256=? AND url=? ORDER BY fetched_at LIMIT 1",
+                                    "SELECT fetched_at FROM capture WHERE sha256=? AND url=? "
+                                    "AND id NOT IN (SELECT capture_id FROM capture_marca) ORDER BY fetched_at LIMIT 1",
                                     (info["sha256"], url)).fetchone() if cached_body else None
                                 if receipt:
                                     resp = Response(url, url, 200, {"content-type": "application/json"}, cached_body,
@@ -660,7 +743,7 @@ class StjConnector(Connector):
                         (self.resource_dir / (resp.sha256 + ".json")).write_bytes(resp.body)
                         selo = {"meta": meta_recurso, "ultima_tentativa": tentativa,
                                 "ultima_captura_ok": novo_ok, "revalidado_em": novo_rev}
-                        if saved_ok and saved_info.get("sha256") == resp.sha256:
+                        if saved_ok and saved_info.get("sha256") == resp.sha256 and self._visivel(saved_info):
                             # Mesmo conteúdo: só carimba a revalidação, sem reprocessar registros.
                             if self.sync_state:
                                 self.sync_state.set("stj_resource", checkpoint, "capturado",
@@ -720,6 +803,68 @@ class StjConnector(Connector):
             (f"resource:{rid}:%",)).fetchall()
         return [{"chave": r[0], "status": r[1], "updated_at": r[2],
                  "info": json.loads(r[3]) if r[3] else {}} for r in rows]
+
+    @contextlib.contextmanager
+    def _ler_indice(self):
+        """Leitura do índice SEM obtenção vetada (0106, item 3): o índice e o banco do home (ao lado) abrem só para leitura e o
+        filtro vale antes de COUNT e LIMIT. Obtenção (bytes + instante) vetada = recibo cuja URL inicial ou final é `/api/`
+        (a MESMA regra `_em_api` da migração 022, registrada como função SQL: pré e pós-022 iguais) e nenhum recibo permitido
+        com a URL da linha do índice. Erro ao consultar a proveniência é `unavailable`. Entrega (conexão, fragmento SQL `livre`)."""
+        conn = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        livre = "1"
+        banco = self.db_path.parent / "verifica.sqlite3"
+        try:
+            conn.create_function("fv_em_api", 1, _em_api_migracao, deterministic=True)
+            # Linha cuja PRÓPRIA URL de recurso é `/api/` é vetada, com ou sem recibo correspondente.
+            livre = "NOT fv_em_api(json_extract(fts_stj.payload,'$._resource_url'))"
+            if banco.is_file():
+                try:
+                    conn.execute("ATTACH DATABASE ? AS h", (banco.resolve().as_uri() + "?mode=ro",))
+                except sqlite3.Error as exc:
+                    raise Unavailable("stj_proveniencia_indisponivel") from exc
+                url_linha = "json_extract(fts_stj.payload,'$._resource_url')"
+                livre = (livre + " AND NOT EXISTS (SELECT 1 FROM h.capture c WHERE c.sha256=json_extract(fts_stj.payload,'$._resource_sha256') "  # noqa: S608
+                         "AND c.fetched_at=json_extract(fts_stj.payload,'$._resource_fetched_at') "
+                         "AND (fv_em_api(c.url) OR fv_em_api(c.final_url)) "
+                         "AND NOT EXISTS (SELECT 1 FROM h.capture p WHERE p.sha256=c.sha256 AND p.fetched_at=c.fetched_at "
+                         "AND NOT (fv_em_api(p.url) OR fv_em_api(p.final_url)) "
+                         f"AND (p.url={url_linha} OR p.final_url={url_linha})))")
+            try:
+                yield conn, livre
+            except sqlite3.Error as exc:
+                if str(exc) in ("no such table: fts_stj", "no such table: main.fts_stj"):  # índice ainda sem a tabela: quem chamou decide (vazio)
+                    raise
+                raise Unavailable("stj_proveniencia_indisponivel") from exc
+        finally:
+            conn.close()
+
+    def _conferir_obtencao(self, sha: str, quando: str | None, url: str) -> None:
+        """Obtenção (bytes + instante) com recibo `/api/` só é lida se houver recibo PERMITIDO dos mesmos bytes e instante cuja URL
+        (inicial ou final) seja a do recurso no índice; senão `Unavailable`."""
+        banco = self.db_path.parent / "verifica.sqlite3"
+        if not (quando and banco.is_file()):
+            return
+        try:
+            c = sqlite3.connect(banco.resolve().as_uri() + "?mode=ro", uri=True)
+            try:
+                recibos = c.execute("SELECT url, final_url FROM capture WHERE sha256=? AND fetched_at=?", (sha, quando)).fetchall()
+            finally:
+                c.close()
+        except sqlite3.Error as exc:
+            raise Unavailable("stj_proveniencia_indisponivel") from exc
+        marcado = lambda r: _em_api_migracao(r[0]) or _em_api_migracao(r[1])  # noqa: E731
+        if any(marcado(r) for r in recibos) and not any(not marcado(r) and url in (r[0], r[1]) for r in recibos):
+            raise Unavailable(ROBOTS_VETA_API)
+
+    def _visivel(self, info: dict[str, Any]) -> bool:
+        """O índice ainda mostra entrada dos bytes deste checkpoint (a leitura filtra a obtenção vetada)? Recurso vazio vale; sem
+        arquivo de índice o checkpoint decide. Erro de consulta propaga (nunca aceita o checkpoint às cegas)."""
+        if info.get("n") == 0 or not self.db_path.is_file():
+            return True
+        with self._ler_indice() as (conn, livre):
+            return conn.execute("SELECT 1 FROM fts_stj WHERE json_extract(payload,'$._resource_sha256')=? AND "  # noqa: S608
+                                + livre + " LIMIT 1", (info.get("sha256"),)).fetchone() is not None
 
     def _bytes_ok(self, sha: str | None) -> bytes | None:
         """Bytes capturados por sha256, se o arquivo local existe e confere."""
@@ -795,15 +940,13 @@ class StjConnector(Connector):
     def _count(self, estrito: bool = False) -> int:
         """Linhas do índice. `estrito` (health): erro de leitura do índice propaga, em vez de virar zero e disparar download;
         só a ausência da própria `fts_stj` (índice ainda não criado) conta como vazio."""
-        conn = sqlite3.connect(str(self.db_path))
         try:
-            return int(conn.execute("SELECT COUNT(*) FROM fts_stj").fetchone()[0])
+            with self._ler_indice() as (conn, livre):
+                return int(conn.execute("SELECT COUNT(*) FROM fts_stj WHERE " + livre).fetchone()[0])  # noqa: S608
         except sqlite3.Error as exc:
             if estrito and str(exc) not in ("no such table: fts_stj", "no such table: main.fts_stj"):
                 raise
             return 0
-        finally:
-            conn.close()
 
 
 # tipoPrecedente do CSV -> (classe, espécie). Só Tema (repetitivo) e IAC; Controvérsia/SIRDR/PUIL ficam fora.

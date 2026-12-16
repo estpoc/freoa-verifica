@@ -680,7 +680,7 @@ def test_c10_leitura_concorrente_bloqueia_operacao_exclusiva(verifica_populada):
     svc, _, _ = verifica_populada
     rid = _registro_novo(svc)
     dentro, sair = threading.Event(), threading.Event()
-    real = registro.hmac_entrada
+    real = registro.chave_da_conexao  # a chave é lida uma vez por operação, no primeiro HMAC
 
     def pausado(*a, **k):
         dentro.set()  # a leitura do registro já está em curso (depois da consulta SQL)
@@ -689,7 +689,7 @@ def test_c10_leitura_concorrente_bloqueia_operacao_exclusiva(verifica_populada):
 
     resultado: dict = {}
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(registro, "hmac_entrada", pausado)
+        m.setattr(registro, "chave_da_conexao", pausado)
         t = threading.Thread(target=lambda: resultado.update(r=svc.obter_registro(rid)))
         t.start()
         try:

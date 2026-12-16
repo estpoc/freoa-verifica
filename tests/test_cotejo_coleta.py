@@ -328,7 +328,8 @@ def test_migracao_preserva_dados_check_e_idempotencia(tmp_path, monkeypatch):
     conn.execute("INSERT INTO source(id,authority,profile,hosts_json) VALUES ('prova','x','p','[]')")
     conn.commit()
     antes = foto(conn)
-    monkeypatch.setattr(db, "_migration_files", original)
+    # só até a 021: migrações posteriores (022 do 0106) criam tabelas próprias e não são objeto deste teste
+    monkeypatch.setattr(db, "_migration_files", lambda: [(n, s) for n, s in original() if n <= 21])
     db.apply_migrations(conn)
     db.apply_migrations(conn)
     assert foto(conn) == antes
