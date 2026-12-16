@@ -141,10 +141,26 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
      comprovado prevalece. Em `completo`, falha na leitura do histórico antes dessa comprovação torna a conferência indisponível.
    - Em `completo`, toda evidência da confirmação de decisão precisa ter recibo existente e não vetado. Em `sem_conteudo`, todo
      compromisso precisa casar com um recibo não vetado (`url` ou `final_url`). Se nenhum veto foi comprovado, a conferência de uma
-     identidade `verified` com código de confirmação de decisão fica indisponível quando texto, vigência ou suporte têm estado
-     diferente de `not_assessed`, inclusive ausente ou ilegível. Para `DECISAO_CONFIRMADA_NA_CAPTURA`, exige-se ainda exatamente um
-     compromisso distinto. O veto comprovado prevalece. Todos os produtores ordinários (STF, DataJud, TCU, CVM, STJ e TJs, por
-     `_decisao_para_verificacao`) gravam `not_assessed` nas três dimensões, e `DECISAO_CONFIRMADA_NA_CAPTURA` traz uma só evidência.
+     identidade `verified` reconhecida por `_confirma_decisao` só pode confirmar na forma canônica abaixo; campo ausente,
+     ilegível ou de outro tipo torna a conferência indisponível, nunca exceção. O veto comprovado prevalece sobre a recusa
+     da forma, examinada antes da varredura dos recibos permitidos:
+     - `identity.reason_code`: `DECISAO_CONFIRMADA_NA_CAPTURA` (exatamente um compromisso) ou
+       `PROCESSO_CONFIRMADO_MAIS_DE_UM_REGISTRO` (um ou mais compromissos).
+     - `text`: `not_assessed`, com `SEM_TRECHO` se `request_json.trecho_sha256` é nulo ou igual ao HMAC do trecho vazio;
+       com `CONFRONTO_DE_DECISAO_NAO_REALIZADO` se é outro texto. Chave ausente, tipo diferente, requisição ilegível ou HMAC
+       indisponível não permitem confirmação.
+     - `temporal`: `not_assessed` / `NAO_APLICAVEL_A_DECISAO`; `support`: `not_assessed` / `SUPPORT_NOT_ASSESSED`.
+     - Cada dimensão é objeto com exatamente `status` e `reason_code`. As chaves do resultado estão contidas em
+       `registro`, `identity`, `text`, `temporal`, `support`, `algo_versions`; `registro` é `sem_conteudo`.
+     A constante vizinha de `_CONFIRMACOES_DE_DECISAO` espelha `_decisao_para_verificacao`, com teste de ligação ao produtor.
+     `completo`, acervo sem marca e identidade que não é confirmação de decisão conservam suas regras.
+     Nessa confirmação em `sem_conteudo`, requisição JSON ilegível ou não objeto e dimensão não objeto não
+     encerram a leitura como `ESTRUTURA_INVALIDA`: a autenticação usa a linha original, seguida da busca do veto
+     e da recusa canônica. A validação das demais colunas permanece obrigatória; MAC incorreto continua recusado
+     antes da conferência. Dimensão não objeto é exposta sem status nem motivo; requisição ilegível, como objeto
+     vazio, sem presumir ausência de trecho. O resultado original é conservado para a conferência da forma.
+     Esse adiamento exige tipo SQLite textual nas duas colunas JSON originais: BLOB, mesmo contendo JSON
+     decodificável, permanece `ESTRUTURA_INVALIDA`, antes da montagem do MAC e sem normalização de tipo.
    - A recoleta permitida que substitui o último vínculo vetado libera a decisão para uma nova verificação. O registro apoiado
      diretamente em recibo marcado segue invalidado. Se o recibo do registro era permitido e o veto vinha de outro vínculo, a
      confirmação histórica pode voltar após a recoleta completa.
@@ -166,8 +182,9 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
 - **Formato legado de `sem_conteudo`.** O registro não guarda a dimensão de cada compromisso. Um registro forjado pode ter
   `request_json`, `result_json` e compromissos idênticos aos de um legítimo e continuar `verified`. Os testes demonstram essa
   identidade nas cinco posições de evidência examinadas. Recusar indistintamente esses registros também atingiria confirmações
-  legítimas do STF e do DataJud. A conferência recusa os dois formatos descritos no item 8, mas não valida todas as combinações
-  possíveis dos demais campos do registro.
+  legítimas do STF e do DataJud. A conferência exige a forma canônica do item 8, mas não valida o valor de `algo_versions`
+  nem os valores dos hashes da requisição (variam legitimamente por versão e consulta e não carregam estado). A comparação
+  do compromisso do trecho com o HMAC vazio serve apenas para escolher o motivo de texto; não valida o conteúdo consultado.
 - **Cobertura.** Em `sem_conteudo`, havendo marca no acervo, confirmação de decisão em formato misto ou com compromisso não
   demonstrado fica `unknown`. Se a fonte permitida nunca
   trouxer a data de um julgado, ele pode ficar vetado por tempo indeterminado: perda de cobertura, sem confirmação indevida.
