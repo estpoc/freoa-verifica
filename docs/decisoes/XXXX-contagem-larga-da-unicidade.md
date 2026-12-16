@@ -1,59 +1,44 @@
 # XXXX — Contagem larga da unicidade do julgado
 
-Data: 16/12/2026. Regra determinada pelo Fable na task unic, com a correção de
-`tunicuf` prevalecendo sobre `t149lf`. Antecede a task num.
+Data: 16/12/2026. Regra determinada pelo Fable na task unicr2, substituindo a regra anterior.
 
 ## Problema e crédito
 
-Os filtros de seleção de evidência podiam ocultar outro julgado conhecido e permitir
-confirmar um julgado singular. Estevão reproduziu o defeito no PR #149 em 16/12/2026:
-20 casos, com UF divergente, tabulação no número e classe por extenso, nas duas
-políticas de registro, online e offline, inclusive com prova anterior. A parametrização
-original foi preservada no teste novo, com asserções fortalecidas e exercício de MCP e REST.
-Na base deste trabalho, 14 casos confirmavam indevidamente; 6 recusavam por offline.
+Estevão reproduziu o defeito no PR #149 em 16/12/2026: 20 casos com UF divergente,
+tabulação no número e classe por extenso, nas duas políticas de registro, online e offline,
+inclusive com prova anterior. A parametrização original permanece no teste, com crédito
+no docstring e exercício das interfaces Python, MCP e REST.
 
-## Regra
+## Regra normativa
 
-1. S é a seleção atual de `_decision_evidence_rows`, com todos os filtros preservados,
-   inclusive UF. L contém S e só serve para negar unicidade; nunca seleciona ou fornece
-   evidência. Implementa-se L menos S em auxiliar separado.
-2. A regra alcança apenas as chaves em que `_exige_prova_unicidade(key, None)` é
-   verdadeiro: STJ fora de súmula e tema, CVM e TCU sem colegiado, com e sem data.
-3. Além de S, L inclui decisões confirmadas do mesmo tribunal, vetadas ou não,
-   com `official_id` igual ao número citado ou número coincidente. Comparam-se dígitos,
-   ignorando separadores e zeros à esquerda do número inteiro. Letras só excluem se
-   presentes e diferentes nos dois números, sem caixa. Assim, no STJ e no TCU a
-   comparação equivale a só dígitos; na CVM, SP2014/1234 não coincide com RJ2014/1234,
-   mas 2014/1234 coincide. Zeros internos não são normalizados.
-4. Classe só exclui quando casa por inteiro com `_DECISION_CLASSES` e a
-   `classe_chave` difere. Classe vazia, nula, por extenso ou indeterminável conta.
-   Ano só exclui com data válida de outro ano; órgão só exclui se gravado e diferente.
-   UF nunca exclui de L: número do STJ é nacional e divergência é conflito de dado,
-   conforme o conector STJ e a decisão 0112, item 2. S continua filtrando UF.
-5. Sem data e com L menos S não vazio, não se lê nem grava prova e não há confirmação
-   singular. S singular recusa imediatamente, sem consultar a fonte; S vazio offline
-   também recusa. S vazio online consulta a fonte e repete a checagem após a recoleta,
-   antes de gravar prova. Retorno interno: `unknown`, `UNICIDADE_NAO_DEMONSTRADA`,
-   motivo `julgado_local_fora_da_selecao`, com precedência sobre `offline`.
-   Material contém S e excedentes não vetados, sem evidência de confirmação.
-6. Com data, excedente com mesma data ou sem data válida colide, pelo mesmo ramo de
-   recusa já usado para vetados. Data válida diferente não colide. UF não afasta colisão.
-7. S múltiplo mantém `processo_confirmado`. Provas e recibos anteriores ficam intactos;
-   a mudança impede seu uso quando há multiplicidade conhecida.
-8. Sem migração ou índice novo. A consulta percorre decisões confirmadas do tribunal;
-   a medição com 100 mil decisões fica no relatório da task.
+1. **Dois conjuntos.** A seleção S é o que `_decision_evidence_rows` escolhe, com os filtros inalterados, inclusive o da UF. A contagem L é mais larga e só serve para negar a unicidade; nunca seleciona nem fornece evidência. E = L∖S é o excedente: Ev são os de vínculo vetado (`_decisao_vetada`), En os demais.
+2. **Alcance.** Vale onde `_exige_prova_unicidade(key, None)` é verdadeiro (STJ fora de súmula e tema, CVM, TCU sem colegiado), com e sem data. Fora disso nada muda. A busca local por classe e número (`_decision_evidence_rows` chamada fora de `_confirm_decision`) não muda.
+3. **Quem entra em L.** Todo julgado de S, mais toda decisão do mesmo tribunal com `identity_status='confirmed'`, vetada ou não, cujo `official_id` é igual ao número citado ou cujo número coincide com o citado. O número coincide quando os dígitos são iguais, removido tudo o que não é dígito e ignorados os zeros à esquerda, e as letras não divergem: só há divergência quando o número citado e o gravado têm letras e elas diferem, sem caixa. No STJ e no TCU isso equivale a comparar só os dígitos; na CVM, `SP2014/1234` não conta para `RJ2014/1234`, e `2014/1234` conta. Um atributo só exclui de L por divergência positiva:
+   - **Classe:** exclui só se a classe gravada casa por inteiro com `_DECISION_CLASSES` e tem `classe_chave` diferente da citada. Classe vazia, nula, por extenso ou indeterminável conta.
+   - **Ano:** exclui só com data válida de outro ano.
+   - **Órgão:** exclui só com órgão gravado e diferente.
+   - **UF:** nunca exclui (número nacional; UF divergente é conflito de dado, 0112 item 2).
 
-## Limites de implementação e aceite
-
-Fora do alcance do item 2, o comportamento permanece. A gramática, os conectores,
-o formato dos recibos e as regras de seleção não foram alterados.
-
-O montador público `_decisao_para_verificacao`, fora das funções autorizadas, já
-descarta `motivo` nas recusas. O motivo novo é testado no retorno interno;
-Python, MCP e REST recebem status, reason_code e julgados_locais. Expor também
-`motivo` publicamente exige decisão do Fable ampliando o escopo: esta entrega
-não afirma atender esse ponto literal do aceite.
-
-Testes sintéticos em tmp_path, gerados pelos auxiliares existentes, sem rede e sem
-alterar fixtures. Nenhum teste existente é editado. Auditoria D5 independente é
-necessária para promoção; a validação do executor não a substitui.
+   Limite: zeros internos do número não são normalizados.
+4. **Sem data.** A recusa R é `unknown`, `UNICIDADE_NAO_DEMONSTRADA`, motivo interno `julgado_local_fora_da_selecao`, com `julgados_locais` de S e de En, e nada de Ev. Em R não se lê prova, não se grava prova e não sai evidência. As linhas de `meta` ficam intactas.
+   - **4.1 Prova gravada.** Com E não vazio, vetado ou não, a prova gravada não é lida, online ou offline.
+   - **4.2 Antes da fonte.**
+     - S com dois ou mais: regra 6.
+     - E vazio: como hoje.
+     - En não vazio e S de um só: R imediata, sem consulta à fonte, online e offline.
+     - En não vazio, S vazio, offline: R.
+     - En não vazio, S vazio, online: a fonte é consultada como hoje.
+     - Só Ev e S de um só: offline, R (motivo com precedência sobre `offline`); online, a fonte é consultada como hoje, porque a recoleta permitida pode liberar o vetado (0106).
+     - Só Ev e S vazio: nada muda (offline `OBTENCAO_EM_CAMINHO_VETADO`; online consulta).
+   - **4.3 Depois da fonte.** S′ e E′ são recalculados depois da consulta e antes de gravar prova ou confirmar.
+     - Fonte indisponível: `unavailable` como hoje, nunca R.
+     - S′ com dois ou mais: regra 6.
+     - E′ vazio: como hoje.
+     - S′ de um só e E′ não vazio (vetado ou não): R. Nenhuma prova é gravada, ainda que a listagem seja completa e de total 1.
+     - S′ vazio e E′n não vazio: R.
+     - S′ vazio e só E′v: como hoje.
+   - **4.4** As guardas atuais (vetadas de `_decisoes_do_identificador`, `_indice_local_compativel`, confronto do identificador listado) permanecem; a regra só acrescenta.
+5. **Com data.** Quando a seleção datada tem um só julgado, colide o excedente com a mesma data ou sem data válida: mesmo `unknown` do ramo de hoje (motivo `julgado_vetado_nao_distinguivel_pela_data`), sem nada do vetado. Data válida diferente não colide. A UF não afasta a colisão. A checagem do índice (`_colide_no_indice`) permanece.
+6. **Preservado.** S múltiplo segue `processo_confirmado` com as evidências de S, ainda que reste excedente: a afirmação é de mais de um registro, não de unicidade. Recibos e provas em `meta` não são tocados.
+7. **Custo.** Sem migração e sem índice novo. No máximo duas varreduras de L por consulta sem data (uma antes e uma depois da fonte) e uma com data: `_sem_unicidade` recebe o excedente já calculado (parâmetro opcional) em vez de varrer de novo; `_decisao_vetada` só é consultado para as linhas de E. Limite declarado na decisão: a varredura é linear nas decisões confirmadas do tribunal; índice fica para depois da 1.4.0.
+8. **Motivo.** `julgado_local_fora_da_selecao` é interno (retorno de `_confirm_decision`), como os demais motivos de `_sem_unicidade`. A interface pública (Python, MCP, REST) entrega `status`, `reason_code` e `julgados_locais`. Expor motivo é mudança de contrato, fora desta task.
