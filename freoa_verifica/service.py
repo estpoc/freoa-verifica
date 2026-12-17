@@ -3507,6 +3507,39 @@ class Verifica:
         vetadas = [r for r in rows if self._decisao_vetada(r["id"])]  # 0106: ausentes antes de qualquer conferência
         return [r for r in rows if r not in vetadas], vetadas
 
+    def _excedentes_unicidade(self, key, selecionadas):
+        """L menos S (XXXX): só nega unicidade; nunca seleciona evidência. UF não exclui de L."""
+        from .citation import _DECISION_CLASSES, classe_chave
+
+        if not self._exige_prova_unicidade(key, None):
+            return []
+        ids = {r["id"] for r in selecionadas}
+        numero = key.number or ""
+        digitos = re.sub(r"\D", "", numero).lstrip("0")
+        letras = "".join(c for c in numero.casefold() if c.isalpha())
+        extras = []
+        for r in self.conn.execute("SELECT * FROM decision WHERE court=? AND identity_status='confirmed'",
+                                   (key.court.upper(),)):
+            if r["id"] in ids:
+                continue
+            if r["official_id"] != key.number:
+                gravado = r["number"] or ""
+                if not re.search(r"\d", gravado) or re.sub(r"\D", "", gravado).lstrip("0") != digitos:
+                    continue
+                letras_gravadas = "".join(c for c in gravado.casefold() if c.isalpha())
+                if letras and letras_gravadas and letras != letras_gravadas:
+                    continue
+            classe = r["class"] or ""
+            if re.fullmatch(_DECISION_CLASSES, classe, re.I) and classe_chave(classe) != classe_chave(key.class_):
+                continue
+            data = data_iso_valida(r["judgment_date"])
+            if key.year and data and data[:4] != str(key.year):
+                continue
+            if key.organ and r["organ"] and self._organ_key(r["organ"]) != self._organ_key(key.organ):
+                continue
+            extras.append(r)
+        return extras
+
     def _decision_evidence_rows(self, key, judgment_date=None):
         rows, vetadas = self._decisoes_do_identificador(key)
         permitidos = [r["official_id"] for r in rows if data_iso_valida(r["judgment_date"])]  # antes dos filtros de UF e data: individualizados por data VÁLIDA de captura permitida; sem data (ou inválida) não individualiza
@@ -3521,13 +3554,10 @@ class Verifica:
             return "nao_confirmado_no_acervo", {**self._decision_coverage(key.court),
                                                 **({"motivo": "OBTENCAO_EM_CAMINHO_VETADO"} if vetadas else {})}, []
         if judgment_date and len(rows) == 1 and self._exige_prova_unicidade(key, None):
-            # 0106 × 0112: a data dispensa a prova de unicidade, mas só se distingue os julgados CONHECIDOS. Julgado vetado
-            # (ausente) de mesma data, ou sem data (não distinguível), com a mesma classe, número, órgão e UF compatível
-            # ainda conta, esteja em `decision` ou só no índice local do STJ: sem prova de que a citação individualiza
-            # este, e sem expor nada do vetado.
-            colide = any((not key.uf or not v["uf"] or v["uf"].upper() == key.uf.upper())
-                         and (not data_iso_valida(v["judgment_date"]) or data_iso_valida(v["judgment_date"]) == judgment_date)
-                         for v in vetadas)
+            # XXXX: a data só individualiza se nenhum excedente de L tem data igual ou indeterminável.
+            # Inclui vetados e UF divergente, sem expor o vetado; conserva também a checagem do índice (0106 × 0112).
+            colide = any(not data_iso_valida(v["judgment_date"]) or data_iso_valida(v["judgment_date"]) == judgment_date
+                         for v in self._excedentes_unicidade(key, rows))
             colide = colide or self._colide_no_indice(key, judgment_date, permitidos)
             if colide:
                 return "unknown", {"reason_code": "UNICIDADE_NAO_DEMONSTRADA", "motivo": "julgado_vetado_nao_distinguivel_pela_data",
@@ -3685,8 +3715,12 @@ class Verifica:
                         "classe": r["class"], "orgao": r["organ"], "data_julgamento": r["judgment_date"]})
         return out
 
-    def _sem_unicidade(self, key, judgment_date, motivo: str) -> tuple[str, dict]:
+    def _sem_unicidade(self, key, judgment_date, motivo: str, excedentes=None) -> tuple[str, dict]:
         _, _, rows = self._decision_evidence_rows(key, judgment_date)
+        if motivo == "julgado_local_fora_da_selecao":
+            if excedentes is None:
+                excedentes = [r for r in self._excedentes_unicidade(key, rows) if not self._decisao_vetada(r["id"])]
+            rows = rows + excedentes
         return "unknown", {"reason_code": "UNICIDADE_NAO_DEMONSTRADA", "julgados_locais": self._julgados_locais(rows),
                            "motivo": motivo, "escopo": "acervo local; unicidade do julgado não demonstrada"}
 
@@ -3696,6 +3730,10 @@ class Verifica:
         local_unico = status == "encontrada"
         if not exige or status not in ("encontrada", "nao_confirmado_no_acervo"):
             return self._confirm_decision_fonte(key, judgment_date, status, evidence)
+        excedentes = self._excedentes_unicidade(key, rows)
+        nao_vetados = [r for r in excedentes if not self._decisao_vetada(r["id"])]
+        if excedentes and ((nao_vetados and (rows or self._offline())) or (rows and self._offline())):
+            return self._sem_unicidade(key, judgment_date, "julgado_local_fora_da_selecao", nao_vetados)
         if local_unico:
             # 0106 × 0112: julgado do identificador ausente por veto é multiplicidade conhecida: a prova anterior, de
             # quando só havia um, não vale até a recoleta permitida que o devolve (e a nova prova o contaria).
@@ -3703,7 +3741,7 @@ class Verifica:
             # conhecida, mesmo para prova gravada por versão anterior: o índice é local e se consulta offline.
             incompativel = (bool(self._decisoes_do_identificador(key)[1])
                             or not self._indice_local_compativel(key, rows[0]))
-            prova = None if incompativel else self._ler_prova_unicidade(key, rows[0])
+            prova = None if excedentes or incompativel else self._ler_prova_unicidade(key, rows[0])
             if prova:
                 return status, {**evidence, "prova_unicidade": prova}
             if self._offline():
@@ -3714,8 +3752,18 @@ class Verifica:
         status2, ev2 = self._confirm_decision_fonte(key, judgment_date, "nao_confirmado_no_acervo",
                                                     None if local_unico else evidence, consultar_sempre=True,
                                                     listagem=listagem)
+        if status2 == "indisponivel":
+            if not local_unico:
+                return status2, ev2
+            _, mat = self._sem_unicidade(key, judgment_date, "fonte_indisponivel")
+            return status2, {**(ev2 or {}), "julgados_locais": mat["julgados_locais"]}
+        _, _, rows2 = self._decision_evidence_rows(key, judgment_date)
+        excedentes2 = self._excedentes_unicidade(key, rows2) if not self._offline() else excedentes
+        nao_vetados2 = ([r for r in excedentes2 if not self._decisao_vetada(r["id"])]
+                       if not self._offline() else nao_vetados)
+        if len(rows2) <= 1 and excedentes2 and (rows2 or nao_vetados2):
+            return self._sem_unicidade(key, judgment_date, "julgado_local_fora_da_selecao", nao_vetados2)
         if status2 == "encontrada":
-            _, _, rows2 = self._decision_evidence_rows(key, judgment_date)
             fonte_esperada = "cvm_colegiado" if (key.court or "").lower() == "cvm" else (key.court or "").lower()
             # A prova só sai se o julgado confirmado é exatamente o único que a fonte listou (mesmo identificador
             # oficial) e se, depois da recoleta, não há julgado local do identificador ausente por veto.
@@ -3729,9 +3777,6 @@ class Verifica:
             return self._sem_unicidade(key, judgment_date, "listagem_da_fonte_incompleta")
         if not local_unico or status2 in ("processo_confirmado", "inexistente"):
             return status2, ev2
-        if status2 == "indisponivel":
-            _, mat = self._sem_unicidade(key, judgment_date, "fonte_indisponivel")
-            return "indisponivel", {**(ev2 or {}), "julgados_locais": mat["julgados_locais"]}
         return self._sem_unicidade(key, judgment_date, "fonte_nao_individualizou")
 
     def _confirm_decision_fonte(self, key, judgment_date, status, evidence, *, consultar_sempre=False,
