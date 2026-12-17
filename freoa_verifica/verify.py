@@ -1554,6 +1554,10 @@ def populate_from_parsed(
         "INSERT OR IGNORE INTO source(id, authority, profile, hosts_json) VALUES (?,?,?,?)",
         (source_id, work_key.authority, document.profile, "[]"),
     )
+    # Candidato não dá nem troca o rótulo de obra que já existe: os trechos do índice canônico guardam o dela e ficariam sem dono na busca.
+    if fts_alvo == "fts_staging" and conn.execute("SELECT 1 FROM work WHERE jurisdiction='br' AND authority=? AND kind=? AND number=? AND year=?",
+                                                  (work_key.authority, work_key.kind, work_key.number, work_key.year)).fetchone():
+        label = None
     work_id = store_repo.upsert_work(
         conn,
         jurisdiction="br",
@@ -1563,6 +1567,8 @@ def populate_from_parsed(
         year=work_key.year,
         label=label,
     )
+    if label or fts_alvo == "fts_staging":  # ao índice vai o rótulo gravado (a CVM corrige o mojibake); captura canônica sem rótulo segue pelo número
+        label = conn.execute("SELECT label FROM work WHERE id=?", (work_id,)).fetchone()[0]
     if source_id == "camara_legin":
         # IL.3-c (conferência 4): a Câmara nunca recebe recibo genérico do materializador;
         # o modelo vincula-se à captura real já gravada pelo indexador após o preflight.
