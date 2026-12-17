@@ -71,9 +71,13 @@ def expandir_tesauro(query: str) -> tuple[list[str], list[dict]]:
     folded = _fold(query)
     for a, b in tesauro()["pares"]:
         for termo, par in ((a, b), (b, a)):
-            padrao = r'"?(?<!\w)' + re.escape(_fold(termo)) + r'(?!\w)"?'
-            if re.search(padrao, folded) and len(variantes) < 12:
-                variantes.append(re.sub(padrao, lambda _: f'"{par}"', folded, count=1))
+            padrao = r'(?<!\w)' + re.escape(_fold(termo)) + r'(?!\w)'
+            if len(variantes) < 12 and (match := re.search(padrao, folded)):
+                inicio, fim = match.span()
+                # Aspa aberta protege até o fim, como em normalize_fts_query.
+                em_frase = folded.count('"', 0, inicio) % 2 == 1
+                alternativa = par if em_frase else f'"{par}"'
+                variantes.append(folded[:inicio] + alternativa + folded[fim:])
                 usados.append({"termo": termo, "alternativa": par})
     return variantes, usados
 
