@@ -1,12 +1,13 @@
-# XXXX — Recusa do STF ao cliente identificado
+# 0152 — Recusa do STF ao cliente identificado
 
-Data: 16/12/2026 · Versão: 1.4.0 · Emenda aditiva à 0045, item 1 (chaves de `evidencia`); aplica a 0097
+Data: 17/12/2026 · Versão: 1.4.0 · Emenda aditiva à 0045, item 1 (chaves de `evidencia`); aplica a 0097
 
 ## Contexto
 
 - 15/12/2026, no CI: `portal.stf.jus.br` respondeu HTTP 403 ao cliente identificado em `/processos/`.
 - 16/12/2026, execução local: mesma resposta.
-- V2 diurna (a partir de 17/12/2026): **pendente**. Esta decisão não registra resultado de V2; o supervisor acrescenta a data e o JSON da V2 na numeração, se ela repetir `http_403` / `recusa_identificado`.
+- 17/12/2026, 11h12 (Brasília), V2 diurna, uma requisição, máquina habitual: recusa também em horário comercial, o que enfraquece a hipótese de janela noturna. Resultado: `{"ok": false, "reason": "http_403", "categoria": "recusa_identificado", "evidencia": {"status": 403, "url": "https://portal.stf.jus.br/processos/listarProcessos.asp?classe=ADI&numeroProcesso=7000"}}`.
+  Alcance: uma só rota (`/processos/listarProcessos.asp`). Não prova recusa nas súmulas nem em `sistemas.stf.jus.br`, nem barreira permanente.
 
 Pela 0097, a ferramenta não contorna a recusa.
 
@@ -31,7 +32,7 @@ Pela 0097, a ferramenta não contorna a recusa.
 
 ## Questão aberta
 
-Pedido formal ao STF (acesso do cliente identificado ao portal): depende do titular.
+Pedido formal ao STF (acesso do cliente identificado ao portal): redigido; depende de aprovação e envio pelo titular.
 
 ## Fora de escopo
 

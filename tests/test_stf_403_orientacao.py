@@ -10,7 +10,6 @@ from freoa_verifica.assistida.indicacao import indicacao
 from freoa_verifica.connectors import stf as stf_mod
 from freoa_verifica.connectors.base import Candidate, Unavailable
 from freoa_verifica.connectors.stf import StfConnector
-from freoa_verifica.identidade_http import UA_POR_CONECTOR
 from freoa_verifica.service import Verifica
 
 URL = "https://portal.stf.jus.br/processos/listarProcessos.asp?classe=ADI&numeroProcesso=7000"
@@ -72,24 +71,25 @@ def test_uma_requisicao_mesmo_ua_e_hosts(monkeypatch, operacao):
         OPERACOES[operacao](StfConnector())
     assert len(chamadas) == 1
     _, kw = chamadas[0]
-    assert kw["user_agent"] == UA_POR_CONECTOR["stf"]
-    assert kw["hosts"] == stf_mod._HOSTS_SEM_API
+    # expectativa literal, tirada de origin/main: nunca das constantes de produção que este teste confere
+    assert kw["user_agent"] == "identified"
+    assert set(kw["hosts"]) == {"portal.stf.jus.br", "sistemas.stf.jus.br"}
     assert "jurisprudencia.stf.jus.br" not in kw["hosts"]
 
 
-@pytest.mark.parametrize("reason,categoria,ev", [
-    ("http_403", "ambiental_desafio", {"status": 403, "marcador": "awswaf", "url": URL}),
-    ("http_429", "recusa_identificado", {"status": 429, "url": URL}),
-    ("http_500", "fonte_fora", {"status": 500, "url": URL}),
-    ("resposta_inesperada", None, {"url": URL}),
-    ("resposta_invalida", None, {"url": URL}),
+@pytest.mark.parametrize("reason,categoria,esperada,ev", [
+    ("http_403", "ambiental_desafio", "ambiental_desafio", {"status": 403, "marcador": "awswaf", "url": URL}),
+    ("http_429", "recusa_identificado", "recusa_identificado", {"status": 429, "url": URL}),
+    ("http_500", "fonte_fora", "fonte_fora", {"status": 500, "url": URL}),
+    ("resposta_inesperada", None, "resposta_inesperada", {"url": URL}),
+    ("resposta_invalida", None, "resposta_inesperada", {"url": URL}),
 ])
-def test_outros_casos_passam_identicos(monkeypatch, reason, categoria, ev):
+def test_outros_casos_passam_identicos(monkeypatch, reason, categoria, esperada, ev):
     _fetch_que_levanta(monkeypatch, Unavailable(reason, categoria, dict(ev)))
     with pytest.raises(Unavailable) as ei:
         StfConnector().resolve({"classe": "ADI", "numero": 7000})
     exc = ei.value
-    assert exc.reason == reason and exc.categoria == Unavailable(reason, categoria).categoria
+    assert exc.reason == reason and exc.categoria == esperada
     assert exc.evidencia == ev and "orientacao" not in exc.evidencia
 
 
@@ -127,7 +127,6 @@ def test_texto_nao_cita_via_alternativa(monkeypatch):
 
 def test_coverage_e_listar_fontes(monkeypatch, tmp_path):
     cov = StfConnector.coverage
-    assert "recusa_observada" in cov and "HTTP 403" in cov["recusa_observada"]
     assert cov["nota"] == "busca textual livre → unavailable(stf_busca_textual_sob_waf)"
     assert cov == {
         "colecoes": ["processos", "decisoes", "repercussao_geral", "sumulas", "sumulas_vinculantes"],
@@ -137,14 +136,17 @@ def test_coverage_e_listar_fontes(monkeypatch, tmp_path):
         "inteiro_teor": True,
         "atualizacao": "sob demanda",
         "nota": "busca textual livre → unavailable(stf_busca_textual_sob_waf)",
-        "recusa_observada": "15 e 16/12/2026: portal.stf.jus.br respondeu HTTP 403 ao cliente identificado em /processos/; "
+        "recusa_observada": "15, 16 e 17/12/2026: portal.stf.jus.br respondeu HTTP 403 ao cliente identificado em /processos/; "
         "consulta ao vivo pode sair unavailable(http_403); acervo local não afetado",
     }
     assert indicacao("stf", "resolve", {"em": "2026-12-16T00:00:00+00:00"}) is None
     with Verifica(tmp_path) as svc:
         stf = next(f for f in svc.listar_fontes()["fontes"] if f["id"] == "stf")
     assert stf["sessao_assistida"] == "nao_aplicavel"
-    assert stf["cobertura"]["recusa_observada"] == cov["recusa_observada"]
+    assert stf["cobertura"]["recusa_observada"] == (
+        "15, 16 e 17/12/2026: portal.stf.jus.br respondeu HTTP 403 ao cliente identificado em /processos/; "
+        "consulta ao vivo pode sair unavailable(http_403); acervo local não afetado"
+    )
 
 
 def test_servico_403_indisponivel_e_orientacao_na_saida_publica(monkeypatch, tmp_path):
