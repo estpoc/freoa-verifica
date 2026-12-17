@@ -135,7 +135,7 @@ def test_stderr_de_programa_nativo_com_saida_redirecionada_nao_derruba_etapa(tmp
     wrapper.write_text(WRAPPER_REDIRECIONADO, encoding="utf-8-sig")
     env = dict(os.environ, USERPROFILE=str(tmp_path / "user"), LOCALAPPDATA=str(tmp_path / "local"), PATH=str(tmp_path))
     run = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper), str(script)],
-                         env=env, capture_output=True, text=True, timeout=60)
+                         env=env, capture_output=True, text=True, errors="replace", timeout=60)  # console em cp850/cp1252
     compacto = "".join((run.stdout + run.stderr).split())
     assert "FALHOUnaetapa:criarvenv" not in compacto
     assert "FALHOUnaetapa:instalarwheel" in compacto

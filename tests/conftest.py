@@ -112,8 +112,14 @@ def stj_portao_sem_espera(request, monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def isolated_staging(tmp_path, monkeypatch):
-    """Todo staging de testes permanece no temporario do proprio teste."""
+def isolated_staging(request, tmp_path, monkeypatch):
+    """Todo staging de testes permanece no temporario do proprio teste; o home padrão também, fora de `live`.
+
+    Sem isto, conector criado sem `home` lê o home instalado na máquina: com a rota 0098 ligada ali, o teste
+    abre o navegador real e acessa o Planalto (achado de 16/12/2026).
+    """
+    if not request.node.get_closest_marker("live"):
+        monkeypatch.setenv("FV_HOME", str(tmp_path / "fv-home-padrao"))
     monkeypatch.setenv("FV_STAGING_DIR", str(tmp_path / "staging-root"))
     # SQLite e subprocessos também precisam de uma raiz gravável por teste.
     for variable in ("TEMP", "TMP", "SQLITE_TMPDIR"):
