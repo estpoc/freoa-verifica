@@ -66,11 +66,13 @@ def _linha_autorizada(linha: str, padroes: tuple[str, ...]) -> bool:
 
 def pendencias(raiz: Path = RAIZ) -> list[str]:
     arquivos = subprocess.run(
-        ["git", "ls-files", "-co", "--exclude-standard"],  # noqa: S603, S607
+        ["git", "ls-files", "-z", "-co", "--exclude-standard"],  # noqa: S603, S607
         cwd=raiz, capture_output=True, text=True, check=True, encoding="utf-8",
-    ).stdout.splitlines()
+    ).stdout.split("\0")
     achados = []
     for rel in arquivos:
+        if not rel:
+            continue  # terminador NUL da enumeração
         if re.match("X{4}-", Path(rel).name):
             achados.append(f"{rel}: arquivo de nome provisório")
             continue

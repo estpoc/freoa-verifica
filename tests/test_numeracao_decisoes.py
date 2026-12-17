@@ -18,16 +18,20 @@ PREFIXO = "docs/" + "decisoes/"  # idem: o teste não pode "citar" caminhos de d
 FORA_DO_PADRAO = {"NUMERACAO-1.4.0.md"}
 
 # Citações que não são remissões a decisão real: (arquivo, nome citado).
-CITACOES_FICTICIAS = {("tests/test_ci_escopo.py", n) for n in ("0087.md", "0088.md", "x.md")}
+CITACOES_FICTICIAS = {
+    ("tests/test_ci_escopo.py", n) for n in ("0087.md", "0088.md", "x.md", "../../freoa_verifica/x.md")
+}
 
-# Todo nome citado após o prefixo, com o sufixo `.md`; `<...>` marca modelo.
-CITADO = re.compile(r"docs[/\\]decisoes[/\\]([\w.<>\-]+?\.md)")
+# Até o sufixo `.md`, sem restringir caracteres de nomes ou componentes do caminho.
+# A quebra de linha e a crase delimitam a citação; `<...>` marca modelo.
+CITADO = re.compile(r"docs[/\\]decisoes[/\\]([^\r\n`]*?\.md)")
 MODELO = re.compile(rf"^({MARCA}|\d{{4}}|NNNN)-<[a-z\-]+>\.md$")
 
 
 def citados_inexistentes(texto: str, existentes: set[str]) -> list[str]:
     """Nomes citados que não existem e não são o modelo permitido."""
-    return [n for n in CITADO.findall(texto) if n not in existentes and not MODELO.match(n)]
+    nomes = (n.replace("\\", "/") for n in CITADO.findall(texto))
+    return [n for n in nomes if n not in existentes and not MODELO.fullmatch(n)]
 
 
 def _existentes() -> set[str]:
@@ -49,7 +53,7 @@ def test_caminhos_de_decisao_citados_existem():
     ausentes = []
     arquivos = [RAIZ / "CONTRIBUTING.md"]
     for pasta in ("freoa_verifica", "tests", "docs"):
-        arquivos += [p for p in (RAIZ / pasta).rglob("*") if p.is_file() and p.suffix in {".py", ".md", ".txt", ".json"}]
+        arquivos += [p for p in (RAIZ / pasta).rglob("*") if p.is_file()]
     for arq in arquivos:
         rel = arq.relative_to(RAIZ).as_posix()
         try:
@@ -86,6 +90,39 @@ def test_reconhecedor_de_citacao_aceita_existente_e_modelo(citacao):
 
 
 # --- conferidor de release ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("origem", ["freoa_verifica/identity.py", "tests/caso.yaml", "docs/caso.toml", "docs/SEM_EXTENSAO"])
+@pytest.mark.parametrize("nome", [
+    "0999-decisao inexistente.md",
+    "0999-inexistente!.md",
+    "sub/0999-inexistente.md",
+    "sub\\0999-inexistente.md",
+    "0999-decisão (nova) [a] + @.md",
+    "0999-d'agua.md",
+])
+def test_varredura_rejeita_caminho_inexistente_sem_filtrar_nome_ou_extensao(tmp_path, monkeypatch, origem, nome):
+    decisoes = tmp_path / "docs" / "decisoes"
+    decisoes.mkdir(parents=True)
+    (decisoes / "0113-existente.md").write_text("decisão\n", encoding="utf-8")
+    (tmp_path / "CONTRIBUTING.md").write_text("guia\n", encoding="utf-8")
+    alvo = tmp_path / origem
+    alvo.parent.mkdir(parents=True, exist_ok=True)
+    alvo.write_text(f"ver `{PREFIXO}0113-existente.md`\n", encoding="utf-8")
+    monkeypatch.setitem(globals(), "RAIZ", tmp_path)
+    monkeypatch.setitem(globals(), "DECISOES", decisoes)
+    test_caminhos_de_decisao_citados_existem()
+    alvo.write_text(f"ver `{PREFIXO}{nome}`\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        test_caminhos_de_decisao_citados_existem()
+
+
+@pytest.mark.parametrize("nome", ["decisão.md", "nome com espaço.md", "決定.md"])
+def test_conferidor_le_nome_git_sem_escapes(conferidor, tmp_path, nome):
+    raiz = _repo(tmp_path, {nome: "sem marcador\n"})
+    assert conferidor.pendencias(raiz) == []
+    (raiz / nome).write_text(f"decisão {MARCA}\n", encoding="utf-8")
+    assert conferidor.pendencias(raiz) == [f"{nome}:1: decisão {MARCA}"]
 
 
 @pytest.fixture(scope="module")
@@ -130,7 +167,7 @@ def test_conferidor_pega_segunda_ocorrencia_na_linha_autorizada(conferidor, tmp_
 
 
 def test_conferidor_pega_arquivo_de_nome_provisorio(conferidor, tmp_path):
-    raiz = _repo(tmp_path, {f"docs/decisoes/{MARCA}-tema.md": "x\n"})
+    raiz = _repo(tmp_path, {f"{PREFIXO}{MARCA}-tema.md": "x\n"})
     assert conferidor.pendencias(raiz) != []
 
 
