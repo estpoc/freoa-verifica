@@ -4454,7 +4454,7 @@ class Verifica:
             "SELECT 1 FROM decision_document dd JOIN capture_marca m ON m.capture_id=dd.capture_id "
             "WHERE dd.decision_id=? LIMIT 1", (decision_id,)).fetchone() is not None
 
-    def _registro_com_vinculo_vetado(self, campos, politica, hmac_entrada) -> bool | None:
+    def _registro_com_vinculo_vetado(self, campos, politica, hmac_entrada, *, tem_marca: bool | None = None) -> bool | None:
         """0106: o recibo do registro, ou QUALQUER decisão ligada a ele (hoje ou antes de uma recoleta parcial), tem vínculo
         vetado? `None` = a conferência não pôde ser concluída (HMAC indisponível ou captura candidata ilegível): quem lê trata como vetado, nunca como
         confirmado. O registro não guarda a decisão consultada (em `sem_conteudo` nem a citação), então parte do recibo e dos
@@ -4488,7 +4488,9 @@ class Verifica:
         um em ordem de `decision_id`).
         Limite: recibo compartilhado por decisões diferentes não se individualiza; o registro de uma decisão permitida que usa o
         mesmo recibo de uma decisão vetada também é invalidado (`unknown` nunca afirma o que a 0106 veda)."""
-        if self.conn.execute("SELECT 1 FROM capture_marca LIMIT 1").fetchone() is None:
+        if tem_marca is None:
+            tem_marca = self.conn.execute("SELECT 1 FROM capture_marca LIMIT 1").fetchone() is not None
+        if not tem_marca:
             return False
         vinculos = "decision_document_historico" if self.conn.execute(  # home anterior à 022 em somente leitura: só os atuais
             "SELECT 1 FROM sqlite_master WHERE name='decision_document_historico'").fetchone() else "decision_document"
@@ -5350,8 +5352,14 @@ class Verifica:
         # texto (ou nulo) ou é JSON inválido vira resposta controlada de integridade inválida, sem montar o documento do
         # MAC a partir de conteúdo não confiável. A confirmação sem conteúdo adia apenas sua forma canônica para o veto.
         campos = _campos_do_registro(row)
-        if campos is None and self.conn.execute("SELECT 1 FROM capture_marca LIMIT 1").fetchone() is not None:
-            campos = _campos_da_confirmacao_para_veto(row)
+        tem_marca = None
+        if campos is None:
+            try:
+                tem_marca = self.conn.execute("SELECT 1 FROM capture_marca LIMIT 1").fetchone() is not None
+            except sqlite3.Error:
+                return invalido(run_id, "ESTRUTURA_INVALIDA")
+            if tem_marca:
+                campos = _campos_da_confirmacao_para_veto(row)
         if campos is None:
             return invalido(run_id, "ESTRUTURA_INVALIDA")
         confere_mac: bool | None = None
@@ -5387,7 +5395,7 @@ class Verifica:
 
         # 0106: registro anterior à marca (o imutável fica como está; muda só a leitura). O registro não guarda qual
         # dimensão cada recibo sustenta nem a decisão consultada: regra conservadora, toda dimensão `verified` sai `unknown`.
-        vetado_no_registro = self._registro_com_vinculo_vetado(campos, politica, hmac_entrada)
+        vetado_no_registro = self._registro_com_vinculo_vetado(campos, politica, hmac_entrada, tem_marca=tem_marca)
         if vetado_no_registro is not False:
             motivo = "OBTENCAO_EM_CAMINHO_VETADO" if vetado_no_registro else "CONFERENCIA_DO_VETO_INDISPONIVEL"
             for d in ("identity", "text", "temporal", "support"):
