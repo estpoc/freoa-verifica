@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from freoa_verifica import derivados
+from freoa_verifica.store import repo
 
 BANCO = "verifica.sqlite3"
 VERSAO_MANIFESTO = 1
@@ -115,7 +116,8 @@ def _pendencias(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def _fora_do_recorte(conn: sqlite3.Connection, recorte: dict[str, str | None]) -> list[dict[str, Any]]:
     desde, ate = recorte.get("desde"), recorte.get("ate")
     achados = []
-    for r in conn.execute("SELECT id, court, judgment_date, publication_date FROM decision ORDER BY id"):
+    repo.marcas_em_memoria(conn)  # 0106: decisão vetada é ausente, também em acervo anterior à 022
+    for r in conn.execute("SELECT d.id, d.court, d.judgment_date, d.publication_date FROM decision d WHERE " + repo.NAO_VETADO + " ORDER BY d.id"):  # noqa: S608
         for campo in ("judgment_date", "publication_date"):
             v = r[campo]
             if not v:

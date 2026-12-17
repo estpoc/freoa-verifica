@@ -1,5 +1,6 @@
 """Instalação transacional: falhas preservam banco e todas as evidências locais."""
 import hashlib
+from contextlib import contextmanager
 import json
 import shutil
 import sqlite3
@@ -66,6 +67,10 @@ def route(export, mode, tmp_path, monkeypatch):
         assert address == url
         shutil.copyfile(archive, kw["sink"])
         return SimpleNamespace(sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+    if mode == "url":
+        monkeypatch.setattr(snapshot, "_snapshots_oficiais", lambda: [])
+        monkeypatch.setattr(httputil, "connector_fetch", fetch)
+        return url
     monkeypatch.setattr(snapshot, "_snapshots_oficiais", lambda: [{"arquivo": archive.name,
         "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(), "derived_version": 3}])
     monkeypatch.setattr(httputil, "connector_fetch", fetch)
@@ -76,14 +81,22 @@ STAGES = ("validation", "reconstruction", "blob_copy", "fts", "db_backup",
           "blob_backup", "db_swap", "blob_swap", "after_swap", "reopen")
 
 
-@pytest.mark.parametrize("mode", ["directory", "file", "release"])
-@pytest.mark.parametrize("stage", STAGES)
-def test_install_failure_preserves_all_local_evidence(tmp_path, monkeypatch, mode, stage):
+@contextmanager
+def executar_cenario(tmp_path, monkeypatch, mode, stage, *, mutation=None, full=False, legislation=None):
     monkeypatch.setenv("FV_OFFLINE", "1")
     export = tmp_path / "export"
     with Verifica(tmp_path / "source") as source:
         seed(source, "incoming")
-        assert snapshot.export_snapshot(source.conn, source.home, export)["status"] == "ok"
+        if mode == "release" and not full:
+            from tests.conftest import LSA_KEY, WORK_DATE_LSA
+            body, doc, entry = legislation
+            source.indexar_obra(source_id="planalto", work_key=LSA_KEY, document=doc, body=body,
+                url=entry["url"], fetched_at=entry["capturado_em"], work_date=WORK_DATE_LSA,
+                content_type="text/html; charset=windows-1252")
+        if mode == "release" and not full:
+            assert snapshot.export_snapshot(source.conn, source.home, export, recorte="legislacao")["status"] == "ok"
+        else:
+            assert snapshot.export_snapshot(source.conn, source.home, export)["status"] == "ok"
     origin = route(export, mode, tmp_path, monkeypatch)
     with Verifica(tmp_path / "target") as target:
         for key in ("local-one", "local-two", "local-three"):
@@ -96,6 +109,16 @@ def test_install_failure_preserves_all_local_evidence(tmp_path, monkeypatch, mod
         before = hashes(target.home)
         rows = [tuple(r) for r in target.conn.execute("SELECT * FROM capture ORDER BY id")]
         before_transient = {p.name: p.read_bytes() for p in target.home.iterdir() if p.is_file()}
+        manifest = json.loads((export / "MANIFEST.json").read_text(encoding="utf-8"))
+        new_blobs = set(manifest["hashes_blobs"]) - {r[0] for r in target.conn.execute("SELECT sha256 FROM capture")}
+        gate_calls = []
+        gate = snapshot._exigir_recorte_oficial
+        def spy(*args):
+            gate_calls.append(list(calls))
+            if mutation:
+                return {"status": "erro", "motivo": "snapshot_oficial_fora_do_recorte", "detalhe": "mutacao"}
+            return gate(*args)
+        monkeypatch.setattr(snapshot, "_exigir_recorte_oficial", spy)
         calls = []
         def fail():
             calls.append(stage)
@@ -152,20 +175,58 @@ def test_install_failure_preserves_all_local_evidence(tmp_path, monkeypatch, mod
                     fail()
                 return original(path, **kw)
             monkeypatch.setattr(snapshot, "connect", connect)
-        result = snapshot.install_snapshot(target, origin, aceitar_nao_vinculado=True)
+        result = snapshot.install_snapshot(target, None if mode == "url" else origin,
+            url=origin if mode == "url" else None, aceitar_nao_vinculado=True)
+        after_transient = {p.name: p.read_bytes() for p in target.home.iterdir() if p.is_file()}
+        after = hashes(target.home)
+        after_rows = [tuple(r) for r in target.conn.execute("SELECT * FROM capture ORDER BY id")]
+        integrity = target.conn.execute("PRAGMA integrity_check").fetchone()[0]
+        decisions = target.conn.execute("SELECT COUNT(*) FROM decision").fetchone()[0]
+        yield locals()
+
+
+@pytest.mark.parametrize("mode", ["directory", "file", "url", "release"])
+@pytest.mark.parametrize("stage", STAGES)
+def test_install_failure_preserves_all_local_evidence(tmp_path, monkeypatch, mode, stage, _lsa_art254a):
+    with executar_cenario(tmp_path, monkeypatch, mode, stage, legislation=_lsa_art254a) as obs:
+        calls, result = obs["calls"], obs["result"]
+        before_transient, before, rows = obs["before_transient"], obs["before"], obs["rows"]
+        target = obs["target"]
+        if mode == "release":
+            assert obs["manifest"]["recorte"] == "legislacao"
+            assert obs["manifest"]["decisoes"] == 0
+            assert obs["new_blobs"]
+            assert obs["gate_calls"] == ([] if stage == "validation" else [[]])
+        else:
+            assert obs["gate_calls"] == []
         assert calls == [stage]
         assert result["status"] == "erro" and "injected_" + stage in result["motivo"]
         assert "rollback_error" not in result and "reopen_error" not in result
         if stage in ("validation", "reconstruction", "blob_copy", "fts"):
-            # Inclui WAL/SHM: uma falha anterior à troca não fecha nem muda o destino.
+            # Inclui WAL/SHM: uma falha anterior a troca nao fecha nem muda o destino.
             assert before_transient == {p.name: p.read_bytes() for p in target.home.iterdir() if p.is_file()}
             assert not result.get("rollback", False)
         target.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        assert hashes(target.home) == before  # presença E hash de cada arquivo, inclusive banco
+        assert hashes(target.home) == before  # presenca E hash de cada arquivo, inclusive banco
         assert rows == [tuple(r) for r in target.conn.execute("SELECT * FROM capture ORDER BY id")]
         assert target.conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert target.conn.execute("SELECT COUNT(*) FROM decision").fetchone()[0] == 3
         assert not list(tmp_path.glob("fv-snap-*"))
+
+
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("mutation", ["always_refuse", "full_package"])
+def test_release_gate_mutations(tmp_path, monkeypatch, stage, mutation, _lsa_art254a):
+    with executar_cenario(tmp_path, monkeypatch, "release", stage,
+        mutation=mutation == "always_refuse", full=mutation == "full_package", legislation=_lsa_art254a) as obs:
+        assert obs["calls"] == ([stage] if stage == "validation" else [])
+        assert obs["result"]["motivo"] == ("injected_validation" if stage == "validation" else "snapshot_oficial_fora_do_recorte")
+        assert obs["gate_calls"] == ([] if stage == "validation" else [[]])
+        assert obs["before_transient"] == obs["after_transient"]
+        assert obs["before"] == obs["after"]
+        assert obs["rows"] == obs["after_rows"]
+        assert obs["integrity"] == "ok"
+        assert obs["decisions"] == 3
 
 
 def test_stj_failed_reconstruction_preserves_existing_blobs(tmp_path, monkeypatch):

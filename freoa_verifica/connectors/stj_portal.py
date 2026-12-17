@@ -18,6 +18,7 @@ ROBOTS_VETA_API = "robots_vetado_api"  # defeito 65: o robots do portal veta /ap
 LISTAGEM_INESPERADA = "stj_listagem_inesperada"
 CONJUNTO_INVALIDO = "stj_conjunto_invalido"
 MOTIVO_SEM_DOWNLOAD = "item_sem_download"  # motivo do item pulado (zero links de download)
+OBTENCAO_EM_CAMINHO_VETADO = "obtencao_em_caminho_vetado"  # marca de recibo (migração 022)
 
 _CONJUNTO = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}")
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -175,6 +176,7 @@ def listar_recursos(conjunto: str, portao=None) -> list[RecursoPortal]:
     return recursos_da_pagina(resp, conjunto)
 
 
-__all__ = ["HOST", "ROBOTS_VETA_API", "LISTAGEM_INESPERADA", "CONJUNTO_INVALIDO", "MOTIVO_SEM_DOWNLOAD", "ListaDeRecursos",
+__all__ = ["HOST", "OBTENCAO_EM_CAMINHO_VETADO", "ROBOTS_VETA_API", "LISTAGEM_INESPERADA", "CONJUNTO_INVALIDO", "MOTIVO_SEM_DOWNLOAD",
+           "ListaDeRecursos",
            "RecursoPortal", "caminho_vetado", "recusar_api", "url_do_conjunto", "recursos_da_pagina", "novo_portao",
            "listar_recursos"]

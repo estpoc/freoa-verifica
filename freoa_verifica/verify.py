@@ -1368,7 +1368,12 @@ def persistir_resultado(conn, citacao, trecho, data, modo, resultado: dict[str, 
 
     Política `sem_conteudo` (C5): só hashes, política e dimensões; sem citação, trecho nem evidência.
     """
-    from freoa_verifica.registro import hmac_entrada, politica_atual
+    from freoa_verifica.registro import chave_da_conexao, hmac_com_chave, politica_atual
+
+    chave = chave_da_conexao(conn)  # lida UMA vez: requisição, compromissos e MAC do registro usam a mesma chave
+
+    def hmac_entrada(_conn, campo, valor):
+        return hmac_com_chave(chave, campo, valor)
 
     request = {"citacao": citacao, "trecho": trecho, "data": data, "modo": modo}
     if parametros:

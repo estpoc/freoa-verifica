@@ -25,7 +25,7 @@ def DOC() -> str:
 
 @pytest.fixture(scope="module")
 def DECISAO() -> str:
-    return (RAIZ / "docs" / "decisoes" / "XXXX-escopo-final-1.4.0.md").read_text(
+    return (RAIZ / "docs" / "decisoes" / "0138-escopo-final-1.4.0.md").read_text(
         encoding="utf-8"
     )
 
@@ -101,7 +101,7 @@ def test_vigencia_e_presuncao_tratadas(DOC):
 
 
 def test_decisao_lista_tasks_adiadas_com_motivo(DECISAO):
-    assert "XXXX" in DECISAO.splitlines()[0]
+    assert "0138" in DECISAO.splitlines()[0]
     for nome in ADIADAS:
         assert nome in DECISAO
     for task in ("Task 5.7", "Task 6.3", "Task 4.2", "Task 3.6"):

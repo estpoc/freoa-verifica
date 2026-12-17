@@ -31,8 +31,8 @@ from freoa_verifica.parsers.paths import (
 
 PARSER_VERSION = "1.2.14"  # 1.2.14: comentários e instruções fora do texto, com marca restritiva (#128).
 # 1.2.13: ressalva entre parênteses adjacente (só Planalto) vira incerta (#103). 1.2.12: cinco fórmulas de anúncio a mais em N5 (#101).
-# 1.2.11: cabeçalho ANEXO marca REGULAMENTO_ANEXO (#102). 1.2.10: epígrafe própria (XXXX, Task 3.5a). 1.2.9: notas editoriais aditivas (XXXX, Task 3.7a).
-# 1.2.8: restrições N5 (XXXX); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
+# 1.2.11: cabeçalho ANEXO marca REGULAMENTO_ANEXO (#102). 1.2.10: epígrafe própria (0128, Task 3.5a). 1.2.9: notas editoriais aditivas (0122, Task 3.7a).
+# 1.2.8: restrições N5 (0114); 1.2.7 reservada à Task 3.7. 1.2.6: paridade (0096).
 # 1.2.5: marcas defensivas (0094); 1.2.4: fonte órfã sob o body (0091).
 
 DEFAULT_MAX_INPUT_BYTES = 30 * 1024 * 1024

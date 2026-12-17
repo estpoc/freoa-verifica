@@ -4,7 +4,7 @@ Este módulo fixa a fidelidade à captura oficial do Planalto de 17/10/2026; nã
 
 Sem rede e sem home real. As fixtures são lidas sem edição e conferidas por sha256. A recusa é exercida pelas duas
 fachadas (`verify.verificar` e `Verifica.verificar_citacao`); o rótulo da recusa e o do controle positivo são os que a `main`
-devolve em 5252b1b e ficam fixados aqui. Decisão: `docs/decisoes/XXXX-criterio-de-adocao-da-dupla-leitura.md`.
+devolve em 5252b1b e ficam fixados aqui. Decisão: `docs/decisoes/0140-criterio-de-adocao-da-dupla-leitura.md`.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ CAMARA = RAIZ / "fixtures" / "camara_legin" / "camara_textos_atualizado_lei6404.
 SHA_PLANALTO = "ae0112c8e2ffc09a6ef5b171a1463a45e45cbd589934ec2d36569cdf70aeff5f"
 SHA_CAMARA = "ee3f76848ce42def5e758ed77b994d2a5d05598c4e9dc8b43771c801aa4a854c"
 WK = WorkKey("federal", "lei", "6404", 1976)
-DECISAO = RAIZ.parent / "docs" / "decisoes" / "XXXX-criterio-de-adocao-da-dupla-leitura.md"
+DECISAO = RAIZ.parent / "docs" / "decisoes" / "0140-criterio-de-adocao-da-dupla-leitura.md"
 
 # caminho -> (citação, redação vigente literal do Planalto, trecho divergente da Câmara)
 CASOS = {

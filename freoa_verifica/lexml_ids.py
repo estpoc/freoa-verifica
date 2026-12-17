@@ -13,7 +13,7 @@ Regras da conversão:
 - parágrafo único: `parunico` <-> `par1u`; artigo único: `art1u` nos dois formatos;
 - inciso, alínea ou item direto do artigo ganha `cpt` na saída (`art5.inc3` -> `art5_cpt_inc3`);
 - escopos (`adct`, `anexo-x`, `suplemento-x`) viram prefixos separados por `_`: convenção
-  interna estendida (decisão XXXX), sem correspondência LexML verificada; por isso nunca vão
+  interna estendida (decisão 0115), sem correspondência LexML verificada; por isso nunca vão
   para URN (`urn_lexml` recusa, `parse_urn_lexml` devolve `None`);
 - números sem zero à esquerda e só em ASCII; `u` só em `art1u`;
 - número da obra na URN: dígitos (medida provisória aceita sufixo de reedição `2200-2`).

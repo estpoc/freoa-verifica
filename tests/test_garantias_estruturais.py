@@ -41,6 +41,7 @@ DECODE_JUSTIFICADOS = {
     ("fronteira.py", "validar"): "cabeçalhos da requisição ASGI recebida pelo servidor local (latin-1, RFC 9110)",
     ("mcp_server.py", "__call__"): "cabeçalho Authorization da requisição recebida pelo servidor MCP",
     ("rotulos.py", "corrigir_mojibake"): "desfaz mojibake de str já decodificada (latin-1 -> utf-8), sem bytes de resposta",
+    ("service.py", "_registro_com_vinculo_vetado"): "texto de colunas do banco local (CAST AS BLOB para isolar a linha ilegível), decodificação estrita na codificação do banco (UTF-8, UTF-16LE ou UTF-16BE); não é corpo de resposta",
     ("semente.py", "<modulo>"): "dobra ASCII de nomes de meses (str -> NFKD -> ascii), sem bytes de resposta",
     ("semente.py", "data_da_epigrafe"): "dobra ASCII de nome de mês da epígrafe (str), sem bytes de resposta",
     ("transport.py", "_campos_estritos"): "nomes/valores de campos de cabeçalho HTTP (RFC 9110: ASCII/obs-text)",

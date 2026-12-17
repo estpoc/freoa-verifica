@@ -2,7 +2,8 @@
 
 Antes da publicação, execute a suíte offline contra o wheel instalado com os
 extras `test,server`, confira a versão e obtenha parecer independente sem bloqueador.
-O snapshot contém somente fontes públicas e deve ser conferido separadamente.
+O snapshot oficial contém somente legislação de fontes públicas (decisão 0146).
+`fv snapshot export` usa esse recorte por padrão; `--recorte completo` gera uma exportação não oficial.
 
 1. Atualize versão e changelog. Crie e envie a tag correspondente (por exemplo,
    `v1.0.0`) após a autorização de publicação.
@@ -41,12 +42,16 @@ Checksums provam integridade, e a origem depende do canal da release.
 ## Sequência de release
 
 1. Congelar código funcional e versão na integração; registrar o commit.
-2. Instalar a wheel local em ambiente limpo; reconstruir o acervo sobre cópia do corpus candidato, exportar o
-   snapshot e instalá-lo de forma **experimental** (`--aceitar-nao-vinculado`) em home descartável; conferir
-   integridade, `fv doctor --offline` e bench. Bateria S4 (decisão 0057, somente leitura): no corpus candidato,
-   `fv acervo conferir --home <candidato> --recorte-desde AAAA-MM-DD --recorte-ate AAAA-MM-DD --estrito
-   --gravar-manifesto manifesto.json` (sem defeito nem pendência); na instalação experimental,
-   `fv acervo conferir --home <descartável> --manifesto manifesto.json --pos-instalacao --estrito`, que deve sair com 0.
+2. Instalar a wheel local em ambiente limpo; reconstruir o acervo sobre cópia do corpus candidato.
+   A bateria S4 roda em dois saltos, sempre em homes descartáveis:
+   exportar o candidato com `--recorte legislacao`, instalar experimentalmente
+   (`--aceitar-nao-vinculado`) em H0 e conferir integridade, `fv doctor --offline` e bench.
+   Gravar a referência de H0 com `fv acervo conferir --home <H0> --pos-instalacao
+   --estrito --gravar-manifesto manifesto.json` (arquivo fora do home).
+   Exportar H0 com `--recorte legislacao`, instalar em H1 e executar
+   `fv acervo conferir --home <H1> --manifesto manifesto.json --pos-instalacao --estrito`:
+   deve sair com 0. A perda entre candidato e H0 é coberta pela completude de
+   `conferir_recorte`, executada antes de entregar os bytes do primeiro snapshot.
 3. Congelar os bytes exportados, gravar o digest em `freoa_verifica/data/snapshots-oficiais.json` e commitar.
    Repetir a instalação, agora vinculada, em home vazio.
    Atualização no Windows (decisão 0096): instalar o candidato, com o snapshot, sobre uma **cópia integral de um home

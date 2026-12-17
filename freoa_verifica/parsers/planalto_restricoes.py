@@ -1,4 +1,4 @@
-"""N5/XXXX: sinais de texto alheio. Só restringe; não interpreta dispositivos."""
+"""N5/0114: sinais de texto alheio. Só restringe; não interpreta dispositivos."""
 from __future__ import annotations
 
 import re

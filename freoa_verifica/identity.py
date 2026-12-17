@@ -8,7 +8,7 @@ from freoa_verifica.citation import extract, _MONTHS
 class IdentityMismatch(ValueError):
     pass
 
-# Lista fechada, por parágrafo normalizado das capturas reais (decisão XXXX).
+# Lista fechada, por parágrafo normalizado das capturas reais (decisão 0128).
 _CABECALHOS_EPIGRAFE = frozenset({
     'Presidência da República Casa Civil Subchefia para Assuntos Jurídicos',
     'Presidência da República Secretaria-Geral Subchefia para Assuntos Jurídicos',

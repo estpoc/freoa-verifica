@@ -204,6 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     snap = p.add_subparsers(dest="snap_cmd", required=True)
     pe = snap.add_parser("export")
     pe.add_argument("destino", nargs="?", default=None)
+    pe.add_argument("--recorte", choices=("legislacao", "completo"), default="legislacao")
     pe.add_argument("--arquivo-unico", action="store_true", help="gerar tar.gz e checksum externo")
     pe.add_argument("--saida", default=None, help="diretório de saída (alternativa ao destino posicional)")
     _add_json_flag(pe)
@@ -638,7 +639,10 @@ def main(argv: list[str] | None = None) -> None:
                 if args.arquivo_unico:
                     if not str(dest).endswith(".tar.gz"):
                         parser.error("--arquivo-unico exige destino com extensão .tar.gz")
-                data = svc.snapshot_export(dest)
+                from freoa_verifica import snapshot
+
+                svc.reparar_anos()
+                data = snapshot.export_snapshot(svc.conn, svc.home, dest, recorte=args.recorte)
             elif args.snap_cmd == "install":
                 arquivo = args.arquivo or args.origem
                 data = svc.snapshot_install(arquivo, url=args.url, aceitar_nao_vinculado=args.aceitar_nao_vinculado)
