@@ -1589,16 +1589,20 @@ def populate_from_parsed(
             )
             pid = conn.execute("SELECT id FROM provision WHERE work_id=? AND scope=? AND path=?",
                                (work_id, prov.scope, prov.path)).fetchone()[0]
+            so_riscadas: set[str] = set()  # gravadas agora só como riscadas: se o mesmo texto vier vivo a seguir, ainda falta no índice
             for red in prov.redactions:
                 digest_text = hashlib.sha256(red.text.encode("utf-8")).hexdigest()
                 exists = conn.execute("SELECT id FROM redaction WHERE provision_id=? AND text_sha256=?",
                                       (pid, digest_text)).fetchone()
-                if exists:
+                if exists and (red.struck or digest_text not in so_riscadas):
                     continue
-                conn.execute("INSERT INTO redaction(id, provision_id, text, text_sha256) VALUES (?,?,?,?)",
-                             (new_ulid(), pid, red.text, digest_text))
+                if not exists:
+                    conn.execute("INSERT INTO redaction(id, provision_id, text, text_sha256) VALUES (?,?,?,?)",
+                                 (new_ulid(), pid, red.text, digest_text))
                 if red.struck:
+                    so_riscadas.add(digest_text)
                     continue
+                so_riscadas.discard(digest_text)
                 if fts_alvo == "fts_staging":
                     conn.execute("INSERT INTO fts_staging(text, work_label, path) VALUES (?,?,?)",
                                  (red.text, label or work_key.number, prov.path))
