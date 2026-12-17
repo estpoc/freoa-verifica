@@ -253,7 +253,9 @@ def test_install_latest_snapshot_without_arguments(populated,tmp_path,monkeypatc
     from freoa_verifica.connectors import httputil
     s,_=populated
     archive=tmp_path/'freoa-verifica-snapshot-build-1.tar.gz'
-    assert s.snapshot_export(archive)['status']=='ok'
+    directory = tmp_path / 'official'
+    assert snapshot.export_snapshot(s.conn, s.home, directory, recorte='legislacao')['status']=='ok'
+    snapshot.pack_snapshot(directory, archive)
     url='https://github.com/rickfreoa/freoa-verifica/releases/download/v1/'+archive.name
     calls=[]
     def fetch(request,**kwargs):

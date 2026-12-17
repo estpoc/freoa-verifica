@@ -12,7 +12,10 @@ def test_b1_nao_vinculado_e_permanente_apos_anexacao(verifica_populada, tmp_path
         assert r1["status"] == "ok" and r1["vinculado"] is False
         n_unbound = t.conn.execute("SELECT COUNT(*) FROM work").fetchone()[0]
     # agora um snapshot "oficial" (pin sintético) anexado por cima
-    official = tmp_path / "official.tar.gz"; source.snapshot_export(official)
+    official = tmp_path / "official.tar.gz"
+    directory = tmp_path / "official"
+    snapshot.export_snapshot(source.conn, source.home, directory, recorte="legislacao")
+    snapshot.pack_snapshot(directory, official)
     d = hashlib.sha256(official.read_bytes()).hexdigest()
     monkeypatch.setattr(snapshot, "_snapshots_oficiais", lambda: [{"arquivo": official.name, "sha256": d, "derived_version": 3}])
     with Verifica(home) as t:
@@ -44,7 +47,10 @@ def test_b1_upgrade_e_home_sem_manifesto_nao_viram_vinculados(verifica_populada,
     else:  # manifesto como a 1.1 gravava: sem a chave "vinculado"
         data = json.loads(mf.read_text(encoding="utf-8")); data.pop("vinculado", None); data.pop("vinculo_motivo", None)
         mf.write_text(json.dumps(data), encoding="utf-8")
-    official = tmp_path / "official.tar.gz"; source.snapshot_export(official)
+    official = tmp_path / "official.tar.gz"
+    directory = tmp_path / "official"
+    snapshot.export_snapshot(source.conn, source.home, directory, recorte="legislacao")
+    snapshot.pack_snapshot(directory, official)
     d = hashlib.sha256(official.read_bytes()).hexdigest()
     monkeypatch.setattr(snapshot, "_snapshots_oficiais", lambda: [{"arquivo": official.name, "sha256": d, "derived_version": 3}])
     with Verifica(home) as t:
@@ -56,7 +62,10 @@ def test_b1_upgrade_e_home_sem_manifesto_nao_viram_vinculados(verifica_populada,
 
 def test_b1_home_vazio_com_snapshot_oficial_e_vinculado(verifica_populada, tmp_path, monkeypatch):
     source, _, _ = verifica_populada
-    official = tmp_path / "official.tar.gz"; source.snapshot_export(official)
+    official = tmp_path / "official.tar.gz"
+    directory = tmp_path / "official"
+    snapshot.export_snapshot(source.conn, source.home, directory, recorte="legislacao")
+    snapshot.pack_snapshot(directory, official)
     d = hashlib.sha256(official.read_bytes()).hexdigest()
     monkeypatch.setattr(snapshot, "_snapshots_oficiais", lambda: [{"arquivo": official.name, "sha256": d, "derived_version": 3}])
     with Verifica(tmp_path / "vazio") as t:
