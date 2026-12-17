@@ -1326,3 +1326,105 @@ def test_recusa_do_formato_so_vale_com_identidade_verified(tmp_path, monkeypatch
         assert r["estado"]["identity"] == {"status": "unknown", "reason_code": "NAO_CONFIRMADO_NO_ACERVO"}
         assert r["estado"]["text"] == {"status": "unavailable", "reason_code": "EVIDENCIA_INDISPONIVEL"}
         assert "invalidado_por" not in r and "conferencia_veto" not in r
+
+
+# ---- marcar1: falha de leitura da marca e preservação do resultado no adiamento -------------------------------------
+
+def _marcar1_ler(svc, monkeypatch, via, run, autorizar=None, leituras=None):
+    # Os adaptadores abrem outro serviço: injetar na conexão que efetivamente lê o registro.
+    original = type(svc).obter_registro
+
+    def ler(self, *args, **kwargs):
+        if autorizar is not None:
+            self.conn.set_authorizer(autorizar)
+        if leituras is not None:
+            self.conn.set_trace_callback(lambda sql: leituras.append(sql)
+                                        if sql == "SELECT 1 FROM capture_marca LIMIT 1" else None)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.conn.set_authorizer(None)
+            self.conn.set_trace_callback(None)
+
+    monkeypatch.setattr(type(svc), "obter_registro", ler)
+    return t._registro_por(svc, monkeypatch, via, run)
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("forma", ["request_json", "result_json", "evidencias_compromissos", "request_ilegivel", "dimensao"])
+def test_marcar1_registro_invalido_com_leitura_da_marca_negada(tmp_path, monkeypatch, via, codigo, forma):
+    """Matriz sintética do D5: três BLOBs, requisição ilegível e dimensão não objeto, com MAC original."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        _nomeada(svc, "marcada", vetada=True)
+        run = _gravar_resultado(svc, "sem_conteudo", _resultado([_simples(svc, "permitida")], codigo))
+        svc.conn.execute("DROP TRIGGER run_no_update")
+        if forma in ("request_json", "result_json", "evidencias_compromissos"):
+            svc.conn.execute(f"UPDATE run SET {forma}=CAST({forma} AS BLOB) WHERE id=?", (run,))
+        elif forma == "request_ilegivel":
+            svc.conn.execute("UPDATE run SET request_json='{' WHERE id=?", (run,))
+        else:
+            res = json.loads(svc.conn.execute("SELECT result_json FROM run WHERE id=?", (run,)).fetchone()[0])
+            res["text"] = []
+            svc.conn.execute("UPDATE run SET result_json=? WHERE id=?", (json.dumps(res), run))
+        svc.conn.commit()
+        negadas = []
+
+        def autorizar(op, tabela, *_args):
+            if op == sqlite3.SQLITE_READ and tabela == "capture_marca":
+                negadas.append(tabela)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        out = _marcar1_ler(svc, monkeypatch, via, run, autorizar=autorizar)
+        assert negadas
+        assert out["estado"] is None
+        assert out["integridade"] == {"algoritmo": "hmac-sha256", "confere": False, "motivo": "ESTRUTURA_INVALIDA"}
+
+
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+def test_marcar1_registro_valido_propaga_falha_da_marca(tmp_path, monkeypatch, codigo):
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        _nomeada(svc, "marcada", vetada=True)
+        run = _gravar_resultado(svc, "sem_conteudo", _resultado([_simples(svc, "permitida")], codigo))
+        assert svc.obter_registro(run)["estado"]["identity"]["status"] == "verified"
+        svc.conn.set_authorizer(lambda op, tabela, *_args: sqlite3.SQLITE_DENY
+                                if op == sqlite3.SQLITE_READ and tabela == "capture_marca" else sqlite3.SQLITE_OK)
+        try:
+            with pytest.raises(sqlite3.Error, match="not authorized|prohibited"):
+                svc.obter_registro(run)
+        finally:
+            svc.conn.set_authorizer(None)
+
+
+@pytest.mark.parametrize("via", ["python", "mcp", "rest"])
+@pytest.mark.parametrize("codigo", [DECISAO, PROCESSO])
+@pytest.mark.parametrize("forma", ["request_ilegivel", "dimensao"])
+def test_marcar1_marca_removida_no_adiamento_nao_confirma(tmp_path, monkeypatch, via, codigo, forma):
+    """Registro sintético autenticado; remoção determinística após a consulta do chamador e antes do auxiliar."""
+    monkeypatch.setenv("FV_REGISTRO", "sem_conteudo")
+    with t._acervo_stj(tmp_path, monkeypatch) as svc:
+        _nomeada(svc, "marcada", vetada=True)
+        run = _gravar_resultado(svc, "sem_conteudo", _resultado([_simples(svc, "permitida")], codigo))
+        if forma == "request_ilegivel":
+            _reescrever_com_mac(svc, run, "request_json", "{")
+        else:
+            res = json.loads(svc.conn.execute("SELECT result_json FROM run WHERE id=?", (run,)).fetchone()[0])
+            res["text"] = []
+            _reescrever_com_mac(svc, run, "result_json", json.dumps(res))
+        original = type(svc)._registro_com_vinculo_vetado
+        leituras = []
+
+        def remover_e_conferir(self, *args, **kwargs):
+            assert self.conn.execute("SELECT count(*) FROM capture_marca").fetchone()[0] > 0
+            self.conn.execute("DELETE FROM capture_marca")
+            self.conn.commit()
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(svc), "_registro_com_vinculo_vetado", remover_e_conferir)
+        out = _marcar1_ler(svc, monkeypatch, via, run, leituras=leituras)
+        t._sem_verified(out, "sem_conteudo", INDISPONIVEL)
+        assert out["conferencia_veto"] == "indisponivel"
+        assert len(leituras) == 1

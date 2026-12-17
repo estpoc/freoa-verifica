@@ -171,6 +171,8 @@ saídas de decisão. O recibo imutável não é apagado nem alterado.
 
 ### Limites
 
+Falha de acesso ao banco na leitura da marca, em registro válido, propaga, como nas demais leituras de `obter_registro`.
+
 - **Parte 3.** O trecho de legislação sustentado só por recibo `/api/` (`buscar_legislacao`, `search_redactions`,
   `captures_for_work`, cache do resolvedor e `indexar_obra`) não é tratado aqui.
 - **Snapshot.** O exportado não é filtrado: conserva os registros e o recibo, com a marca recalculada, e a regra de ausência vale na
