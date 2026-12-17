@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.repositorio  # lê docs/ e scripts/ do checkout; fora da seleção da wheel
+
 RAIZ = Path(__file__).resolve().parents[1]
 DECISOES = RAIZ / "docs" / "decisoes"
 MARCA = "X" * 4  # montada para este arquivo não conter a marca literal
