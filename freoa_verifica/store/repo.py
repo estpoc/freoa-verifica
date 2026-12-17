@@ -511,18 +511,48 @@ def index_decision(
 
 def search_redactions(conn: sqlite3.Connection, q: str, limit: int = 10, *,
                       source_id: str | None = None, table: str = "fts_redaction") -> list[dict[str, Any]]:
-    """`source_id` filtra antes do LIMIT; `table` escolhe o FTS canônico ou o staging (A7)."""
-    where, params = f"{table} MATCH ?", [q]
+    """`source_id` (só obras com ocorrência capturada na fonte) filtra antes do limite; `table` escolhe o FTS
+    canônico ou o staging (A7). A fonte é conferida rótulo a rótulo, na ordem da pontuação, até completar o limite, sem montar o
+    conjunto de todas as obras da fonte. Se `ROTULOS_CONFERIDOS` não bastam (fonte que quase não atende), vale a consulta pelo conjunto. A resposta é a mesma nos dois caminhos."""
+    cols, where, params = f"SELECT text, work_label, path, bm25({table}) AS score FROM {table} WHERE ", f"{table} MATCH ?", [q]
+    if source_id and limit > 0 and (rows := _redacoes_da_fonte(conn, cols + where + " ORDER BY score", params, source_id, limit)) is not None:
+        return rows
     if source_id:
         where += (" AND work_label IN (SELECT COALESCE(w.label,w.number) FROM work w "
                   "JOIN provision p ON p.work_id=w.id JOIN redaction r ON r.provision_id=p.id "
                   "JOIN occurrence o ON o.redaction_id=r.id JOIN extract e ON e.id=o.extract_id "
                   "JOIN capture c ON c.id=e.capture_id WHERE c.source_id=?)")
         params.append(source_id)
-    rows = conn.execute(
-        f"SELECT text, work_label, path, bm25({table}) AS score FROM {table} "
-        f"WHERE {where} ORDER BY score LIMIT ?", (*params, limit)).fetchall()
+    rows = conn.execute(cols + where + " ORDER BY score LIMIT ?", (*params, limit)).fetchall()
     return [dict(row) for row in rows]
+
+
+ROTULOS_CONFERIDOS = 100
+
+
+def _redacoes_da_fonte(conn: sqlite3.Connection, sql: str, params: list, source_id: str, limit: int) -> list[dict[str, Any]] | None:
+    """As `limit` primeiras linhas de `sql` cujo rótulo tem ocorrência capturada na fonte; None se `ROTULOS_CONFERIDOS` não bastam."""
+    rows: list[dict[str, Any]] = []
+    vistos: dict[str, bool] = {}
+    cursor = conn.execute(sql, params)
+    try:
+        for row in cursor:
+            if len(rows) >= limit:
+                break
+            rotulo = row["work_label"]
+            if rotulo not in vistos:
+                if len(vistos) >= ROTULOS_CONFERIDOS:
+                    return None
+                vistos[rotulo] = conn.execute(  # CROSS JOIN fixa a ordem: da obra para a captura, nunca da fonte inteira para a obra
+                    "SELECT 1 FROM work w CROSS JOIN provision p ON p.work_id=w.id CROSS JOIN redaction r ON r.provision_id=p.id "
+                    "CROSS JOIN occurrence o ON o.redaction_id=r.id CROSS JOIN extract e ON e.id=o.extract_id "
+                    "CROSS JOIN capture c ON c.id=e.capture_id WHERE (w.label=? OR (w.label IS NULL AND w.number=?)) AND c.source_id=? LIMIT 1",
+                    (rotulo, rotulo, source_id)).fetchone() is not None
+            if vistos[rotulo]:
+                rows.append(dict(row))
+        return rows
+    finally:
+        cursor.close()
 
 
 def search_decisions(
@@ -913,12 +943,13 @@ def get_parsed_document(
 
 
 def captures_for_work(conn: sqlite3.Connection, work_id: str) -> list[dict[str, Any]]:
-    """Capturas ligadas à obra via redaction → occurrence → extract."""
+    """Capturas ligadas à obra pelo documento interpretado ou via redaction → occurrence → extract. Roda a cada resultado devolvido:
+    parte dos ids da obra (`idx_parsed_document_work`, migração 024), nunca de todas as capturas."""
     rows = conn.execute(
         "SELECT c.*, pd.profile, pd.parser_version, pd.quarantined, pd.candidato_ao_vivo, "
         "pd.issues_json, pd.ambiguous_paths_json, pd.editorial_json "
         "FROM capture c LEFT JOIN parsed_document pd ON pd.capture_id=c.id "
-        "WHERE pd.work_id=? OR c.id IN ("
+        "WHERE c.id IN (SELECT capture_id FROM parsed_document WHERE work_id=? UNION "
         "SELECT e.capture_id FROM extract e JOIN occurrence o ON o.extract_id=e.id "
         "JOIN redaction r ON r.id=o.redaction_id JOIN provision p ON p.id=r.provision_id "
         "WHERE p.work_id=?) ORDER BY c.fetched_at DESC, c.id DESC",
