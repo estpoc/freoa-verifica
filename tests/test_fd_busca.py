@@ -185,3 +185,30 @@ def test_tesauro_expande_tag_along_e_recupera_art_254a(tmp_path, monkeypatch):
         assert {"termo": "tag along", "alternativa": "art. 254-A"} in res["tesauro"]["expansoes"]
         sem = svc.pesquisar_jurisprudencia("transportador")
         assert sem["tesauro"]["expansoes"] == []
+
+
+@pytest.mark.parametrize(("consulta", "variante"), [
+    ('"recesso por motivo justo" "voto separado"', '"retirada por motivo justo" "voto separado"'),
+    ('"pedido de recesso parcial"', '"pedido de retirada parcial"'),
+    ('"prazo de recesso" acionistas', '"prazo de retirada" acionistas'),
+    ('"pedido de recesso parcial', '"pedido de retirada parcial'),
+    ('"recesso" prazo', '"retirada" prazo'),
+    ('recesso "voto separado"', '"retirada" "voto separado"'),
+])
+def test_tesauro_preserva_limites_das_frases(consulta, variante):
+    from freoa_verifica.search import expandir_tesauro
+
+    variantes, usados = expandir_tesauro(consulta)
+    assert variantes == [consulta, variante]
+    assert usados == [{"termo": "recesso", "alternativa": "retirada"}]
+
+
+def test_tesauro_nao_separa_palavras_das_frases_no_fts(tmp_path, monkeypatch):
+    monkeypatch.setenv("FV_OFFLINE", "1")
+    with Verifica(tmp_path / "h") as svc:
+        _indexar(svc, "STJ", "A", "Recesso por motivo justo e voto separado")
+        _indexar(svc, "STJ", "B", "Retirada por motivo justo e voto separado")
+        _indexar(svc, "STJ", "C", "Retirada com justo motivo e voto em separado")
+        res = svc.pesquisar_jurisprudencia('"recesso por motivo justo" "voto separado"')
+        assert {i["classe_numero"] for i in res["itens"]} == {"REsp A", "REsp B"}
+        assert all(i["correspondencia"] == "todos_os_termos" for i in res["itens"])
