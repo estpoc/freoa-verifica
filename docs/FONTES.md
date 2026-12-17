@@ -94,7 +94,7 @@ a variável de ambiente `FV_DATAJUD_KEY`, quando definida, a substitui. O CNJ po
 está em <https://datajud-wiki.cnj.jus.br/api-publica/acesso/>. Se o DataJud responde 401, o estado é
 indisponível (`http_401`, `recusa_identificado`) e a evidência traz `orientacao` com essa indicação. O texto
 é o mesmo com ou sem a variável, a chave nunca aparece na saída e não há nova tentativa. A renovação
-automática da chave fica para a 1.4.1 (decisão XXXX).
+automática da chave fica para a 1.4.1 (decisão 0150).
 
 ## normas.leg.br: obtenção e atribuição (0085)
 

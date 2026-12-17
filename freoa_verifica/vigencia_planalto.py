@@ -43,7 +43,7 @@ _GLOBAL = re.compile(r'revigor|repristin|restabelec|sem\s+efeito', re.I)
 _INICIO_CORPO = re.compile(r'Art\.\s*1(?:\D|$)', re.I)
 _INICIO_PREAMBULO = re.compile(r'O (?:VICE.)?PRESIDENTE DA REPÚBLICA', re.I)
 
-# Cada item admitido tem atestação na decisão XXXX da task 5.1ay.
+# Cada item admitido tem atestação na decisão 0124 da task 5.1ay.
 _CABECALHOS = (
     'Presidência da República', 'Casa Civil', 'Subchefia para Assuntos Jurídicos',
     'Secretaria-Geral',

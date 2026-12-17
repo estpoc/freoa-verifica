@@ -1,6 +1,6 @@
 # STJ: pacotes de íntegras, regras de acesso e roteiro de captura (Task J2.3)
 
-Decisão: [`XXXX-stj-integras-leitura-por-epoca`](../decisoes/XXXX-stj-integras-leitura-por-epoca.md).
+Decisão: [`0127-stj-integras-leitura-por-epoca`](../decisoes/0127-stj-integras-leitura-por-epoca.md).
 
 ## 1. Regras de acesso
 

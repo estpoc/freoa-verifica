@@ -29,12 +29,12 @@ _log = logging.getLogger(__name__)
 #     travessão, artigo de outro ato em link, redação viva vazia depois de riscada, nota editorial truncada; 0094).
 # 8 = 1.4.0a10 (parser Planalto 1.2.6: leitura idêntica em qualquer libxml2; referências de 128 a 159 e
 #     fechamentos de body/html soltos normalizados antes da lxml; 0096).
-# 9 = 1.4.0 final, Task 3.8: marcas restritivas N5, parser 1.2.8 (XXXX).
-# 10 = Task 3.7a: anotação editorial aditiva, parser 1.2.9 (XXXX).
+# 9 = 1.4.0 final, Task 3.8: marcas restritivas N5, parser 1.2.8 (0114).
+# 10 = Task 3.7a: anotação editorial aditiva, parser 1.2.9 (0122).
 # 11 = #102: cabeçalhos ANEXO e "Artigo único" na marca REGULAMENTO_ANEXO, parser 1.2.11.
 # 12 = #101: cinco fórmulas de anúncio a mais em N5, parser 1.2.12.
-# 13 = #103: ressalva entre parênteses sem pontuação anterior vira continuação incerta, parser 1.2.13 (XXXX).
-# 14 = #128: comentários e instruções fora do texto, com marca restritiva, parser 1.2.14 (XXXX).
+# 13 = #103: ressalva entre parênteses sem pontuação anterior vira continuação incerta, parser 1.2.13 (0134).
+# 14 = #128: comentários e instruções fora do texto, com marca restritiva, parser 1.2.14 (0143).
 DERIVED_VERSION = 14
 
 # Captura reprocessável com modelo e sem decisão de interpretação no recibo (0064) nem no derivado (0065), com ou

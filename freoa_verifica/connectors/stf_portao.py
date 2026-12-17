@@ -1,4 +1,4 @@
-"""Portão da API de jurisprudência do STF (decisão XXXX): rota desligada, teto diário, intervalo e bloqueio persistentes.
+"""Portão da API de jurisprudência do STF (decisão 0130): rota desligada, teto diário, intervalo e bloqueio persistentes.
 
 Tudo o que recusa sai ANTES da rede, como `Unavailable` de motivo estável:
 

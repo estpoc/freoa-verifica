@@ -8,7 +8,7 @@
 
 ## Lista de verificação antes de abrir PR
 
-Para colaboradores externos. Este guia resume; as regras estão no `AGENTS.md` e nas decisões citadas, em `docs/decisoes/`. Em divergência, vale a decisão. "Guia" é a decisão `XXXX-guia-de-contribuicao-externa.md`. Condição de uma rota não se estende a outra.
+Para colaboradores externos. Este guia resume; as regras estão no `AGENTS.md` e nas decisões citadas, em `docs/decisoes/`. Em divergência, vale a decisão. "Guia" é a decisão `0133-guia-de-contribuicao-externa.md`. Condição de uma rota não se estende a outra.
 
 1. **Entra código, não dado** (Guia, item 2; 0052, Decisão 1; `AGENTS.md`, regras 6 e 9).
    - [ ] Nada obtido pelo seu servidor, pela sua rede ou pelo seu acervo entra como captura, nem recortado sob o rótulo `sintetica`.
