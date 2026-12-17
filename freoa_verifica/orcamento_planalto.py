@@ -19,7 +19,7 @@ Convenções (leitura do texto da D12 onde ele é silencioso):
   se for o caso, no da categoria. Permissão negada não consome nada. Toda categoria
   conta no teto do período; `renovacao` e `demanda` contam, além disso, no próprio
   teto diário.
-- Todos os tetos usam o dia civil de São Paulo (decisão XXXX): o teto noturno soma
+- Todos os tetos usam o dia civil de São Paulo (decisão 0116): o teto noturno soma
   os dois trechos noturnos do mesmo dia (00h-7h e 20h-24h); o diurno, o trecho
   7h-20h. Cada um tem contador próprio e todos zeram na meia-noite.
 - `espera_s` com `ok=True` é o intervalo mínimo por host que o chamador deve guardar

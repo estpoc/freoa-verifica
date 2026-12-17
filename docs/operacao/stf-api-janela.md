@@ -1,6 +1,6 @@
 # STF: API de jurisprudência por janela de data (Task J3.1)
 
-Roteiro de operação e de captura. Decisão: [`XXXX-stf-api-janela-de-data`](../decisoes/XXXX-stf-api-janela-de-data.md). Este documento
+Roteiro de operação e de captura. Decisão: [`0130-stf-api-janela-de-data`](../decisoes/0130-stf-api-janela-de-data.md). Este documento
 não traz evidência de acesso à fonte: a qualificação da rota (decisão 0107, que a liga) e as capturas oficiais são do projeto.
 
 ## 1. Estado da coleta: desligada

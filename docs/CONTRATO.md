@@ -355,7 +355,7 @@ Registradas sem correção, para decisão do supervisor (`service.py` de 239bef6
 Para cada caso (`tests/contrato/harness.py:CASOS`), em cada adaptador, a resposta atual normalizada (seção "Voláteis") deve conter todos os caminhos congelados com o mesmo tipo (o valor `null` congelado aceita qualquer tipo; valor não nulo congelado não aceita `null`) e produzir o mesmo conjunto de valores nos campos de estado. Campo novo é aceito. Campo em `DEPRECATED` ou `EXPERIMENTAL` (por prefixo de caminho, chave `"<ferramenta>:<caminho>"`, com `[]` para listas) é dispensado. Testes negativos em memória garantem que a remoção de campo `stable`, a troca de tipo e a mudança de estado reprovam. Casos de erro HTTP do REST (problem+json) e estados que dependem de rede não estão congelados nesta versão.
 
 
-## Cotejo de dispositivo federal do Planalto (decisão XXXX-coleta-por-concordancia)
+## Cotejo de dispositivo federal do Planalto (decisão 0145-coleta-por-concordancia)
 
 `verify.verificar`, `verificar_citacao` (inclusive em `verificar_texto`) e
 `obter_dispositivo` acrescentam `concordancia` para o dispositivo de origem

@@ -89,7 +89,7 @@ def test_horario_utc_converte_para_sao_paulo(tmp_path):
 
 
 def test_teto_noturno_e_do_dia_civil_nos_dois_trechos(tmp_path):
-    """Decisão XXXX: 00h-7h e 20h-24h do mesmo dia civil dividem os 15.000."""
+    """Decisão 0116: 00h-7h e 20h-24h do mesmo dia civil dividem os 15.000."""
     caminho = tmp_path / "o.json"
     relogio = Relogio("2026-12-11T00:00-03:00")
     o = Orcamento(caminho, relogio=relogio)
