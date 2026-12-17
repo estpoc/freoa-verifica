@@ -91,7 +91,7 @@ Cobertura medida e limites, fonte a fonte, em [docs/FONTES.md](docs/FONTES.md). 
 | Legislação federal (Planalto) | dispositivo com texto, redações e vigência na fonte | história anterior só quando presente na página capturada |
 | CVM e CMN/BCB | normas com dispositivos e situação (revogação bloqueia vigência) | PDF da CVM com estrutura inferida; Circulares antigas sem texto no JSON oficial |
 | STJ | espelhos de acórdãos (ementa) de quatro órgãos, 06/2024 a 08/2026 | sem íntegras; fora do recorte = `nao_confirmado_no_acervo` |
-| STF | súmulas e súmulas vinculantes com situação; temas como metadados | busca textual livre sob WAF |
+| STF | súmulas e súmulas vinculantes com situação; temas como metadados | busca textual livre sob WAF; consulta ao vivo pode sair `unavailable(http_403)` (recusa observada em 15, 16 e 17/12/2026) |
 | TJDFT | API oficial: busca ao vivo, número CNJ exato, semente temática societária; decisões individuais com texto integral validado | acórdãos só com ementa (a API não traz a íntegra) |
 | TCU | acórdãos de 2026 no recorte instalado | sem busca ao vivo; números fora do recorte não são achados |
 | CVM Colegiado | 40 decisões (12/2023 a 09/2026) | sem cobertura histórica |

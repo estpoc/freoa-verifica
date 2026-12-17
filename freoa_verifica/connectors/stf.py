@@ -300,6 +300,23 @@ def _percorrer_janela(con: "StfConnector", de: str, ate: str, bases: tuple[str, 
             raise stf_api.invalido("stf_api_total_divergente")
 
 
+_ORIENTACAO_403 = (
+    "STF recusou o cliente identificado (HTTP 403). A ferramenta não contorna a recusa e não há sessão assistida "
+    "para o STF nesta versão. Nada foi confirmado nem negado: confira diretamente no portal do STF."
+)
+
+
+def _fetch_portal(url: str, *, user_agent: str, **kwargs: Any) -> Response:
+    """`connector_fetch` das chamadas ao portal e a `sistemas.stf.jus.br`: o 403 sem marcador (`recusa_identificado`) ganha
+    `evidencia["orientacao"]`; reason, categoria e o resto da evidência ficam e nada é repetido. A rota da API não passa por aqui."""
+    try:
+        return connector_fetch(url, user_agent=user_agent, **kwargs)
+    except Unavailable as exc:
+        if exc.reason != "http_403" or exc.categoria != "recusa_identificado":
+            raise
+        raise Unavailable(exc.reason, exc.categoria, {**exc.evidencia, "orientacao": _ORIENTACAO_403}) from exc
+
+
 @register
 class StfConnector(Connector):
     id = "stf"
@@ -316,6 +333,7 @@ class StfConnector(Connector):
         "inteiro_teor": True,
         "atualizacao": "sob demanda",
         "nota": "busca textual livre → unavailable(stf_busca_textual_sob_waf)",
+        "recusa_observada": "15, 16 e 17/12/2026: portal.stf.jus.br respondeu HTTP 403 ao cliente identificado em /processos/; consulta ao vivo pode sair unavailable(http_403); acervo local não afetado",
     }
 
     def health(self) -> HealthReport:
@@ -420,7 +438,7 @@ class StfConnector(Connector):
             "https://portal.stf.jus.br/processos/listarProcessos.asp?"
             + urlencode({"classe": classe, "numeroProcesso": str(numero)})
         )
-        resp = connector_fetch(
+        resp = _fetch_portal(
             url,
             hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,
@@ -462,7 +480,7 @@ class StfConnector(Connector):
         if stf_portao.eh_host_da_api(url):  # a API só se pede pela coleta e pela captura por consulta, que passam pelo portão
             raise Unavailable("stf_api_fora_do_fetch", None, {"fonte": "jurisprudencia.stf.jus.br/api"})
         # nenhum outro host do conector pode levar ao host da API por redirecionamento: ele não entra na lista de destinos admitidos
-        return connector_fetch(url, hosts=_HOSTS_SEM_API, path_prefixes=self.path_prefixes, mimes=self.mimes, user_agent=self.user_agent,
+        return _fetch_portal(url, hosts=_HOSTS_SEM_API, path_prefixes=self.path_prefixes, mimes=self.mimes, user_agent=self.user_agent,
                                timeout=60.0, max_bytes=30 * 1024 * 1024)
 
     def parse(self, resp: Response) -> ParsedDecision:
@@ -520,7 +538,7 @@ class StfConnector(Connector):
 
     def list_decisoes(self, incidente: str | int) -> list[dict[str, Any]]:
         url = f"https://portal.stf.jus.br/processos/abaDecisoes.asp?incidente={incidente}"
-        resp = connector_fetch(
+        resp = _fetch_portal(
             url,
             hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,
@@ -534,7 +552,7 @@ class StfConnector(Connector):
         """Sumário oficial (HTML) -> um candidato por súmula; o enunciado vem da página de detalhe."""
         classe, _ = SUMULA_BASES[base]
         url = f"{_SUMARIO}?base={base}"
-        resp = connector_fetch(
+        resp = _fetch_portal(
             url,
             hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,
@@ -562,7 +580,7 @@ class StfConnector(Connector):
 
     def resolve_tema(self, tema: int) -> list[Candidate]:
         url = f"https://sistemas.stf.jus.br/repgeral/votacao?tema={int(tema)}"
-        resp = connector_fetch(
+        resp = _fetch_portal(
             url,
             hosts=_HOSTS_SEM_API,  # redirecionamento ao host da API não passa pelo portão
             path_prefixes=self.path_prefixes,

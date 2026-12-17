@@ -53,7 +53,7 @@ Ver [limites da entrega](auditoria/0089/implementacao-trilha-b.md).
 | BCB/CMN | JSON oficial; situação e data de efeito declarada da revogação (decisão 0035); parse em processo isolado. | Circulares cujo JSON só remete a outro endereço respondem `DOCUMENTO_SEM_ESTRUTURA`. |
 | STJ espelhos | Recursos mensais do portal de dados abertos (Corte Especial, Segunda Seção, Terceira e Quarta Turmas); ementa com hash do recurso. Recursos recentes e capturas com mais de 30 dias são revalidados sem limpar checkpoint (decisão 0039). | Espelho comprova ementa, não inteiro teor. A coleção oficial de íntegras existe, mas a aquisição não está implementada. Fora do recorte: `nao_confirmado_no_acervo`. O portal não respondeu durante a montagem dos snapshots 1.1.0 e 1.2.0. |
 | STJ precedentes qualificados | Código pronto (decisão 0036). | Não entraram no snapshot: o portal estava fora do ar. |
-| STF | Súmulas e súmulas vinculantes com situação estruturada; temas de repercussão geral como metadados; decisões por processo quando há documento associado. | Busca textual livre sob WAF; tema identificado não prova julgamento capturado. |
+| STF | Súmulas e súmulas vinculantes com situação estruturada; temas de repercussão geral como metadados; decisões por processo quando há documento associado. | Busca textual livre sob WAF; tema identificado não prova julgamento capturado. Em 15, 16 e 17/12/2026 o portal respondeu HTTP 403 ao cliente identificado: a consulta ao vivo pode sair `unavailable(http_403)`, com `orientacao`; o acervo local não é afetado. |
 | TJDFT | API pública oficial de jurisprudência (decisão 0041): busca ao vivo, número CNJ exato (decisão 0043) e semente temática societária. A resposta JSON inteira é a captura; cada decisão é vinculada ao registro por `uuid` e identificador. | A busca pede a íntegra (`retornaInteiroTeor`, decisão 0046). Acórdão e decisão individual só têm inteiro teor com o número do processo, parte dispositiva e fecho; senão ficam com a ementa e `obter_decisao` informa `motivo_integra`. O índice local anterior à 0046 mantém só a ementa até nova captura. Processos em segredo de justiça não aparecem. |
 | TCU | Acórdãos do recorte instalado (sumário tratado como ementa). | Sem busca ao vivo; números fora do recorte não são achados. |
 | CVM Colegiado | Decisões da semente, com processo, ata e item como identidades distintas. | Sem cobertura histórica. |
@@ -69,12 +69,12 @@ Ver [limites da entrega](auditoria/0089/implementacao-trilha-b.md).
 - A classificação A–E descreve a espécie e o órgão; não garante aplicabilidade atual.
 - Busca temática é lexical (FTS5 com bm25 ponderado, tesauro determinístico e ordenação por raridade do termo);
   não é busca semântica. A pertinência temática medida está no [comparativo](auditoria/comparativo-120/).
-- STJ (SCON e consulta pública), STF e TJSP podem impor barreiras oficiais; não são contornadas.
+- STJ (SCON e consulta pública), STF e TJSP podem impor barreiras oficiais; não são contornadas. No STF, o 403 sem marcador de desafio sai `unavailable(http_403)`, `recusa_identificado`, com `orientacao` (decisão 0152); não há sessão assistida para o STF nesta versão.
 
 ## Indisponibilidade classificada (decisão 0045)
 
 Toda indisponibilidade de fonte mantém o `motivo` e, quando há prova, traz `categoria` e
-`evidencia_indisponibilidade` (`status`, `marcador`, `cabecalho`, `sha256`, `url` e, só no 401 do DataJud,
+`evidencia_indisponibilidade` (`status`, `marcador`, `cabecalho`, `sha256`, `url` e, só no 401 do DataJud e no 403 do STF,
 `orientacao`, texto fixo do conector que não é prova e não altera a categoria):
 
 | categoria | prova | efeito no teste live |
